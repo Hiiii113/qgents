@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
@@ -25,6 +26,7 @@ class FileToolsTest {
     @TempDir Path root;
 
     private final RepositoryFileResolver resolver = new RepositoryFileResolver();
+    private final SandboxProperties properties = new SandboxProperties();
 
     @Test
     void readsWindowFromFileLargerThanOld64KbLimit() throws Exception {
@@ -94,7 +96,7 @@ class FileToolsTest {
     @Test
     void creationRejectsExistingHiddenFileAndReplacementRejectsMissingEmptyFile() throws Exception {
         Files.writeString(root.resolve(".gitignore"), "old");
-        var tool = new FileWriteTool(resolver);
+        var tool = new FileWriteTool(resolver, properties);
         assertThatThrownBy(() ->
                 tool.write(
                     root,
@@ -120,7 +122,7 @@ class FileToolsTest {
     @Test
     void textEditPreservesCrLfAndSupportsDeletion() throws Exception {
         Files.writeString(root.resolve("x"), "one\r\ntwo\r\nthree\r\n");
-        var tool = new FileEditTool(resolver);
+        var tool = new FileEditTool(resolver, properties);
         tool.edit(
             root,
             "x",
@@ -142,7 +144,7 @@ class FileToolsTest {
     @Test
     void ambiguousOrStaleEditDoesNotModifyFile() throws Exception {
         Files.writeString(root.resolve("x"), "old old");
-        var tool = new FileEditTool(resolver);
+        var tool = new FileEditTool(resolver, properties);
         String hash = FileReadTool.sha256(Files.readAllBytes(root.resolve("x")));
         assertThatThrownBy(() -> tool.edit(root, "x", hash, "old", "new", false))
             .isInstanceOf(SandboxException.class)
@@ -261,7 +263,9 @@ class FileToolsTest {
         assertThatThrownBy(() -> new FileGlobTool(resolver).list(root, ".", "**", 1001))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("limit");
-        assertThatThrownBy(() -> new FileEditTool(resolver).edit(root, "x", "a".repeat(64), "", "", false))
+        assertThatThrownBy(() ->
+                new FileEditTool(resolver, properties)
+                    .edit(root, "x", "a".repeat(64), "", "", false))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("oldText");
     }

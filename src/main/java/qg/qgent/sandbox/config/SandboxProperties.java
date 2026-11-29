@@ -1,5 +1,6 @@
 package qg.qgent.sandbox.config;
 
+import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -44,6 +45,10 @@ public class SandboxProperties {
     // 当前应用实例的稳定编号，用于容器恢复和执行归属。
     private String instanceId = "local";
 
+    // 容器运行用户，格式 uid:gid，取值 0-2147483647（与 chown 使用的 int 一致）；
+    // uid 和 gid 只接受 ASCII 十进制数字。0:0 以 root 运行，此时不调整工作区文件属主。
+    private String containerUser = "10001:10001";
+
     // 工作区元数据目录，不挂载到沙箱。
     private String workspaceMetadataRoot = "/var/lib/qgents/workspace-metadata";
 
@@ -82,4 +87,45 @@ public class SandboxProperties {
 
     // 新建沙箱默认使用的镜像配置。
     private String imageProfile = "dev-tools";
+
+    @PostConstruct
+    void validateContainerUser() {
+        String[] parts = containerUser == null ? new String[0] : containerUser.split(":", -1);
+        if (parts.length != 2) {
+            throw invalidContainerUser();
+        }
+        containerId(parts[0]);
+        containerId(parts[1]);
+    }
+
+    public int containerUid() {
+        return Integer.parseInt(containerUser.split(":")[0]);
+    }
+
+    public int containerGid() {
+        return Integer.parseInt(containerUser.split(":")[1]);
+    }
+
+    public boolean runsAsRoot() {
+        return containerUid() == 0 && containerGid() == 0;
+    }
+
+    private static int containerId(String value) {
+        if (value == null
+            || value.isEmpty()
+            || value.length() > 10
+            || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            throw invalidContainerUser();
+        }
+        long id = Long.parseLong(value);
+        if (id > Integer.MAX_VALUE) {
+            throw invalidContainerUser();
+        }
+        return (int) id;
+    }
+
+    private static IllegalArgumentException invalidContainerUser() {
+        return new IllegalArgumentException(
+            "sandbox.container-user 必须是 uid:gid 形式的非负整数，uid 和 gid 取值 0-2147483647");
+    }
 }

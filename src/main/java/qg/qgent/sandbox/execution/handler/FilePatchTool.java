@@ -3,6 +3,7 @@ package qg.qgent.sandbox.execution.handler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 import java.nio.ByteBuffer;
@@ -38,6 +39,7 @@ public class FilePatchTool {
     private static final int MAX_PATCH_TARGET_BYTES = 256 * 1024;
 
     private final RepositoryFileResolver files;
+    private final SandboxProperties properties;
 
     /**
      * 对已存在的 UTF-8 文本文件应用 unified diff；expectedHash 不匹配时不写入。
@@ -73,7 +75,7 @@ public class FilePatchTool {
             String next = UnifiedPatch.apply(content, patch);
             byte[] nextBytes = next.getBytes(StandardCharsets.UTF_8);
             boolean changed = !Arrays.equals(previous, nextBytes);
-            FileWriteTool.atomicReplace(target, nextBytes);
+            FileWriteTool.atomicReplace(target, nextBytes, properties);
             ToolResult result = ToolResult.ok();
             result.put("path", path);
             result.put("sha256", FileReadTool.sha256(nextBytes));

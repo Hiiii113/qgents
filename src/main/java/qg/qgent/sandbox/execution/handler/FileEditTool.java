@@ -3,6 +3,7 @@ package qg.qgent.sandbox.execution.handler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 public class FileEditTool {
     private static final int MAX_TEXT_BYTES = 256 * 1024;
     private final RepositoryFileResolver files;
+    private final SandboxProperties properties;
 
     /**
      * 将唯一匹配的 oldText 替换为 newText；replaceAll 为 true 时替换全部匹配。
@@ -67,7 +69,7 @@ public class FileEditTool {
                       + replacement
                       + before.substring(position + oldText.length());
             byte[] next = after.getBytes(StandardCharsets.UTF_8);
-            if (!before.equals(after)) FileWriteTool.atomicReplace(target, next);
+            if (!before.equals(after)) FileWriteTool.atomicReplace(target, next, properties);
             ToolResult result = ToolResult.ok();
             result.put("path", path);
             result.put("sha256", FileReadTool.sha256(next));
