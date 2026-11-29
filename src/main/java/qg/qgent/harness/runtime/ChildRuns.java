@@ -96,14 +96,12 @@ final class ChildRuns {
         AgentRunEntity parent,
         String instruction,
         Long workspaceId,
-        String directory,
         Function<String, AgentLoop.Conversation> conversation) {
         if (!hasCapacity()) {
             return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限，请等待或复用现有子对话");
         }
         AgentRunEntity run = runs.startChild(parent, instruction, workspaceId);
-        Execution child =
-            new Execution(run, conversation.apply(instruction), workspaceId, directory);
+        Execution child = new Execution(run, conversation.apply(instruction), workspaceId);
         if (!reserve(child)) {
             runs.finish(run, RunStatus.FAILED, "同时运行的子 Agent 已达到上限", 0);
             return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限，请等待或复用现有子对话");
@@ -515,7 +513,6 @@ final class ChildRuns {
         final AgentRunEntity run;
         final AgentLoop.Conversation conversation;
         final Long initialWorkspaceId;
-        final String initialDirectory;
         private final java.util.ArrayDeque<String> messages = new java.util.ArrayDeque<>();
         private CompletableFuture<AgentRunEntity> completion = new CompletableFuture<>();
         private volatile Thread worker;
@@ -528,12 +525,10 @@ final class ChildRuns {
         Execution(
             AgentRunEntity run,
             AgentLoop.Conversation conversation,
-            Long selectedWorkspace,
-            String currentDirectory) {
+            Long selectedWorkspace) {
             this.run = run;
             this.conversation = conversation;
             this.initialWorkspaceId = selectedWorkspace;
-            this.initialDirectory = currentDirectory;
         }
 
         boolean isBusy() {

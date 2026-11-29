@@ -302,16 +302,12 @@ public class AgentStreamService {
     private static String toolActivity(String tool) {
         if (tool.startsWith("github_")) return "正在访问 GitHub…";
         return switch (tool) {
-            case "run_command", "command_output" -> "running command…";
-            case "read_project_memory", "read_group_memory", "read_agent_memory",
-                "read_other_group_memory", "search_chat_history", "read_chat_message",
-                "list_other_groups", "search_other_group_chat_history",
-                "read_other_group_chat_message" -> "正在查找记忆…";
-            case "edit_project_memory", "write_project_memory", "edit_group_memory",
-                "write_group_memory", "edit_agent_memory", "write_agent_memory" -> "正在更新记忆…";
-            case "read_file", "glob_files", "search_code", "read_attachment",
-                "activate_skill" -> "正在查看文件…";
-            case "write_file", "edit_file", "apply_patch" -> "正在修改文件…";
+            case "run_command" -> "running command…";
+            case "read_memory", "search_chat_history", "read_chat_message", "list_groups" -> "正在查找记忆…";
+            case "edit_memory", "write_memory" -> "正在更新记忆…";
+            case "read_file", "read_attachment", "activate_skill" -> "正在查看文件…";
+            case "write_file", "edit_file" -> "正在修改文件…";
+            case "list_workspaces", "prepare_workspace", "use_workspace" -> "正在准备工作区…";
             default -> "正在思考…";
         };
     }

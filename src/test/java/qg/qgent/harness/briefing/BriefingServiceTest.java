@@ -122,7 +122,7 @@ class BriefingServiceTest {
     }
 
     @Test
-    void systemPromptGuidesBriefProgressReportsAlongsideToolCallsInEveryScope() {
+    void systemPromptKeepsToolLoopRuleWithoutObsoleteMidRoundCommentaryGuidance() {
         AgentEntity agent = new AgentEntity();
         agent.setName("评审助手");
 
@@ -130,14 +130,10 @@ class BriefingServiceTest {
             for (boolean direct : List.of(false, true)) {
                 assertThat(service.systemPrompt(agent, scope, direct))
                         .as("scope=%s, direct=%s", scope, direct)
-                        .contains(
-                                "只有不带工具调用的普通文本回复才会结束本轮 loop",
-                                "同一轮回复可以同时包含明文进度汇报和工具调用，随后继续执行工具循环",
-                                "在发起关键工具调用批次、发现重要结论或切换阶段前",
-                                "可以先输出 1~2 句简短明文进度汇报",
-                                "说明刚确认了什么、接下来准备做什么",
-                                "连续零碎只读操作不必每步重复汇报",
-                                "不要输出内部思考过程");
+                        .contains("只有不带工具调用的普通文本回复才会结束本轮 loop")
+                        .doesNotContain(
+                                "同一轮回复可以同时包含明文进度汇报和工具调用",
+                                "可以先输出 1~2 句简短明文进度汇报");
             }
         }
     }

@@ -139,33 +139,25 @@ class AgentStreamServiceTest {
         assertThat(recent(run).getActivity()).isEqualTo("running command…");
         sink.toolFinished("command", "run_command", true, null);
         assertThat(recent(run).getActivity()).isEqualTo("正在查看文件…");
-        sink.toolStarted("read-again", "glob_files", null);
+        sink.toolStarted("read-again", "read_attachment", null);
         int updates = updatesOf(run).size();
         sink.toolFinished("read", "read_file", true, null);
         assertThat(updatesOf(run)).hasSize(updates);
-        sink.toolFinished("read-again", "glob_files", true, null);
+        sink.toolFinished("read-again", "read_attachment", true, null);
         assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
         assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在思考…");
     }
 
     @ParameterizedTest
     @CsvSource({
-        "run_command,running command…", "command_output,running command…",
-        "read_project_memory,正在查找记忆…", "read_group_memory,正在查找记忆…",
-        "read_agent_memory,正在查找记忆…", "read_other_group_memory,正在查找记忆…",
-        "search_chat_history,正在查找记忆…", "read_chat_message,正在查找记忆…",
-        "list_other_groups,正在查找记忆…", "search_other_group_chat_history,正在查找记忆…",
-        "read_other_group_chat_message,正在查找记忆…",
-        "edit_project_memory,正在更新记忆…", "write_project_memory,正在更新记忆…",
-        "edit_group_memory,正在更新记忆…", "write_group_memory,正在更新记忆…",
-        "edit_agent_memory,正在更新记忆…", "write_agent_memory,正在更新记忆…",
-        "read_file,正在查看文件…", "glob_files,正在查看文件…", "search_code,正在查看文件…",
-        "read_attachment,正在查看文件…", "activate_skill,正在查看文件…",
-        "write_file,正在修改文件…", "edit_file,正在修改文件…", "apply_patch,正在修改文件…",
-        "github_list_repositories,正在访问 GitHub…", "github_list_pull_requests,正在访问 GitHub…",
-        "github_get_pull_request,正在访问 GitHub…", "github_list_issues,正在访问 GitHub…",
-        "github_get_issue,正在访问 GitHub…", "github_request,正在访问 GitHub…",
-        "github_push,正在访问 GitHub…", "github_git,正在访问 GitHub…",
+        "run_command,running command…",
+        "read_memory,正在查找记忆…", "search_chat_history,正在查找记忆…",
+        "read_chat_message,正在查找记忆…", "list_groups,正在查找记忆…",
+        "edit_memory,正在更新记忆…", "write_memory,正在更新记忆…",
+        "read_file,正在查看文件…", "read_attachment,正在查看文件…", "activate_skill,正在查看文件…",
+        "write_file,正在修改文件…", "edit_file,正在修改文件…",
+        "github_list_repositories,正在访问 GitHub…", "github_request,正在访问 GitHub…", "github_git,正在访问 GitHub…",
+        "list_workspaces,正在准备工作区…", "prepare_workspace,正在准备工作区…", "use_workspace,正在准备工作区…",
         "unknown_tool,正在思考…", "mcp__server__read_file,正在思考…"
     })
     void mapsToolActivityWithoutExposingTheTool(String tool, String activity) {

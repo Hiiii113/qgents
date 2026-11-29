@@ -105,7 +105,6 @@ public class FileWriteTool {
      * 通过临时文件 + 原子替换写入目标，并保留/修复目标文件的 POSIX 权限与配置的容器运行用户属主；
      * 容器以 root 运行时跳过 chown。
      * 任一步骤失败都保证目标文件要么保持原样，要么已被完整替换（不会出现部分写入）。
-     * 与 {@link FilePatchTool} 共享同一写入路径。
      */
     static void atomicReplace(Path target, byte[] next, SandboxProperties properties)
         throws IOException {

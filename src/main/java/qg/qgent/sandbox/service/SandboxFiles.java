@@ -6,17 +6,12 @@ import org.springframework.stereotype.Service;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
-import qg.qgent.sandbox.execution.handler.FileGlobTool;
-import qg.qgent.sandbox.execution.handler.FilePatchTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
-import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
-import qg.qgent.sandbox.runtime.SandboxAllocation;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.time.Duration;
 
 /**
  * Workspace 文件操作入口：校验工作区会话后直接调用进程内文件处理器，
@@ -28,31 +23,15 @@ import java.time.Duration;
 public class SandboxFiles {
     private static final String EMPTY_HASH =
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    private static final Duration SEARCH_TIMEOUT = Duration.ofSeconds(30);
     private final SandboxSessionManager sessions;
-    private final SandboxService sandboxes;
     private final WorkspacePathResolver paths;
-    private final FileGlobTool glob;
     private final FileReadTool read;
-    private final FileSearchTool search;
     private final FileWriteTool write;
     private final FileEditTool edit;
-    private final FilePatchTool patch;
-
-    public ToolResult listFiles(Long id, String path, String glob, int limit) {
-        return execute(id, (session, workspace) -> this.glob.list(workspace, path, glob, limit));
-    }
 
     public ToolResult readFile(Long id, String path, int startLine, int lineCount) {
         return execute(id, (session, workspace) ->
             read.read(workspace, path, startLine, lineCount));
-    }
-
-    public ToolResult searchCode(Long id, String pattern, String path, String glob, int limit) {
-        return execute(id, (session, workspace) -> {
-            SandboxAllocation sandbox = sandboxes.findAllocation(session.sandboxId());
-            return search.search(sandbox, workspace, pattern, path, glob, limit, SEARCH_TIMEOUT);
-        });
     }
 
     public ToolResult writeFile(Long id, String path, String content) {
@@ -69,14 +48,6 @@ public class SandboxFiles {
         }
         return mutate(id, (session, workspace) ->
             write.write(workspace, path, hash, content, mode));
-    }
-
-    public ToolResult patchFile(Long id, String path, String hash, String patch) {
-        if (patch == null || patch.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024) {
-            return ToolResult.error("TOOL_ARGUMENT_INVALID", "补丁不能为空引用或超过 1MiB");
-        }
-        return mutate(id, (session, workspace) ->
-            this.patch.patch(workspace, path, hash, patch));
     }
 
     public ToolResult editFile(

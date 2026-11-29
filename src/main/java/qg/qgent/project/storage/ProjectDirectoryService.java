@@ -5,9 +5,11 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Comparator;
 import java.util.stream.Stream;
 
@@ -107,7 +109,134 @@ public class ProjectDirectoryService {
      * 删除项目目录及其全部文件；目录不存在时什么都不做。
      */
     public void delete(Long projectId) {
-        Path directory = root.resolve(projectId.toString());
+        deleteTree(root.resolve(projectId.toString()));
+    }
+
+    /** 解绑时回收所有工作树、准备记录与共享 Git 历史；不创建缺失目录。 */
+    public void deleteRepository(Long projectId, Long providerRepositoryId) {
+        Path project = root.resolve(projectId.toString());
+        try {
+            if (!checkedDirectory(project, project)) return;
+            List<Path> entries = new ArrayList<>();
+            collectWorkspaceEntries(project, project.resolve("workspaces"), providerRepositoryId.toString(), entries);
+            collectWorkspaceEntries(project, project.resolve(".git/qgents/workspaces"), providerRepositoryId + ".json", entries);
+            Path git = project.resolve(".git");
+            if (checkedDirectory(project, git)) entries.add(git.resolve(providerRepositoryId + ".git"));
+            // 先检查全部清理目标，异常元数据结构不能导致工作树已删、绑定仍在。
+            for (Path entry : entries) {
+                checkedDirectory(project, entry.getParent());
+                if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)
+                    && (Files.isSymbolicLink(entry)
+                        || !entry.toRealPath().equals(project.toRealPath().resolve(project.relativize(entry))))) {
+                    throw new IOException("仓库清理目标不能是链接: " + entry);
+                }
+            }
+            for (Path entry : entries) deleteRepositoryEntry(project, entry);
+        } catch (IOException e) {
+            throw new UncheckedIOException("仓库目录清理失败", e);
+        }
+    }
+
+    private void collectWorkspaceEntries(Path project, Path parent, String name, List<Path> entries) throws IOException {
+        if (!checkedDirectory(project, parent)) return;
+        try (DirectoryStream<Path> workspaces = Files.newDirectoryStream(parent)) {
+            for (Path workspace : workspaces) {
+                if (checkedDirectory(project, workspace)) entries.add(workspace.resolve(name));
+            }
+        }
+    }
+
+    private boolean checkedDirectory(Path project, Path directory) throws IOException {
+        Path expectedProject;
+        try {
+            expectedProject = root.toRealPath().resolve(project.getFileName());
+        } catch (NoSuchFileException missing) {
+            return false;
+        }
+        Path current = project;
+        if (!checkDirectory(current, project, expectedProject)) return false;
+        for (Path part : project.relativize(directory)) {
+            if (part.toString().isEmpty()) continue;
+            current = current.resolve(part);
+            if (!checkDirectory(current, project, expectedProject)) return false;
+        }
+        return true;
+    }
+
+    private boolean checkDirectory(Path directory, Path project, Path expectedProject) throws IOException {
+        BasicFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException missing) {
+            return false;
+        }
+        if (attributes.isSymbolicLink()) {
+            throw new IOException("仓库清理路径不能包含链接: " + directory);
+        }
+        Path real = directory.toRealPath();
+        if (!real.startsWith(expectedProject)
+            || !real.equals(expectedProject.resolve(project.relativize(directory)))) {
+            throw new IOException("仓库清理路径不能包含链接: " + directory);
+        }
+        if (!attributes.isDirectory()) throw new NotDirectoryException(directory.toString());
+        return true;
+    }
+
+    private void deleteRepositoryEntry(Path project, Path entry) throws IOException {
+        checkedDirectory(project, entry.getParent());
+        if (Files.isSymbolicLink(entry)) throw new IOException("仓库清理目标不能是链接: " + entry);
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(project)) {
+            if (stream instanceof SecureDirectoryStream<Path> secure) {
+                // Linux 上以目录句柄逐级打开，防止校验后父目录被替换成链接。
+                deleteRelative(secure, project.relativize(entry));
+            } else {
+                Files.walkFileTree(entry, new SimpleFileVisitor<>() {
+                    @Override
+                    public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) throws IOException {
+                        checkedDirectory(project, dir);
+                        return FileVisitResult.CONTINUE;
+                    }
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                        checkedDirectory(project, file.getParent());
+                        Files.delete(file);
+                        return FileVisitResult.CONTINUE;
+                    }
+                    @Override
+                    public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
+                        if (error != null) throw error;
+                        checkedDirectory(project, dir);
+                        Files.delete(dir);
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            }
+        } catch (NoSuchFileException missing) {
+            // 未准备过的仓库没有本地文件。
+        }
+    }
+
+    private void deleteRelative(SecureDirectoryStream<Path> directory, Path relative) throws IOException {
+        Path name = relative.getName(0);
+        if (relative.getNameCount() > 1) {
+            try (SecureDirectoryStream<Path> child = directory.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS)) {
+                deleteRelative(child, relative.subpath(1, relative.getNameCount()));
+            }
+            return;
+        }
+        BasicFileAttributes attributes = directory.getFileAttributeView(name, BasicFileAttributeView.class,
+            LinkOption.NOFOLLOW_LINKS).readAttributes();
+        if (attributes.isDirectory()) {
+            try (SecureDirectoryStream<Path> child = directory.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS)) {
+                for (Path entry : child) deleteRelative(child, entry.getFileName());
+            }
+            directory.deleteDirectory(name);
+        } else {
+            directory.deleteFile(name);
+        }
+    }
+
+    private void deleteTree(Path directory) {
         try (Stream<Path> paths = Files.walk(directory)) {
             paths.sorted(Comparator.reverseOrder())
                 .forEach(path -> {

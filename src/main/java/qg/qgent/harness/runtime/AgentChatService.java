@@ -21,7 +21,6 @@ import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.tool.ChatHistorySearchTool;
-import qg.qgent.chat.tool.CrossGroupTools;
 import qg.qgent.github.tool.GitHubCapability;
 import qg.qgent.github.tool.GitHubTools;
 import qg.qgent.harness.briefing.BriefingService;
@@ -40,10 +39,7 @@ import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.GroupMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
-import qg.qgent.memory.tool.AgentMemoryTools;
-import qg.qgent.memory.tool.GroupMemoryTools;
 import qg.qgent.memory.tool.MemoryTools;
-import qg.qgent.memory.tool.MemoryWriteTools;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxSessionManager;
@@ -303,7 +299,7 @@ public class AgentChatService {
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
                 loop.conversation(briefing.systemPrompt(agent, Scope.ROOT, task.direct()), List.of(user));
-            ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null, ".");
+            ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
             AgentLoop.Result result =
                 loop.run(
@@ -440,12 +436,8 @@ public class AgentChatService {
         private final boolean canDelegate;
         private final ActivateSkillTool skills;
         private final ChatHistorySearchTool history;
-        private final CrossGroupTools crossGroupTools;
         private final ReadAttachmentTool attachmentTools;
         private final MemoryTools memory;
-        private final GroupMemoryTools groupMemoryTools;
-        private final MemoryWriteTools memoryWrite;
-        private final AgentMemoryTools agentMemory;
         private final AgentApplicationTools applicationTools;
         private final GitHubTools githubTools;
         private final CodingTools codingTools;
@@ -466,14 +458,7 @@ public class AgentChatService {
             this.history =
                 new ChatHistorySearchTool(
                     AgentChatService.this.history,
-                    work.actorId,
-                    work.projectId,
-                    work.groupId);
-            this.crossGroupTools =
-                new CrossGroupTools(
                     AgentChatService.this.crossGroup,
-                    AgentChatService.this.groupMemory,
-                    AgentChatService.this.history,
                     work.actorId,
                     work.projectId,
                     work.groupId,
@@ -484,23 +469,10 @@ public class AgentChatService {
                     work.actorId,
                     work.projectId,
                     execution.conversation::stageImage);
-            this.memory = new MemoryTools(memories, work.actorId, work.projectId);
-            // 私聊没有群记忆：不装配群记忆工具，避免把私聊内容当群结论或提交到不存在的群。
-            this.groupMemoryTools =
-                work.direct
-                    ? null
-                    : new GroupMemoryTools(
-                        groupMemory,
-                        work.actorId,
-                        work.projectId,
-                        work.groupId);
-            // 子 Agent 只读项目记忆；私聊不写共享的项目记忆。
-            this.memoryWrite =
-                canDelegate && !work.direct
-                    ? new MemoryWriteTools(memories, work.actorId, work.projectId)
-                    : null;
-            this.agentMemory =
-                new AgentMemoryTools(agentMemories, work.projectId, work.agentId);
+            this.memory = new MemoryTools(
+                memories, groupMemory, agentMemories, crossGroup,
+                work.actorId, work.projectId, work.direct ? null : work.groupId,
+                work.agentId, canDelegate && !work.direct);
             // 申请与审批只装配给主 Agent：子 Agent 不能替用户提交申请，也不能代替管理员审批。
             this.applicationTools =
                 canDelegate
@@ -524,15 +496,11 @@ public class AgentChatService {
                 this,
                 skills,
                 history,
-                crossGroupTools,
                 attachmentTools,
                 memory,
-                agentMemory,
                 workspaceTools,
                 githubTools,
                 codingTools);
-            if (groupMemoryTools != null) registry.register(groupMemoryTools);
-            if (memoryWrite != null) registry.register(memoryWrite);
             if (applicationTools != null) registry.register(applicationTools);
             List<ToolCallback> available = new ArrayList<>(registry.callbacks());
             if (!canDelegate)
@@ -551,9 +519,7 @@ public class AgentChatService {
         public ToolResult startSubagent(
             @ToolParam(description = "子任务和必要背景") String instruction,
             @ToolParam(description = "可选初始 Workspace ID；未提供时继承当前选择", required = false)
-            String workspaceId,
-            @ToolParam(description = "可选初始工作目录；未提供时继承当前目录", required = false)
-            String directory) {
+            String workspaceId) {
             if (!canDelegate) return ToolResult.error("DELEGATION_NOT_ALLOWED", "子 Agent 不允许继续委派");
             if (instruction == null || instruction.isBlank())
                 return ToolResult.error("INVALID_ARGUMENT", "子任务内容不能为空");
@@ -563,15 +529,10 @@ public class AgentChatService {
                     : workspaces
                     .require(work.projectId, requiredId(workspaceId))
                     .getId();
-            String childDirectory =
-                directory == null || directory.isBlank()
-                    ? session.directory()
-                    : WorkSession.resolveDirectory(".", directory);
             return work.children.start(
                 execution.run,
                 instruction,
                 selected,
-                childDirectory,
                 text ->
                     loop.conversation(
                         briefing.systemPrompt(work.agent, Scope.CHILD, work.direct),

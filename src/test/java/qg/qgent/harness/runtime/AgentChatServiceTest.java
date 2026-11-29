@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -289,12 +290,7 @@ class AgentChatServiceTest {
                                         .doesNotContain("当前群记忆", "当前群："));
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains("read_agent_memory", "read_project_memory")
-                .doesNotContain(
-                        "write_project_memory",
-                        "edit_group_memory",
-                        "write_group_memory",
-                        "read_group_memory");
+                .contains("read_memory", "edit_memory", "write_memory");
     }
 
     @Test
@@ -318,11 +314,7 @@ class AgentChatServiceTest {
                 .anySatisfy(item -> assertThat(text(item)).contains("# 你负责后端接口"));
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains(
-                        "read_agent_memory",
-                        "write_agent_memory",
-                        "read_project_memory",
-                        "write_project_memory");
+                .contains("read_memory", "edit_memory", "write_memory");
     }
 
     @Test
@@ -493,8 +485,8 @@ class AgentChatServiceTest {
                                     .extracting(ModelClient.ToolDefinition::name)
                                     .contains(
                                             "read_attachment",
-                                            "read_project_memory",
-                                            "write_project_memory");
+                                            "read_memory",
+                                            "write_memory");
                             yield toolCall("start_subagent", "{\"instruction\":\"独立分析接口\"}");
                         }
                         case 2 -> {
@@ -539,8 +531,7 @@ class AgentChatServiceTest {
                         "message_subagent",
                         "continue_subagent",
                         "stop_subagent",
-                        "cancel_agent",
-                        "write_project_memory")
+                        "cancel_agent")
                 .contains("read_attachment");
         verify(fixture.messages())
                 .sendAsAgent(
@@ -566,11 +557,7 @@ class AgentChatServiceTest {
         verify(model).stream(prompts.capture(), any());
         assertThat(prompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains(
-                        "list_other_groups",
-                        "read_other_group_memory",
-                        "search_other_group_chat_history",
-                        "read_other_group_chat_message");
+                .contains("list_groups", "read_memory", "search_chat_history", "read_chat_message");
     }
 
     @Test
@@ -588,7 +575,7 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (calls.incrementAndGet() == 1) {
                         return toolCall(
-                                "search_other_group_chat_history",
+                                "search_chat_history",
                                 "{\"groupId\":\"" + source + "\",\"query\":\"登录\"}");
                     }
                     toolResult.set(
@@ -600,7 +587,7 @@ class AgentChatServiceTest {
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
-        when(fixture.history().searchChatHistory(actor, project, source, "登录", null))
+        when(fixture.history().searchChatHistory(actor, project, source, "登录", 10))
                 .thenReturn(
                         List.of(
                                 new ContextMessage(
@@ -791,7 +778,7 @@ class AgentChatServiceTest {
                     if (childPrompt(request)) {
                         boolean hasToolResult =
                                 request.messages().getLast() instanceof ModelMessage.ToolResponseMessage;
-                        return hasToolResult ? reply("子任务完成") : toolCall("glob_files", "{}");
+                        return hasToolResult ? reply("子任务完成") : toolCall("read_file", "{\"path\":\"README.md\"}");
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 ->
@@ -800,7 +787,7 @@ class AgentChatServiceTest {
                                                 "{\"instruction\":\"分析一\"}"),
                                         new ModelMessage.AssistantMessage.ToolCall("call-2", "start_subagent",
                                                 "{\"instruction\":\"分析二\"}"));
-                        case 2 -> toolCall("glob_files", "{}");
+                        case 2 -> toolCall("read_file", "{\"path\":\"README.md\"}");
                         default -> reply("已汇总两个子任务");
                     };
                 });
@@ -820,18 +807,13 @@ class AgentChatServiceTest {
                                 workspace.getId(),
                                 java.util.UUID.randomUUID(),
                                 WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess()
-                        .listFiles(
-                                any(),
-                                any(String.class),
-                                any(String.class),
-                                org.mockito.ArgumentMatchers.anyInt()))
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
                     workspacesByRun.put(runId, invocation.getArgument(0));
                     codeCalls.countDown();
                     await(releaseCodeCalls);
-                    return Map.of("ok", true, "files", List.of(), "truncated", false);
+                    return qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found");
                 });
 
         var future =
@@ -858,7 +840,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void rootAndChildKeepIndependentWorkspaceAndWorkingDirectorySelections() throws Exception {
+    void rootAndChildKeepIndependentWorkspaceSelections() throws Exception {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -871,31 +853,20 @@ class AgentChatServiceTest {
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
-                        return switch (request.messages().size()) {
-                            case 2 ->
-                                    toolCall(
-                                            "set_working_directory",
-                                            "{\"directory\":\"child-next\"}");
-                            case 4 -> toolCall("glob_files", "{}");
-                            default -> reply("子工作区分析结束");
-                        };
+                        return request.messages().size() == 2
+                            ? toolCall("read_file", "{\"path\":\"child/README.md\"}")
+                            : reply("子工作区分析结束");
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 ->
                                 toolCalls(
                                         new ModelMessage.AssistantMessage.ToolCall("call-1", "use_workspace",
                                                 "{\"workspaceId\":\"" + rootWorkspaceId + "\"}"),
-                                        new ModelMessage.AssistantMessage.ToolCall("call-2", "set_working_directory",
-                                                "{\"directory\":\"parent-start\"}"),
                                         new ModelMessage.AssistantMessage.ToolCall("call-3", "start_subagent",
                                                 "{\"instruction\":\"使用独立工作区\",\"workspaceId\":\""
                                                         + childWorkspaceId
-                                                        + "\",\"directory\":\"child-start\"}"));
-                        case 2 ->
-                                toolCalls(
-                                        new ModelMessage.AssistantMessage.ToolCall("call-4", "set_working_directory",
-                                                "{\"directory\":\"parent-next\"}"),
-                                        new ModelMessage.AssistantMessage.ToolCall("call-5", "glob_files", "{}"));
+                                                        + "\"}"));
+                        case 2 -> toolCall("read_file", "{\"path\":\"parent/README.md\"}");
                         default -> reply("两个工作区已分别完成");
                     };
                 });
@@ -913,32 +884,25 @@ class AgentChatServiceTest {
                                 invocation.getArgument(2),
                                 java.util.UUID.randomUUID(),
                                 "workspaces/" + java.util.UUID.randomUUID()));
-        when(fixture.codeAccess()
-                        .listFiles(
-                                any(),
-                                any(String.class),
-                                any(String.class),
-                                org.mockito.ArgumentMatchers.anyInt()))
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
-                    locations.put(
-                            runId,
-                            new CodeLocation(invocation.getArgument(0), invocation.getArgument(1)));
-                    return Map.of("ok", true, "files", List.of(), "truncated", false);
+                    locations.put(runId, new CodeLocation(invocation.getArgument(0), invocation.getArgument(1)));
+                    return qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found");
                 });
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "分别处理两个工作区");
 
         assertThat(locations).hasSize(2);
         assertThat(locations.get(fixture.root().getId()))
-                .isEqualTo(new CodeLocation(rootWorkspaceId, "parent-next"));
+                .isEqualTo(new CodeLocation(rootWorkspaceId, "parent/README.md"));
         verify(fixture.runs()).startChild(any(), eq("使用独立工作区"), eq(childWorkspaceId));
         verify(fixture.sessions()).acquire(fixture.root().getId(), project, rootWorkspaceId);
         verify(fixture.sessions()).acquire(fixture.root().getId(), project, childWorkspaceId);
         verify(fixture.sessions()).release(rootWorkspaceId, fixture.root().getId());
         verify(fixture.sessions()).release(childWorkspaceId, fixture.root().getId());
         verify(fixture.workspaces(), never()).create(any());
-        assertThat(locations.values()).contains(new CodeLocation(childWorkspaceId, "child-next"));
+        assertThat(locations.values()).contains(new CodeLocation(childWorkspaceId, "child/README.md"));
     }
 
     @Test
@@ -1421,12 +1385,12 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
                         return childCalls.incrementAndGet() == 1
-                                ? toolCall("glob_files", "{}")
+                                ? toolCall("read_file", "{\"path\":\"README.md\"}")
                                 : reply("子任务完成");
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 -> toolCall("start_subagent", "{\"instruction\":\"分析代码\"}");
-                        case 2 -> toolCall("glob_files", "{}");
+                        case 2 -> toolCall("read_file", "{\"path\":\"README.md\"}");
                         case 3 ->
                                 toolCall(
                                         "wait_subagent",
@@ -1447,13 +1411,8 @@ class AgentChatServiceTest {
                                 workspace.getId(),
                                 java.util.UUID.randomUUID(),
                                 WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess()
-                        .listFiles(
-                                any(),
-                                any(String.class),
-                                any(String.class),
-                                org.mockito.ArgumentMatchers.anyInt()))
-                .thenReturn(qg.qgent.harness.tool.ToolResult.ok());
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
+                .thenReturn(qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found"));
         org.mockito.Mockito.doAnswer(
                         invocation -> {
                             AgentRunEntity child =
