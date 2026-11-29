@@ -107,7 +107,30 @@ public class ProjectDirectoryService {
      * 删除项目目录及其全部文件；目录不存在时什么都不做。
      */
     public void delete(Long projectId) {
-        Path directory = root.resolve(projectId.toString());
+        deleteTree(root.resolve(projectId.toString()));
+    }
+
+    /** 解绑时回收所有工作树、准备记录与共享 Git 历史；不创建缺失目录。 */
+    public void deleteRepository(Long projectId, Long providerRepositoryId) {
+        Path project = root.resolve(projectId.toString());
+        deleteWorkspaceEntries(project.resolve("workspaces"), providerRepositoryId.toString());
+        deleteWorkspaceEntries(project.resolve(".git/qgents/workspaces"), providerRepositoryId + ".json");
+        deleteTree(project.resolve(".git").resolve(providerRepositoryId + ".git"));
+    }
+
+    private void deleteWorkspaceEntries(Path parent, String entry) {
+        try (Stream<Path> workspaces = Files.list(parent)) {
+            workspaces.filter(path -> !Files.isSymbolicLink(path))
+                .filter(Files::isDirectory)
+                .forEach(path -> deleteTree(path.resolve(entry)));
+        } catch (NoSuchFileException ignored) {
+            // 尚无工作树或准备记录
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private void deleteTree(Path directory) {
         try (Stream<Path> paths = Files.walk(directory)) {
             paths.sorted(Comparator.reverseOrder())
                 .forEach(path -> {

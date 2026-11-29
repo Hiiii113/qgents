@@ -19,12 +19,13 @@ import qg.qgent.github.mapper.GitHubInstallationStateMapper;
 import qg.qgent.github.mapper.ProjectRepositoryMapper;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
+import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.workspace.service.WorkspaceOperationLock;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * 团队连接 App、项目导入仓库，以及 Agent 操作所需的安装凭证。
@@ -40,6 +41,8 @@ public class GitHubRepositoryService {
     private final GitHubAppClient app;
     private final GitHubAppProperties properties;
     private final TokenService tokens;
+    private final ProjectDirectoryService directories;
+    private final WorkspaceOperationLock locks;
 
     /**
      * 安装回调地址由 GitHub App 设置里的 Setup URL 决定，代码无法覆盖。
@@ -152,10 +155,9 @@ public class GitHubRepositoryService {
     }
 
     /**
-     * Agent 的仓库清单：PROJECT 只读本地导入记录，TEAM 实时读取团队非暂停安装的授权仓库。
-     * 两者都按 GitHub 仓库 ID 排序，TEAM 按 ID 去重；任一安装请求失败时整体失败，不返回部分结果。
+     * Agent 仅可列出当前项目已导入仓库，按 GitHub 仓库 ID 排序，不读取团队远端清单。
      */
-    public Catalog catalog(Long actor, Long projectId, boolean teamScope) {
+    public Catalog catalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
         var project = projects.selectById(projectId);
         var teamInstallations =
@@ -166,50 +168,18 @@ public class GitHubRepositoryService {
             repositories.selectList(
                 Wrappers.<ProjectRepositoryEntity>lambdaQuery()
                     .eq(ProjectRepositoryEntity::getProjectId, projectId));
-        Set<Long> importedIds =
+        List<CatalogRepository> items =
             imported.stream()
-                .map(ProjectRepositoryEntity::getProviderRepositoryId)
-                .collect(Collectors.toSet());
-        List<CatalogRepository> items;
-        if (!teamScope) {
-            items =
-                imported.stream()
-                    .map(r ->
-                        new CatalogRepository(
-                            r.getProviderRepositoryId(),
-                            r.getFullName(),
-                            r.getDefaultBranch(),
-                            r.getHtmlUrl(),
-                            Boolean.TRUE.equals(r.getPrivateRepository()),
-                            true))
-                    .sorted(
-                        Comparator.comparingLong(
-                            CatalogRepository::providerRepositoryId))
-                    .toList();
-        } else {
-            access.requireTeamMember(project.getTeamId(), actor);
-            Map<Long, CatalogRepository> merged = new LinkedHashMap<>();
-            for (var installation : teamInstallations) {
-                if (Boolean.TRUE.equals(installation.getSuspended())) continue;
-                for (var remote : app.repositories(installation.getProviderInstallationId())) {
-                    merged.putIfAbsent(
-                        remote.repositoryId(),
-                        new CatalogRepository(
-                            remote.repositoryId(),
-                            remote.fullName(),
-                            remote.defaultBranch(),
-                            remote.htmlUrl(),
-                            remote.privateRepository(),
-                            importedIds.contains(remote.repositoryId())));
-                }
-            }
-            items =
-                merged.values().stream()
-                    .sorted(
-                        Comparator.comparingLong(
-                            CatalogRepository::providerRepositoryId))
-                    .toList();
-        }
+                .map(r ->
+                    new CatalogRepository(
+                        r.getProviderRepositoryId(),
+                        r.getFullName(),
+                        r.getDefaultBranch(),
+                        r.getHtmlUrl(),
+                        Boolean.TRUE.equals(r.getPrivateRepository()),
+                        true))
+                .sorted(Comparator.comparingLong(CatalogRepository::providerRepositoryId))
+                .toList();
         return new Catalog(connectionStatus(teamInstallations), items);
     }
 
@@ -256,13 +226,23 @@ public class GitHubRepositoryService {
         return repository;
     }
 
-    @Transactional
+    // 单条删除在仓库锁释放前提交，避免 prepare 读到尚未提交的旧绑定并重建工作树。
     public void removeRepository(Long actor, Long projectId, Long repositoryId) {
         access.requireProjectAdmin(projectId, actor);
-        repositories.delete(
+        var repository = repositories.selectOne(
             Wrappers.<ProjectRepositoryEntity>lambdaQuery()
                 .eq(ProjectRepositoryEntity::getProjectId, projectId)
                 .eq(ProjectRepositoryEntity::getId, repositoryId));
+        if (repository == null) return;
+        Long providerId = repository.getProviderRepositoryId();
+        locks.execute(projectId + "/repos/" + providerId, () -> {
+            directories.deleteRepository(projectId, providerId);
+            repositories.delete(
+                Wrappers.<ProjectRepositoryEntity>lambdaQuery()
+                    .eq(ProjectRepositoryEntity::getProjectId, projectId)
+                    .eq(ProjectRepositoryEntity::getId, repositoryId));
+            return null;
+        });
     }
 
     /**

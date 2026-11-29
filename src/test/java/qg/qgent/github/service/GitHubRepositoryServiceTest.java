@@ -4,12 +4,14 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
+import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.workspace.service.WorkspaceOperationLock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import qg.qgent.auth.service.TokenService;
@@ -35,21 +37,17 @@ class GitHubRepositoryServiceTest {
     private final GitHubAppProperties properties = new GitHubAppProperties();
     private final TokenService tokens =
             new TokenService("01234567890123456789012345678901", 15, 30, 30);
-    private final GitHubRepositoryService service =
-            new GitHubRepositoryService(
-                    installations, states, repositories, projects, access, app, properties, tokens);
+    @TempDir Path root;
+    private ProjectDirectoryService directories;
+    private GitHubRepositoryService service;
 
     @BeforeEach
     void setup() {
-        for (Class<?> type :
-                List.of(
-                        GitHubInstallationEntity.class,
-                        GitHubInstallationStateEntity.class,
-                        ProjectRepositoryEntity.class)) {
-            if (TableInfoHelper.getTableInfo(type) == null)
-                TableInfoHelper.initTableInfo(
-                        new MapperBuilderAssistant(new MybatisConfiguration(), "github"), type);
-        }
+        directories = new ProjectDirectoryService(root.toString(), root.toString());
+        var sandboxProperties = new qg.qgent.sandbox.config.SandboxProperties();
+        sandboxProperties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
+        service = new GitHubRepositoryService(installations, states, repositories, projects, access, app,
+            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties));
         when(access.isCanonicalTeamOwner(team, actor)).thenReturn(true);
         var entity = new ProjectEntity();
         entity.setId(project);
@@ -204,7 +202,7 @@ class GitHubRepositoryServiceTest {
         first.setPrivateRepository(true);
         when(repositories.selectList(any())).thenReturn(List.of(second, first));
 
-        var catalog = service.catalog(actor, project, false);
+        var catalog = service.catalog(actor, project);
 
         assertThat(catalog.connectionStatus()).isEqualTo("ACTIVE");
         assertThat(catalog.items())
@@ -217,102 +215,91 @@ class GitHubRepositoryServiceTest {
     }
 
     @Test
-    void teamCatalogMergesInstallationsDeduplicatesAndMarksImports() {
-        var active = installation();
-        var second = installation();
-        second.setId(TestIds.next());
-        second.setProviderInstallationId(13L);
-        when(installations.selectList(any())).thenReturn(List.of(active, second));
-        when(app.repositories(12L))
-                .thenReturn(
-                        List.of(
-                                new GitHubAppClient.Repository(
-                                        35L,
-                                        "owner/shared",
-                                        "main",
-                                        "https://github.com/owner/shared",
-                                        false),
-                                remote()));
-        when(app.repositories(13L))
-                .thenReturn(
-                        List.of(
-                                new GitHubAppClient.Repository(
-                                        35L,
-                                        "owner/shared",
-                                        "main",
-                                        "https://github.com/owner/shared",
-                                        false),
-                                new GitHubAppClient.Repository(
-                                        36L,
-                                        "owner/only-second",
-                                        "dev",
-                                        "https://github.com/owner/only-second",
-                                        true)));
-        var imported = new ProjectRepositoryEntity();
-        imported.setProviderRepositoryId(34L);
-        when(repositories.selectList(any())).thenReturn(List.of(imported));
-
-        var catalog = service.catalog(actor, project, true);
-
-        assertThat(catalog.connectionStatus()).isEqualTo("ACTIVE");
-        assertThat(catalog.items())
-                .extracting(GitHubRepositoryService.CatalogRepository::providerRepositoryId)
-                .containsExactly(34L, 35L, 36L);
-        assertThat(catalog.items())
-                .filteredOn(item -> item.providerRepositoryId() == 34L)
-                .singleElement()
-                .satisfies(item -> assertThat(item.imported()).isTrue());
-        assertThat(catalog.items())
-                .filteredOn(item -> item.providerRepositoryId() == 35L)
-                .singleElement()
-                .satisfies(item -> assertThat(item.imported()).isFalse());
-        verify(access).requireTeamMember(team, actor);
+    void catalogNeverExposesUnimportedTeamRepositoriesEvenWhenAppHasAccess() {
+        when(installations.selectList(any())).thenReturn(List.of(installation()));
+        when(repositories.selectList(any())).thenReturn(List.of());
+        when(app.repositories(12L)).thenReturn(List.of(remote()));
+        assertThat(service.catalog(actor, project).items()).isEmpty();
+        verify(app, never()).repositories(anyLong());
     }
 
     @Test
-    void teamCatalogSkipsSuspendedInstallationsAndReportsStatus() {
+    void catalogRetainsSuspensionAndConnectionStatusWithoutRemoteReads() {
         var suspended = installation();
         suspended.setSuspended(true);
         when(installations.selectList(any())).thenReturn(List.of(suspended));
-        when(repositories.selectList(any())).thenReturn(List.of());
-
-        var catalog = service.catalog(actor, project, true);
-
-        assertThat(catalog.connectionStatus()).isEqualTo("ALL_SUSPENDED");
-        assertThat(catalog.items()).isEmpty();
+        assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("ALL_SUSPENDED");
+        when(installations.selectList(any())).thenReturn(List.of(suspended, installation()));
+        assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("PARTIALLY_SUSPENDED");
+        when(installations.selectList(any())).thenReturn(List.of());
+        assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("NOT_CONNECTED");
         verifyNoInteractions(app);
     }
 
     @Test
-    void teamCatalogDistinguishesPartiallySuspendedAndDisconnected() {
-        var active = installation();
-        var suspended = installation();
-        suspended.setId(TestIds.next());
-        suspended.setSuspended(true);
-        when(installations.selectList(any())).thenReturn(List.of(active, suspended));
-        when(app.repositories(12L)).thenReturn(List.of(remote()));
-        when(repositories.selectList(any())).thenReturn(List.of());
-        assertThat(service.catalog(actor, project, true).connectionStatus())
-                .isEqualTo("PARTIALLY_SUSPENDED");
+    void removingImportDeletesAllWorktreesPreparationRecordsAndSharedHistory() throws Exception {
+        var repository = new ProjectRepositoryEntity();
+        repository.setProviderRepositoryId(34L);
+        when(repositories.selectOne(any())).thenReturn(repository);
+        for (String workspace : List.of("default", "71")) {
+            Path worktree = directories.worktree(project, workspace, 34L);
+            Files.createDirectories(worktree.resolve("src"));
+            Files.writeString(worktree.resolve("src/secret.java"), "old code");
+            Path state = directories.repositoryState(project, workspace, 34L);
+            Files.createDirectories(state.getParent());
+            Files.writeString(state, "prepared");
+        }
+        Path bare = directories.repositoryGit(project, 34L);
+        Files.createDirectories(bare.resolve("objects"));
+        Files.writeString(bare.resolve("objects/history"), "history");
+        Path unrelated = directories.worktree(project, "default", 35L);
+        Files.createDirectories(unrelated);
+        Files.writeString(unrelated.resolve("keep"), "keep");
+        Path otherProject = directories.worktree(999L, "default", 34L);
+        Files.createDirectories(otherProject);
+        Files.writeString(otherProject.resolve("keep"), "keep");
 
-        when(installations.selectList(any())).thenReturn(List.of());
-        assertThat(service.catalog(actor, project, true).connectionStatus())
-                .isEqualTo("NOT_CONNECTED");
+        service.removeRepository(actor, project, 5L);
+
+        for (String workspace : List.of("default", "71")) {
+            assertThat(directories.worktree(project, workspace, 34L)).doesNotExist();
+            assertThat(directories.repositoryState(project, workspace, 34L)).doesNotExist();
+        }
+        assertThat(bare).doesNotExist();
+        assertThat(unrelated.resolve("keep")).hasContent("keep");
+        assertThat(otherProject.resolve("keep")).hasContent("keep");
+        verify(repositories).delete(any());
     }
 
     @Test
-    void teamCatalogFailsWholeListWhenOneInstallationFails() {
-        var active = installation();
-        var second = installation();
-        second.setId(TestIds.next());
-        second.setProviderInstallationId(13L);
-        when(installations.selectList(any())).thenReturn(List.of(active, second));
-        when(app.repositories(12L)).thenReturn(List.of(remote()));
-        when(app.repositories(13L))
-                .thenThrow(new qg.qgent.github.client.GitHubApiException(502, null, false));
+    void removingImportToleratesMissingLocalFilesAndRequiresAdmin() {
+        var repository = new ProjectRepositoryEntity();
+        repository.setProviderRepositoryId(34L);
+        when(repositories.selectOne(any())).thenReturn(repository);
+        service.removeRepository(actor, project, 5L);
+        service.removeRepository(actor, project, 5L);
+        verify(repositories, times(2)).delete(any());
+        doThrow(new IllegalArgumentException("需要管理员")).when(access).requireProjectAdmin(project, actor);
+        assertThatThrownBy(() -> service.removeRepository(actor, project, 5L)).hasMessageContaining("管理员");
+    }
 
-        assertThatThrownBy(() -> service.catalog(actor, project, true))
-                .isInstanceOf(qg.qgent.github.client.GitHubApiException.class);
+    @Test
+    void missingImportDoesNotDeleteOtherRepositoriesOrCreateProjectFiles() {
+        service.removeRepository(actor, project, 5L);
+        verify(repositories, never()).delete(any());
+        assertThat(root.resolve(project.toString())).doesNotExist();
+    }
+
+    @Test
+    void failedLocalCleanupDoesNotReportUnboundRepository() throws Exception {
+        var repository = new ProjectRepositoryEntity();
+        repository.setProviderRepositoryId(34L);
+        when(repositories.selectOne(any())).thenReturn(repository);
+        Path projectRoot = directories.projectRoot(project);
+        Files.writeString(projectRoot.resolve("workspaces"), "not a directory");
+        assertThatThrownBy(() -> service.removeRepository(actor, project, 5L))
+            .isInstanceOf(java.io.UncheckedIOException.class);
+        verify(repositories, never()).delete(any());
     }
 
     @Test
