@@ -81,6 +81,12 @@ app:
     context:
       # 三种记忆（项目 / 群 / Agent 私有）注入 Agent 上下文的字符上限；超过时拒绝写入。
       max-memory-chars: ${APP_AGENT_CONTEXT_MAX_MEMORY_CHARS:12000}
+      # 长任务输入软预算（字符，system 与历史合计）；超过后折叠较早轮次的工具结果，0 表示关闭。
+      soft-budget-chars: ${APP_AGENT_CONTEXT_SOFT_BUDGET_CHARS:120000}
+      # 超预算折叠时始终完整保留的最近轮次数（含这些轮的工具结果）。
+      keep-recent-rounds: ${APP_AGENT_CONTEXT_KEEP_RECENT_ROUNDS:6}
+      # 两次折叠至少相隔的轮次；折叠后仍超预算也不会每轮改写历史前缀。
+      fold-interval-rounds: ${APP_AGENT_CONTEXT_FOLD_INTERVAL_ROUNDS:4}
   # 群记忆后台提炼：定时自检，三档触发规则满足任一即提炼（常规 / 长闲置下限 / 活跃上限）；阈值均可在环境覆盖。
   memory:
     group:

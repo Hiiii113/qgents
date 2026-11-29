@@ -319,6 +319,11 @@ public class AgentChatService {
             status = cancelled ? RunStatus.CANCELLED : RunStatus.FAILED;
             resultText = failure(exception);
             if (!cancelled) root.setFailureCode(FailureCode.AGENT_FAILURE);
+            // 未分类异常也要结算已执行轮次与累计用量；子运行用量由 RunLifecycle 汇总，避免重复记账。
+            if (exception instanceof LoopFailure failure) {
+                rounds = failure.snapshot().rounds();
+                root.addMetrics(failure.snapshot().metrics(), loop.modelName());
+            }
         } finally {
             RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
             metrics.runFinished(

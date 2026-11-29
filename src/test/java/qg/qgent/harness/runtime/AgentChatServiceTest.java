@@ -1433,6 +1433,53 @@ class AgentChatServiceTest {
         return new WorkspaceRun(fixture, workspace, childCalls);
     }
 
+    @Test
+    void unexpectedLoopFailureSettlesExecutedRoundsAndUsageOnTheFailedRun() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                group = TestIds.next(),
+                message = TestIds.next();
+        ModelClient model = model();
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            if (calls.incrementAndGet() == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.AssistantMessage.ToolCall(
+                                                                        "call-1",
+                                                                        "read_memory",
+                                                                        "{\"scope\":\"agent\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(80, 15, 40, 0)));
+                            }
+                            throw new IllegalStateException("意外中断");
+                        });
+        var fixture = fixture(model, actor, project, group, message, childExecutor);
+
+        fixture.service().replyToMention(fixture.event(), fixture.agentId(), "读记忆");
+
+        assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(fixture.root().getFailureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(fixture.root().getRounds()).isEqualTo(2);
+        assertThat(fixture.root().getPromptTokens()).isEqualTo(80);
+        assertThat(fixture.root().getCompletionTokens()).isEqualTo(15);
+        assertThat(fixture.root().getCachedTokens()).isEqualTo(40);
+        verify(fixture.messages())
+                .sendAsAgent(
+                        eq(fixture.agentId()),
+                        eq(group),
+                        argThat(
+                                request ->
+                                        "Agent 执行失败：意外中断"
+                                                .equals(request.getContent().get("text"))));
+    }
+
     private Fixture fixture(
             ModelClient model,
             Long actor,

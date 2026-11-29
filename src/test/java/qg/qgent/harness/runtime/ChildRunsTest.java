@@ -1,13 +1,21 @@
 package qg.qgent.harness.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.harness.entity.AgentRunEntity;
+import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
+import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage.UserMessage;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.sandbox.service.SandboxSessionManager;
@@ -106,5 +114,86 @@ class ChildRunsTest {
                 mock(AgentLoop.class),
                 child -> List.of(),
                 child -> RunStreamSink.NONE);
+    }
+
+    @Test
+    void readingStatusTruncatesTheResultLikeCompletionNotifications() {
+        Long runId = TestIds.next();
+        AgentRunEntity run = new AgentRunEntity();
+        run.setId(runId);
+        run.setStatus(RunStatus.SUCCEEDED);
+        run.setResult("r".repeat(NOTIFIED_RESULT_LIMIT + 100));
+        ChildRuns children = children(runId);
+        ChildRuns.Execution child = new ChildRuns.Execution(run, null, null);
+        assertThat(children.reserve(child)).isTrue();
+
+        var status = children.status(runId.toString(), true);
+
+        assertThat(status.get("result"))
+                .isEqualTo(
+                        "r".repeat(NOTIFIED_RESULT_LIMIT - TRUNCATED_MARKER.length())
+                                + TRUNCATED_MARKER);
+        // 子运行记录仍保留完整正文。
+        assertThat(run.getResult()).hasSize(NOTIFIED_RESULT_LIMIT + 100);
+    }
+
+    @Test
+    void unexpectedLoopFailureSettlesRoundsAndUsageOnTheChildRun() {
+        Long runId = TestIds.next();
+        AgentRunEntity run = new AgentRunEntity();
+        run.setId(runId);
+        run.setParentRunId(TestIds.next());
+        run.setStatus(RunStatus.RUNNING);
+        AgentRunService runs = mock(AgentRunService.class);
+        when(runs.startChild(any(), any(), any())).thenReturn(run);
+        AgentLoop loop = mock(AgentLoop.class);
+        when(loop.modelName()).thenReturn("deepseek-chat");
+        when(loop.run(any(), any(), any(), any(), any(), any()))
+                .thenThrow(
+                        new LoopFailure(
+                                new AgentLoop.Result(
+                                        false,
+                                        null,
+                                        2,
+                                        new AgentLoop.Metrics(100, 20, 60, 5, 12L, 900L, 40L, 1, 0),
+                                        FailureCode.AGENT_FAILURE),
+                                new IllegalStateException("模型不可用")));
+        WorkContext work = new WorkContext(null, null, null, null, null, runId, false);
+        ChildRuns children =
+                new ChildRuns(
+                        runId,
+                        1,
+                        Runnable::run,
+                        runs,
+                        new RunLifecycle(runs, mock(SandboxSessionManager.class), work),
+                        () -> false,
+                        loop,
+                        child -> List.of(),
+                        child -> RunStreamSink.NONE);
+        work.children = children;
+
+        var started =
+                children.start(
+                        run, "检查", null, text -> conversation());
+
+        assertThat(started.get("runId")).isEqualTo(runId.toString());
+        // 异常路径也要把已执行轮次与用量结算到子运行。
+        assertThat(run.getPromptTokens()).isEqualTo(100);
+        assertThat(run.getCachedTokens()).isEqualTo(60);
+        assertThat(run.getModelTimeMs()).isEqualTo(900);
+        assertThat(run.getToolCalls()).isEqualTo(1);
+        assertThat(run.getFailureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        verify(runs)
+                .finish(
+                        eq(run),
+                        eq(RunStatus.FAILED),
+                        contains("模型不可用"),
+                        eq(2));
+    }
+
+    private static AgentLoop.Conversation conversation() {
+        return new AgentLoop(
+                        mock(ModelClient.class), new ObjectMapper(), 1, 1, Duration.ofMinutes(1))
+                .conversation("子 Agent", List.of());
     }
 }
