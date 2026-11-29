@@ -70,20 +70,25 @@ public class SandboxProperties {
     // stdout 和 stderr 各自在 Sandbox 内存中允许保留的最大字节数。
     private int maxOutputBytes = 1024 * 1024;
 
-    // 单个 Sandbox 的 Maven / Maven Wrapper 临时缓存容量上限（Docker tmpfs size，如 2g、512m 或字节数）。
-    // 只作为本 Sandbox 的可写 tmpfs，Sandbox 销毁后即清理，不是宿主机持久缓存，也不与其他 Sandbox 或 Project 共享。
+    // 是否把包管理器缓存持久化到项目目录（caches/），跨沙箱复用；false 时回退为每个 Sandbox 独立 tmpfs。
+    private boolean persistentCaches = true;
+
+    // persistentCaches=false 时单个 Sandbox 的 Maven / Maven Wrapper 缓存容量上限（Docker tmpfs size）。
     private String mavenCacheSize = "2g";
 
-    // 单个 Sandbox 的 Gradle 临时缓存容量上限（Docker tmpfs size，如 3g、512m 或字节数）。
-    // 只作为本 Sandbox 的可写 tmpfs，Sandbox 销毁后即清理，不是宿主机持久缓存，也不与其他 Sandbox 或 Project 共享。
+    // persistentCaches=false 时单个 Sandbox 的 Gradle 缓存容量上限（Docker tmpfs size）。
     private String gradleCacheSize = "3g";
 
-    // 单个 Sandbox 的 npm 临时缓存容量上限（Docker tmpfs size，如 1g、512m 或字节数）。
-    // 只作为本 Sandbox 的可写 tmpfs，Sandbox 销毁后即清理，不是宿主机持久缓存，也不与其他 Sandbox 或 Project 共享。
+    // persistentCaches=false 时单个 Sandbox 的 npm 缓存容量上限（Docker tmpfs size）。
     private String npmCacheSize = "1g";
 
-    // 沙箱开发用户 HOME 的临时可写容量，覆盖各构建工具的隐藏状态目录。
+    // 沙箱开发用户 HOME 的临时可写容量，覆盖各构建工具的隐藏状态目录；始终随沙箱销毁。
     private String developerHomeSize = "8g";
+
+    // 沙箱内 Git 的默认提交身份；通过系统级 gitconfig 注入，仓库本地、用户全局和显式 -c 配置优先。
+    // 两项同时为空时关闭注入，避免覆盖部署环境自己的身份配置。
+    private String gitIdentityName = "Qgents Agent";
+    private String gitIdentityEmail = "agent@qgents.local";
 
     // 新建沙箱默认使用的镜像配置。
     private String imageProfile = "dev-tools";
@@ -96,6 +101,34 @@ public class SandboxProperties {
         }
         containerId(parts[0]);
         containerId(parts[1]);
+    }
+
+    @PostConstruct
+    void validateGitIdentity() {
+        if (hasText(gitIdentityName) != hasText(gitIdentityEmail)) {
+            throw new IllegalArgumentException(
+                "sandbox.git-identity-name 与 sandbox.git-identity-email 必须同时设置或同时为空");
+        }
+        rejectControlCharacters(gitIdentityName, "sandbox.git-identity-name");
+        rejectControlCharacters(gitIdentityEmail, "sandbox.git-identity-email");
+    }
+
+    public boolean hasGitIdentity() {
+        return hasText(gitIdentityName) && hasText(gitIdentityEmail);
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static void rejectControlCharacters(String value, String property) {
+        if (value == null) return;
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (character < 0x20 || character == 0x7f) {
+                throw new IllegalArgumentException(property + " 不能包含控制字符");
+            }
+        }
     }
 
     public int containerUid() {

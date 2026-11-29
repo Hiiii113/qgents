@@ -1,8 +1,10 @@
 package qg.qgent.sandbox.runtime;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -11,20 +13,27 @@ import static org.mockito.Mockito.when;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.model.AccessMode;
+import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.HostConfig;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 import qg.qgent.support.TestIds;
@@ -41,26 +50,35 @@ class DockerContainerRuntimeTest {
                         docker,
                         new SandboxProperties(),
                         mock(WorkspacePathResolver.class),
-                        mock(SandboxBindFactory.class));
+                        mock(SandboxBindFactory.class),
+                        mock(ProjectDirectoryService.class));
 
         org.junit.jupiter.api.Assertions.assertDoesNotThrow(runtime::recoverManagedContainers);
     }
 
     @Test
-    void tmpfsMountsIncludeBuildCachesAndUseConfiguredSizes() {
-        SandboxProperties properties = new SandboxProperties();
-        properties.setMavenCacheSize("1g");
-        properties.setGradleCacheSize("3g");
-        properties.setNpmCacheSize("512m");
-        Map<String, String> tmpfs = runtime(properties).tmpfsMounts();
+    void tmpfsMountsOnlyHoldScratchDirectoriesWhenCachesPersist() {
+        Map<String, String> tmpfs = runtime(new SandboxProperties()).tmpfsMounts();
 
-        assertEquals(9, tmpfs.size());
+        assertEquals(4, tmpfs.size());
         assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/tmp"));
         assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/var/tmp"));
         assertEquals("rw,noexec,nosuid,size=64m", tmpfs.get("/run"));
         assertEquals(
                 "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=8g",
                 tmpfs.get("/home/developer"));
+    }
+
+    @Test
+    void tmpfsMountsUseConfiguredCacheSizesWhenPersistenceDisabled() {
+        SandboxProperties properties = new SandboxProperties();
+        properties.setPersistentCaches(false);
+        properties.setMavenCacheSize("1g");
+        properties.setGradleCacheSize("3g");
+        properties.setNpmCacheSize("512m");
+        Map<String, String> tmpfs = runtime(properties).tmpfsMounts();
+
+        assertEquals(9, tmpfs.size());
         assertEquals(
                 "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=1g",
                 tmpfs.get("/home/developer/.m2"));
@@ -81,6 +99,7 @@ class DockerContainerRuntimeTest {
     @Test
     void tmpfsMountsUseConfiguredContainerUser() {
         SandboxProperties properties = new SandboxProperties();
+        properties.setPersistentCaches(false);
         properties.setContainerUser("2000:3000");
 
         Map<String, String> tmpfs = runtime(properties).tmpfsMounts();
@@ -102,17 +121,21 @@ class DockerContainerRuntimeTest {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/default";
-        Files.createDirectories(localRoot.resolve(storageKey));
         SandboxProperties properties = new SandboxProperties();
         properties.setContainerUser("0:0");
         var directories =
-                new qg.qgent.project.storage.ProjectDirectoryService(
+                new ProjectDirectoryService(
                         localRoot.toString(), root.resolve("host").toString());
         DockerClient docker = mock(DockerClient.class);
         CreateContainerCmd createCmd = stubContainerCreation(docker);
         WorkspacePathResolver paths = new WorkspacePathResolver(directories);
 
-        new DockerContainerRuntime(docker, properties, paths, new SandboxBindFactory(paths))
+        new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories)
                 .create(allocation(storageKey));
 
         verify(createCmd).withUser("0:0");
@@ -121,29 +144,32 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 "rw,nosuid,nodev,uid=0,gid=0,mode=700,size=8g",
                 hostConfigCaptor.getValue().getTmpFs().get("/home/developer"));
-        // 0:0 跳过工作区属主调整只能在 POSIX 文件系统上通过文件属主观察，Windows 测试环境不断言这部分。
+        assertThat(localRoot.resolve(projectId + "/caches/m2")).isDirectory();
+        // 0:0 跳过工作区与缓存属主调整只能在 POSIX 文件系统上通过文件属主观察，Windows 测试环境不断言这部分。
     }
 
     @Test
-    void createUsesWritableRootfsAndPreservesUserAndResourceLimits() throws Exception {
+    void createMountsPersistentCachesAndFallbackGitIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/default";
         Files.createDirectories(localRoot.resolve(projectId + "/workspaces/default"));
         SandboxProperties properties = new SandboxProperties();
         var directories =
-                new qg.qgent.project.storage.ProjectDirectoryService(
+                new ProjectDirectoryService(
                         localRoot.toString(), root.resolve("host").toString());
 
         DockerClient docker = mock(DockerClient.class);
         CreateContainerCmd createCmd = stubContainerCreation(docker);
 
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
         DockerContainerRuntime runtime =
                 new DockerContainerRuntime(
                         docker,
                         properties,
-                        new WorkspacePathResolver(directories),
-                        new SandboxBindFactory(new WorkspacePathResolver(directories)));
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories);
 
         SandboxAllocation allocation = allocation(storageKey);
         runtime.create(allocation);
@@ -165,38 +191,209 @@ class DockerContainerRuntimeTest {
                 "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=8g",
                 hostConfig.getTmpFs().get("/home/developer"));
         assertEquals("rw,noexec,nosuid,size=512m", hostConfig.getTmpFs().get("/var/tmp"));
+        assertFalse(hostConfig.getTmpFs().containsKey("/home/developer/.m2"));
+
+        Path hostProject = root.resolve("host").resolve(projectId.toString());
+        List<Bind> binds = Arrays.asList(hostConfig.getBinds());
         assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=2g",
-                hostConfig.getTmpFs().get("/home/developer/.m2"));
+                List.of(
+                        "/qgents/project/.git",
+                        "/qgents/project/workspaces/default",
+                        "/workspace",
+                        "/home/developer/.m2",
+                        "/home/developer/.gradle",
+                        "/home/developer/.npm",
+                        "/home/developer/.cache",
+                        "/opt/pnpm",
+                        "/qgents/gitconfig"),
+                binds.stream().map(bind -> bind.getVolume().getPath()).toList());
         assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=3g",
-                hostConfig.getTmpFs().get("/home/developer/.gradle"));
+                List.of(
+                        hostProject.resolve(".git").toString(),
+                        hostProject.resolve("workspaces/default").toString(),
+                        hostProject.resolve("workspaces/default").toString(),
+                        hostProject.resolve("caches/m2").toString(),
+                        hostProject.resolve("caches/gradle").toString(),
+                        hostProject.resolve("caches/npm").toString(),
+                        hostProject.resolve("caches/cache").toString(),
+                        hostProject.resolve("caches/pnpm").toString(),
+                        hostProject.resolve("caches/gitconfig").toString()),
+                binds.stream().map(Bind::getPath).toList());
+        binds.subList(0, 8).forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
+        assertEquals(AccessMode.ro, binds.get(8).getAccessMode());
+
+        Path localCaches = localRoot.resolve(projectId + "/caches");
+        for (String directory : List.of("m2", "gradle", "npm", "cache", "pnpm")) {
+            assertThat(localCaches.resolve(directory)).isDirectory();
+        }
         assertEquals(
-                "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=1g",
-                hostConfig.getTmpFs().get("/home/developer/.npm"));
+                "[user]\n"
+                        + "\tname = \"Qgents Agent\"\n"
+                        + "\temail = \"agent@qgents.local\"\n"
+                        + "[include]\n"
+                        + "\tpath = /etc/gitconfig\n",
+                Files.readString(localCaches.resolve("gitconfig"), StandardCharsets.UTF_8));
+
+        ArgumentCaptor<List<String>> environmentCaptor = ArgumentCaptor.forClass(List.class);
+        verify(createCmd).withEnv(environmentCaptor.capture());
         assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=512m",
-                hostConfig.getTmpFs().get("/home/developer/.cache"));
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=1g",
-                hostConfig.getTmpFs().get("/opt/pnpm"));
+                List.of("GIT_CONFIG_SYSTEM=/qgents/gitconfig"),
+                environmentCaptor.getValue());
+    }
+
+    @Test
+    void createSkipsGitIdentityAndCacheMountsWhenDisabled() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        String storageKey = projectId + "/workspaces/default";
+        SandboxProperties properties = new SandboxProperties();
+        properties.setPersistentCaches(false);
+        properties.setGitIdentityName("");
+        properties.setGitIdentityEmail("");
+        var directories =
+                new ProjectDirectoryService(
+                        localRoot.toString(), root.resolve("host").toString());
+        DockerClient docker = mock(DockerClient.class);
+        CreateContainerCmd createCmd = stubContainerCreation(docker);
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+
+        new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories)
+                .create(allocation(storageKey));
+
+        ArgumentCaptor<HostConfig> hostConfigCaptor = ArgumentCaptor.forClass(HostConfig.class);
+        verify(createCmd).withHostConfig(hostConfigCaptor.capture());
         assertEquals(
                 List.of(
                         "/qgents/project/.git",
                         "/qgents/project/workspaces/default",
                         "/workspace"),
-                Arrays.stream(hostConfig.getBinds())
+                Arrays.stream(hostConfigCaptor.getValue().getBinds())
                         .map(bind -> bind.getVolume().getPath())
                         .toList());
-        Path hostProject = root.resolve("host").resolve(projectId.toString());
+        assertThat(localRoot.resolve(projectId + "/caches/gitconfig")).doesNotExist();
+
+        ArgumentCaptor<List<String>> environmentCaptor = ArgumentCaptor.forClass(List.class);
+        verify(createCmd).withEnv(environmentCaptor.capture());
+        assertEquals(List.of(), environmentCaptor.getValue());
+    }
+
+    @Test
+    void destroyKeepsProjectCaches() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        String storageKey = projectId + "/workspaces/default";
+        SandboxProperties properties = new SandboxProperties();
+        var directories =
+                new ProjectDirectoryService(
+                        localRoot.toString(), root.resolve("host").toString());
+        DockerClient docker = mock(DockerClient.class);
+        stubContainerCreation(docker);
+        RemoveContainerCmd removeCmd = mock(RemoveContainerCmd.class);
+        when(removeCmd.withForce(true)).thenReturn(removeCmd);
+        when(removeCmd.withRemoveVolumes(true)).thenReturn(removeCmd);
+        when(docker.removeContainerCmd("container-1")).thenReturn(removeCmd);
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+
+        DockerContainerRuntime runtime =
+                new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories);
+        SandboxAllocation allocation = allocation(storageKey);
+        runtime.create(allocation);
+        Path localCaches = localRoot.resolve(projectId + "/caches");
+
+        runtime.destroy(allocation.getId());
+
+        assertThat(localCaches.resolve("m2")).isDirectory();
+        assertThat(localCaches.resolve("gitconfig")).exists();
+    }
+
+    @Test
+    void gitIdentityIsFallbackBelowRepositoryIdentity() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        String storageKey = projectId + "/workspaces/default";
+        String identityName = "Name #tag \"quoted\" \\ slash";
+        String identityEmail = "agent+qa@example.com";
+        SandboxProperties properties = new SandboxProperties();
+        properties.setGitIdentityName(identityName);
+        properties.setGitIdentityEmail(identityEmail);
+        var directories =
+                new ProjectDirectoryService(localRoot.toString(), localRoot.toString());
+        DockerClient docker = mock(DockerClient.class);
+        stubContainerCreation(docker);
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+        new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories)
+                .create(allocation(storageKey));
+
+        Path gitConfig = localRoot.resolve(projectId + "/caches/gitconfig");
+        Path repo = Files.createDirectory(root.resolve("repo"));
+        Path home = Files.createDirectory(root.resolve("home"));
+        Map<String, String> environment =
+                Map.of(
+                        "GIT_CONFIG_SYSTEM", gitConfig.toAbsolutePath().toString(),
+                        "GIT_CONFIG_GLOBAL",
+                                root.resolve("global-gitconfig").toAbsolutePath().toString(),
+                        "HOME", home.toAbsolutePath().toString(),
+                        "GIT_TERMINAL_PROMPT", "0");
+
+        git(environment, repo, "init", "-q", ".");
+        git(environment, repo, "commit", "--allow-empty", "-qm", "fallback");
         assertEquals(
-                List.of(
-                        hostProject.resolve(".git").toString(),
-                        hostProject.resolve("workspaces/default").toString(),
-                        hostProject.resolve("workspaces/default").toString()),
-                Arrays.stream(hostConfig.getBinds()).map(bind -> bind.getPath()).toList());
-        Arrays.stream(hostConfig.getBinds())
-                .forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
+                identityName + " <" + identityEmail + ">",
+                git(environment, repo, "log", "-1", "--format=%an <%ae>"));
+
+        git(environment, repo, "config", "user.name", "Repo Local");
+        git(environment, repo, "config", "user.email", "local@example.com");
+        git(environment, repo, "commit", "--allow-empty", "-qm", "local");
+        assertEquals(
+                "Repo Local <local@example.com>",
+                git(environment, repo, "log", "-1", "--format=%an <%ae>"));
+    }
+
+    private String git(Map<String, String> environment, Path directory, String... arguments)
+            throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add("git");
+        command.addAll(List.of(arguments));
+        ProcessBuilder builder =
+                new ProcessBuilder(command)
+                        .directory(directory.toFile())
+                        .redirectErrorStream(true);
+        builder.environment()
+                .keySet()
+                .removeIf(
+                        key ->
+                                key.startsWith("GIT_CONFIG_")
+                                        || key.startsWith("GIT_AUTHOR_")
+                                        || key.startsWith("GIT_COMMITTER_"));
+        builder.environment().putAll(environment);
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException unavailable) {
+            Assumptions.assumeTrue(false, "当前环境没有可用的 git: " + unavailable.getMessage());
+            return "";
+        }
+        String output =
+                new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
+                        .trim();
+        int exit = process.waitFor();
+        assertEquals(0, exit, () -> "git " + String.join(" ", arguments) + " 失败: " + output);
+        return output;
     }
 
     private CreateContainerCmd stubContainerCreation(DockerClient docker) {
@@ -208,6 +405,7 @@ class DockerContainerRuntimeTest {
         when(createCmd.withName(any())).thenReturn(createCmd);
         when(createCmd.withUser(any())).thenReturn(createCmd);
         when(createCmd.withWorkingDir(any())).thenReturn(createCmd);
+        when(createCmd.withEnv(anyList())).thenReturn(createCmd);
         when(createCmd.withLabels(any())).thenReturn(createCmd);
         when(createCmd.withHostConfig(any(HostConfig.class))).thenReturn(createCmd);
         when(createCmd.withCmd("sleep", "infinity")).thenReturn(createCmd);
@@ -233,11 +431,13 @@ class DockerContainerRuntimeTest {
     }
 
     private DockerContainerRuntime runtime(SandboxProperties properties) {
-        WorkspacePathResolver paths =
-                new WorkspacePathResolver(
-                        new qg.qgent.project.storage.ProjectDirectoryService(
-                                root.toString(), root.toString()));
+        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
         return new DockerContainerRuntime(
-                mock(DockerClient.class), properties, paths, new SandboxBindFactory(paths));
+                mock(DockerClient.class),
+                properties,
+                paths,
+                new SandboxBindFactory(paths, properties),
+                directories);
     }
 }

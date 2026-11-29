@@ -239,11 +239,15 @@ sandbox:
   network-policy: ${SANDBOX_NETWORK_POLICY:outbound}
   # stdout 和 stderr 各自允许保留的最大字节数
   max-output-bytes: ${SANDBOX_MAX_OUTPUT_BYTES:1048576}
-  # 单个 Sandbox 的 Maven / Maven Wrapper 临时缓存容量上限（容器内可写 tmpfs，Sandbox 销毁后清理）
+  # 包管理器缓存持久化到项目目录（caches/），跨沙箱复用；false 时回退为每个沙箱独立 tmpfs。
+  persistent-caches: ${SANDBOX_PERSISTENT_CACHES:true}
+  # persistent-caches=false 时各缓存 tmpfs 容量上限；启用持久缓存时忽略。
   maven-cache-size: ${SANDBOX_MAVEN_CACHE_SIZE:2g}
-  # 单个 Sandbox 的 Gradle 临时缓存容量上限（容器内可写 tmpfs，Sandbox 销毁后清理）
   gradle-cache-size: ${SANDBOX_GRADLE_CACHE_SIZE:3g}
-  # 单个 Sandbox 的 npm 临时缓存容量上限（容器内可写 tmpfs，Sandbox 销毁后清理）
   npm-cache-size: ${SANDBOX_NPM_CACHE_SIZE:1g}
-  # 开发用户 HOME 的临时 tmpfs 容量；随沙箱销毁，Workspace 中的文件仍持久保留。
+  # 开发用户 HOME 的临时 tmpfs 容量；始终随沙箱销毁，Workspace 和项目缓存仍持久保留。
   developer-home-size: ${SANDBOX_DEVELOPER_HOME_SIZE:8g}
+  # 沙箱内 Git 默认提交身份，作为系统级 gitconfig 回退；仓库本地、用户全局和显式 -c 配置优先。
+  # 两项同时为空可关闭注入；配置值不能包含控制字符。
+  git-identity-name: "${SANDBOX_GIT_IDENTITY_NAME:Qgents Agent}"
+  git-identity-email: ${SANDBOX_GIT_IDENTITY_EMAIL:agent@qgents.local}

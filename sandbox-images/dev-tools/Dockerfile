@@ -12,7 +12,7 @@ ARG ANDROID_COMMAND_LINE_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea6108
 ARG ANDROID_API_LEVEL=35
 ARG ANDROID_BUILD_TOOLS_VERSION=35.0.0
 
-# 镜像内的工具版本与缓存位置；后端运行沙箱时将 HOME 和构建缓存挂为临时 tmpfs。
+# 镜像内的工具版本与缓存位置；后端运行沙箱时将 HOME 挂为 tmpfs，构建缓存默认按项目持久化。
 ENV DEBIAN_FRONTEND=noninteractive \
     MAVEN_VERSION=3.9.11 \
     GRADLE_VERSION=8.10.2 \

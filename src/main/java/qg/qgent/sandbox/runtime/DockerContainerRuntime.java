@@ -9,15 +9,19 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -54,10 +58,11 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private final SandboxProperties properties;
     private final WorkspacePathResolver paths;
     private final SandboxBindFactory bindFactory;
+    private final ProjectDirectoryService projects;
     private final ConcurrentMap<UUID, SandboxAllocation> allocations = new ConcurrentHashMap<>();
 
     /**
-     * 创建一个非特权沙箱容器，并把唯一允许持久写入的 Workspace 挂载到容器内。
+     * 创建一个非特权沙箱容器，并把 Workspace 和项目级持久缓存挂载到容器内。
      * 相同 Sandbox 编号的重复请求会返回冲突。
      */
     @Override
@@ -67,12 +72,20 @@ public class DockerContainerRuntime implements ContainerRuntime {
             throw new SandboxException(CONFLICT, "SANDBOX_ID_CONFLICT", "沙箱编号已经存在");
         }
 
+        Path workspace = paths.resolveLocal(allocation.getWorkspaceStorageKey());
+        // Workspace 路径为 <项目根>/workspaces/<目录>，据此创建项目级缓存。
+        Path projectRoot = workspace.getParent().getParent();
+        Path cacheRoot = projects.cacheRoot(projectRoot);
+        writeGitIdentity(cacheRoot);
+        List<Path> caches = properties.isPersistentCaches()
+            ? createCacheDirectories(projectRoot)
+            : List.of();
         if (!properties.runsAsRoot()) {
             // workspace 目录属主需与容器运行用户一致，非 root 沙箱才能读写 git 检出的文件。
-            grantSandboxOwnership(
-                allocation.getId(), paths.resolveLocal(allocation.getWorkspaceStorageKey()));
+            grantSandboxOwnership(allocation.getId(), workspace);
             grantSandboxOwnership(
                 allocation.getId(), paths.resolveLocalGit(allocation.getWorkspaceStorageKey()));
+            for (Path cache : caches) grantCacheOwnership(allocation.getId(), cache);
         }
         String image =
             Optional.ofNullable(properties.getImages().get(allocation.getImageProfile()))
@@ -98,6 +111,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
                     .withName("qgents-sandbox-" + allocation.getId())
                     .withUser(properties.getContainerUser())
                     .withWorkingDir("/workspace")
+                    .withEnv(environment())
                     .withLabels(labels(allocation))
                     .withHostConfig(hostConfig)
                     .withCmd("sleep", "infinity")
@@ -122,6 +136,65 @@ public class DockerContainerRuntime implements ContainerRuntime {
             removeContainerQuietly(containerId);
             throw new SandboxException(BAD_GATEWAY, "DOCKER_CREATE_FAILED", "Docker Engine 创建沙箱失败");
         }
+    }
+
+    /**
+     * 项目级包管理器缓存目录；内容由容器用户写入，后续容器复用，容器销毁不会删除。
+     */
+    private List<Path> createCacheDirectories(Path projectRoot) {
+        return SandboxBindFactory.CACHE_MOUNTS.stream()
+            .map(mount -> projects.cacheDirectory(projectRoot, mount.directory()))
+            .toList();
+    }
+
+    /**
+     * 将 Git 默认身份写入项目缓存，作为系统级配置回退。
+     * 只改 system scope，仓库本地、用户全局和显式 -c 配置仍然优先；关闭身份时不留下旧文件。
+     */
+    private void writeGitIdentity(Path cacheRoot) {
+        Path config = cacheRoot.resolve(SandboxBindFactory.GIT_CONFIG_FILE);
+        String content = gitIdentityConfig();
+        try {
+            if (content.isEmpty()) {
+                Files.deleteIfExists(config);
+                return;
+            }
+            if (Files.exists(config) && Files.readString(config, StandardCharsets.UTF_8).equals(content)) return;
+            Path temporary = Files.createTempFile(cacheRoot, "gitconfig-", ".tmp");
+            try {
+                Files.writeString(temporary, content, StandardCharsets.UTF_8);
+                try {
+                    // 后端和沙箱可能使用不同 uid，至少保证配置对所有用户可读。
+                    Files.setPosixFilePermissions(
+                        temporary, PosixFilePermissions.fromString("rw-r--r--"));
+                } catch (UnsupportedOperationException e) {
+                    // Windows 挂载不支持 POSIX 权限。
+                }
+                // 正在执行的 Git 命令不能读到空文件或写了一半的配置。
+                Files.move(temporary, config, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("沙箱 Git 身份配置写入失败", e);
+        }
+    }
+
+    private String gitIdentityConfig() {
+        if (!properties.hasGitIdentity()) return "";
+        // 默认身份写在前，再 include 原系统配置，让管理员已有的 system 级身份和配置保持优先。
+        return "[user]\n\tname = %s\n\temail = %s\n[include]\n\tpath = /etc/gitconfig\n".formatted(
+            quoted(properties.getGitIdentityName().trim()),
+            quoted(properties.getGitIdentityEmail().trim()));
+    }
+
+    private static String quoted(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private List<String> environment() {
+        if (!properties.hasGitIdentity()) return List.of();
+        return List.of("GIT_CONFIG_SYSTEM=" + SandboxBindFactory.CONTAINER_GIT_CONFIG);
     }
 
     /**
@@ -158,9 +231,41 @@ public class DockerContainerRuntime implements ContainerRuntime {
     }
 
     /**
-     * 构建容器可写 tmpfs 挂载：/tmp、/run、开发用户 HOME 以及构建缓存目录。
-     * 各构建缓存容量由 Sandbox 配置控制，仅作为本 Sandbox 的临时缓存，随容器销毁清理；
-     * 不挂载宿主机路径；rootfs 可写仅影响当前容器，持久文件仍通过完整 Workspace 挂载保存。
+     * 只调整缓存顶层目录的属主，不对已有大缓存做递归遍历。
+     * 缓存内容由同一运行用户写入，后续容器可以直接复用；Docker Desktop 的 Windows 挂载不支持 unix 属性，直接跳过。
+     */
+    private void grantCacheOwnership(UUID sandboxId, Path cache) {
+        try {
+            if (ownedByContainerUser(cache)) return;
+            Files.setAttribute(
+                cache, "unix:uid", properties.containerUid(), LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(
+                cache, "unix:gid", properties.containerGid(), LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            log.debug(
+                "sandbox cache ownership skipped sandboxId={} category={}",
+                sandboxId,
+                e.getClass().getSimpleName());
+        }
+    }
+
+    private boolean ownedByContainerUser(Path directory) throws IOException {
+        Object uid;
+        Object gid;
+        try {
+            uid = Files.getAttribute(directory, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+            gid = Files.getAttribute(directory, "unix:gid", LinkOption.NOFOLLOW_LINKS);
+        } catch (UnsupportedOperationException e) {
+            // 非 POSIX 文件系统（Docker Desktop 的 Windows 挂载）由 Docker 自行映射权限。
+            return true;
+        }
+        return uid.equals(properties.containerUid()) && gid.equals(properties.containerGid());
+    }
+
+    /**
+     * 构建容器可写 tmpfs 挂载：/tmp、/run 和开发用户 HOME。
+     * 包管理器缓存默认挂载项目级持久目录；关闭持久缓存时回退为容量由 Sandbox 配置控制的 tmpfs，随容器销毁清理。
+     * rootfs 可写仅影响当前容器，持久文件仍通过完整 Workspace 与项目缓存挂载保存。
      */
     Map<String, String> tmpfsMounts() {
         int uid = properties.containerUid();
@@ -171,16 +276,26 @@ public class DockerContainerRuntime implements ContainerRuntime {
         // Docker tmpfs 默认包含 noexec，必须显式声明 exec；HOME 本身仍保持 noexec。
         String executableCacheOptions =
             "rw,exec,nosuid,nodev,uid=%d,gid=%d,mode=700,size=".formatted(uid, gid);
-        return Map.of(
-            "/tmp", "rw,noexec,nosuid,size=512m",
-            "/var/tmp", "rw,noexec,nosuid,size=512m",
-            "/run", "rw,noexec,nosuid,size=64m",
-            "/home/developer", developerHomeOptions + properties.getDeveloperHomeSize(),
-            "/home/developer/.m2", executableCacheOptions + properties.getMavenCacheSize(),
-            "/home/developer/.gradle", executableCacheOptions + properties.getGradleCacheSize(),
-            "/home/developer/.npm", developerHomeOptions + properties.getNpmCacheSize(),
-            "/home/developer/.cache", executableCacheOptions + "512m",
-            "/opt/pnpm", executableCacheOptions + "1g");
+        Map<String, String> mounts = new LinkedHashMap<>();
+        mounts.put("/tmp", "rw,noexec,nosuid,size=512m");
+        mounts.put("/var/tmp", "rw,noexec,nosuid,size=512m");
+        mounts.put("/run", "rw,noexec,nosuid,size=64m");
+        mounts.put(
+            "/home/developer", developerHomeOptions + properties.getDeveloperHomeSize());
+        if (!properties.isPersistentCaches()) {
+            mounts.put(
+                "/home/developer/.m2",
+                executableCacheOptions + properties.getMavenCacheSize());
+            mounts.put(
+                "/home/developer/.gradle",
+                executableCacheOptions + properties.getGradleCacheSize());
+            mounts.put(
+                "/home/developer/.npm",
+                developerHomeOptions + properties.getNpmCacheSize());
+            mounts.put("/home/developer/.cache", executableCacheOptions + "512m");
+            mounts.put("/opt/pnpm", executableCacheOptions + "1g");
+        }
+        return Map.copyOf(mounts);
     }
 
     @Override
@@ -210,7 +325,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
     }
 
     /**
-     * 销毁 Sandbox 容器。Workspace 是独立宿主机挂载目录，不会随容器删除。
+     * 销毁 Sandbox 容器。Workspace 和项目级缓存都是独立宿主机挂载目录，不会随容器删除。
      */
     @Override
     public synchronized void destroy(UUID sandboxId) {

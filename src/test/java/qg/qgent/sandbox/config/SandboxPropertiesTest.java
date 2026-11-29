@@ -37,6 +37,60 @@ class SandboxPropertiesTest {
     }
 
     @Test
+    void applicationYamlBindsPersistentCachesAndGitIdentityByDefault() throws IOException {
+        SandboxProperties properties = yamlDefaults();
+
+        assertThat(properties.isPersistentCaches()).isTrue();
+        assertThat(properties.hasGitIdentity()).isTrue();
+        assertThat(properties.getGitIdentityName()).isEqualTo("Qgents Agent");
+        assertThat(properties.getGitIdentityEmail()).isEqualTo("agent@qgents.local");
+    }
+
+    @Test
+    void environmentCanDisablePersistentCaches() {
+        context.withPropertyValues("sandbox.persistent-caches=false")
+                .run(application -> {
+                    SandboxProperties properties =
+                            application.getBean(SandboxProperties.class);
+                    assertThat(properties.isPersistentCaches()).isFalse();
+                });
+    }
+
+    @Test
+    void gitIdentityCanBeDisabledTogether() {
+        context.withPropertyValues(
+                        "sandbox.git-identity-name=", "sandbox.git-identity-email=")
+                .run(application -> {
+                    SandboxProperties properties =
+                            application.getBean(SandboxProperties.class);
+                    assertThat(properties.hasGitIdentity()).isFalse();
+                });
+    }
+
+    @Test
+    void gitIdentityRequiresNameAndEmailTogether() {
+        context.withPropertyValues("sandbox.git-identity-email=")
+                .run(application -> {
+                    assertThat(application).hasFailed();
+                    assertThat(application.getStartupFailure())
+                            .rootCause()
+                            .hasMessageContaining("sandbox.git-identity");
+                });
+    }
+
+    @Test
+    void gitIdentityRejectsControlCharacters() {
+        context.withPropertyValues("sandbox.git-identity-name=Agent\tInjected")
+                .run(application -> {
+                    assertThat(application).hasFailed();
+                    assertThat(application.getStartupFailure())
+                            .rootCause()
+                            .hasMessageContaining("sandbox.git-identity-name")
+                            .hasMessageContaining("控制字符");
+                });
+    }
+
+    @Test
     void environmentVariableOverridesContainerUser() throws IOException {
         List<PropertySource<?>> sources = new ArrayList<>(yamlSources());
         sources.add(0, new MapPropertySource("env", Map.of("SANDBOX_CONTAINER_USER", "0:0")));
