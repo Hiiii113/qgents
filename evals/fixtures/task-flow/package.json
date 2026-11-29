@@ -1,0 +1,14 @@
+{
+  "name": "task-flow",
+  "version": "0.4.0",
+  "description": "Zero-dependency DAG workflow scheduler and expression engine",
+  "type": "module",
+  "private": true,
+  "main": "src/index.mjs",
+  "scripts": {
+    "test": "node --test test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

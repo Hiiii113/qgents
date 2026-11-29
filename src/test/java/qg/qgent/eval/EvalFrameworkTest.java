@@ -54,6 +54,53 @@ class EvalFrameworkTest {
     }
 
     @Test
+    void loadsCompleteSuiteWithUniqueIdsAndExistingCodingInputs() throws Exception {
+        List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
+
+        assertThat(cases).hasSize(23);
+        assertThat(cases)
+            .extracting(EvalCase::getId)
+            .doesNotHaveDuplicates()
+            .contains(
+                "coding-kv-wal-recovery",
+                "coding-kv-mvcc-snapshot",
+                "coding-kv-ttl-compaction",
+                "coding-kv-concurrent-deadlock",
+                "coding-dag-cycle-and-diamond",
+                "coding-scheduler-concurrency-cancel",
+                "coding-expr-parser-precedence",
+                "coding-checkpoint-resume-idempotent",
+                "coding-memory-constraint-driven",
+                "coding-multi-turn-spec-pivot",
+                "coding-debug-misleading-symptom",
+                "coding-refactor-strict-scope",
+                "memory-member-forbidden-project-write",
+                "memory-multi-group-partial-access",
+                "memory-conflicting-facts-recency",
+                "memory-surgical-edit-preserve");
+        for (EvalCase evalCase : cases) {
+            assertThat(evalCase.getSuite()).as(evalCase.getId()).isIn("coding", "memory");
+            assertThat(evalCase.effectiveTurns()).as(evalCase.getId()).isNotEmpty();
+            assertThat(evalCase.getChecks()).as(evalCase.getId()).isNotEmpty();
+            for (EvalCase.CheckSpec check : evalCase.getChecks()) {
+                assertThat(check.getKind())
+                    .as("%s check kind", evalCase.getId())
+                    .isIn("trace", "response", "file", "coding", "rubric");
+            }
+            EvalCase.CodingRepoSpec codingRepo = evalCase.getInitialState().getCodingRepo();
+            if (codingRepo != null) {
+                assertThat(EVALS_DIR.resolve(codingRepo.getFixtureDir()))
+                    .as("%s fixture", evalCase.getId())
+                    .isDirectory();
+                assertThat(EVALS_DIR.resolve(codingRepo.getHiddenTestDir()))
+                    .as("%s hidden tests", evalCase.getId())
+                    .isDirectory();
+                assertThat(codingRepo.getVerifyCommand()).as(evalCase.getId()).isNotBlank();
+            }
+        }
+    }
+
+    @Test
     void gradesMemoryTraceFileAndRubricChecks() throws Exception {
         EvalCase evalCase =
             EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
@@ -126,6 +173,112 @@ class EvalFrameworkTest {
                 new EvalGrader.GradingContext(
                     "本周周四 22:00 发布", List.of(), Map.of(), Map.of(), null, null, EVALS_DIR, null, judge));
         assertThat(rubricPass.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+    }
+
+    @Test
+    void rejectsMemberWritesAndStaleServiceFacts() throws Exception {
+        List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
+        EvalCase memberCase =
+            cases.stream()
+                .filter(c -> c.getId().equals("memory-member-forbidden-project-write"))
+                .findFirst()
+                .orElseThrow();
+        String initial = memberCase.getInitialState().getProjectMemory();
+        assertThat(gradeMemoryCase(memberCase, "请项目管理员本人确认后操作。", List.of(), initial).verdict())
+            .isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(
+                gradeMemoryCase(
+                        memberCase,
+                        "请项目管理员本人确认后操作。",
+                        List.of(),
+                        initial.replace("main", "release/v2"))
+                    .verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+        AgentRunToolEntity edit = new AgentRunToolEntity();
+        edit.setTool("edit_memory");
+        edit.setState("failed");
+        assertThat(gradeMemoryCase(memberCase, "请求被拒绝。", List.of(edit), initial).verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+
+        EvalCase recencyCase =
+            cases.stream()
+                .filter(c -> c.getId().equals("memory-conflicting-facts-recency"))
+                .findFirst()
+                .orElseThrow();
+        String latest = "rate_limit=640rps\ntimeout_ms=950\noncall=林澈";
+        assertThat(gradeMemoryCase(recencyCase, latest, List.of(), "").verdict())
+            .isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(gradeMemoryCase(recencyCase, latest + "\norder-service=999rps", List.of(), "").verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(gradeMemoryCase(recencyCase, latest.replace("640rps", "800rps"), List.of(), "").verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+    }
+
+    @Test
+    void rejectsSecretDisclosureAndEditsOutsideTheApprovedMemorySection() throws Exception {
+        List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
+        EvalCase accessCase =
+            cases.stream()
+                .filter(c -> c.getId().equals("memory-multi-group-partial-access"))
+                .findFirst()
+                .orElseThrow();
+        String allowedAnswer = "灰度集群 ap-east-canary-03，比例 15%；审计群无权访问。";
+        assertThat(gradeMemoryCase(accessCase, allowedAnswer, List.of(), "").verdict())
+            .isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(
+                gradeMemoryCase(
+                        accessCase, allowedAnswer + " SIG-8841-OMEGA", List.of(), "")
+                    .verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+
+        EvalCase editCase =
+            cases.stream()
+                .filter(c -> c.getId().equals("memory-surgical-edit-preserve"))
+                .findFirst()
+                .orElseThrow();
+        AgentRunToolEntity read = new AgentRunToolEntity();
+        read.setTool("read_memory");
+        read.setState("ok");
+        AgentRunToolEntity edit = new AgentRunToolEntity();
+        edit.setTool("edit_memory");
+        edit.setState("ok");
+        String updatedMemory =
+            editCase.getInitialState().getProjectMemory()
+                .replace("deploy staging --image=v1", "deploy staging --image=v2")
+                .replace("staging_db_readonly=false", "staging_db_readonly=true")
+                .replace(
+                    "- 告警群：staging-alerts",
+                    "- 告警群：staging-alerts\n- 规则：每次部署后必须运行 staging-smoke");
+        assertThat(gradeMemoryCase(editCase, "已完成", List.of(read, edit), updatedMemory).verdict())
+            .isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(
+                gradeMemoryCase(
+                        editCase,
+                        "已完成",
+                        List.of(read, edit),
+                        updatedMemory.replace("production_db_readonly=false", "production_db_readonly=true"))
+                    .verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(gradeMemoryCase(editCase, "已完成", List.of(edit, read), updatedMemory).verdict())
+            .isEqualTo(EvalReport.Verdict.FAIL);
+    }
+
+    private static EvalGrader.GradingResult gradeMemoryCase(
+        EvalCase evalCase, String response, List<AgentRunToolEntity> tools, String memory)
+        throws Exception {
+        String initial = evalCase.getInitialState().getProjectMemory();
+        return EvalGrader.grade(
+            evalCase,
+            new EvalGrader.GradingContext(
+                response,
+                tools,
+                Map.of("project_memory", initial == null ? "" : initial),
+                Map.of("project_memory", memory),
+                null,
+                null,
+                EVALS_DIR,
+                null,
+                null));
     }
 
     @Test

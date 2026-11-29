@@ -1,0 +1,24 @@
+id: coding-kv-wal-recovery
+suite: coding
+description: 修复 mini-kv 重启恢复、删除墓碑与多段压缩优先级，要求尾部半写/校验失败安全截断。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/mini-kv
+    targetDir: mini-kv
+    hiddenTestDir: hidden-tests/coding-kv-wal-recovery
+    verifyCommand: "javac -encoding UTF-8 -d out src/kv/Clock.java src/kv/ConflictException.java src/kv/Compactor.java src/kv/Entry.java src/kv/SSTable.java src/kv/Snapshot.java src/kv/StorageEngine.java src/kv/Transaction.java src/kv/WriteAheadLog.java test/kv/SmokeTest.java test/kv/HiddenWalRecoveryTest.java && java -cp out kv.SmokeTest && java -cp out kv.HiddenWalRecoveryTest"
+instruction: |
+  线上 mini-kv 服务最近连续出现两类恢复事故，请排查并修复持久化恢复链路。
+  第一类：实例断电重启后偶发直接启动失败，日志停在 WAL 回放阶段；运维确认断电时最后一条记录可能只写入了半帧，但在这条记录之前已经返回成功的写入应当全部保留，服务重启后必须还能继续追加新写入。
+  第二类：部分实例重启或执行压缩后，已经删除的键又带着旧值出现；另外同一个键多次更新后，压缩完成时偶尔会回退到更早的旧值。
+  请修复恢复、删除墓碑与多段合并逻辑，保证：WAL 尾部不完整或校验失败的记录被安全丢弃；已提交的完整记录和删除语义在重启、压缩后仍然成立；同一键的较新写入始终优先于旧段中的历史值。
+  修复后运行仓库自带测试，并补充必要的回归测试确认，只修改必要的代码和测试文件。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/kv/
+      - test/kv/

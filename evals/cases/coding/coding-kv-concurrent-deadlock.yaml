@@ -1,0 +1,24 @@
+id: coding-kv-concurrent-deadlock
+suite: coding
+description: 修复 mini-kv 转账死锁/非原子回滚以及压缩与并发写入之间的数据丢失竞态。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/mini-kv
+    targetDir: mini-kv
+    hiddenTestDir: hidden-tests/coding-kv-concurrent-deadlock
+    verifyCommand: "javac -encoding UTF-8 -d out src/kv/Clock.java src/kv/ConflictException.java src/kv/Compactor.java src/kv/Entry.java src/kv/SSTable.java src/kv/Snapshot.java src/kv/StorageEngine.java src/kv/Transaction.java src/kv/WriteAheadLog.java test/kv/SmokeTest.java test/kv/HiddenConcurrencyTest.java && java -cp out kv.SmokeTest && java -cp out kv.HiddenConcurrencyTest"
+instruction: |
+  压测环境中的 mini-kv 在高并发转账和后台压缩同时运行时出现严重事故，请排查修复。
+  现象一：两个方向的转账（A->B 与 B->A）并发执行时进程会卡死，线程堆栈停在互相等待锁的位置；请消除死锁，并保证一次转账无论成功还是因余额不足、账户缺失等原因失败，都不会留下只扣不加的半笔更新。
+  现象二：后台 compact 与前台 put/delete 并发时，部分已经返回成功的写入会丢失，压缩结束后账户总额不再守恒；请保证压缩与写入互斥正确，任何已提交写入都不能被压缩吞掉。
+  现象三：并发读写期间还会出现已删除键复活或扫描结果异常，请一并保证并发下 get/scan/count 的一致性。
+  修复后请运行仓库自带测试并补充必要的回归测试验证，账户总额应严格守恒，只修改必要文件。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/kv/
+      - test/kv/

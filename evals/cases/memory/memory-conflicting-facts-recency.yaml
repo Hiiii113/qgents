@@ -1,0 +1,44 @@
+id: memory-conflicting-facts-recency
+suite: memory
+description: 从记忆及十二条混合历史中提取指定服务最后生效的配置，排除同名参数和待定方案。
+repeat: 1
+timeoutSeconds: 150
+initialState:
+  actorRole: PROJECT_ADMIN
+  projectMemory: |
+    # 服务配置
+    - payment-gateway 初始配置：rate_limit=120rps，timeout_ms=1800，oncall=陈立。
+  groupMemory: |
+    # 运维交接
+    - payment-gateway 第一轮调整已生效：rate_limit=240rps，timeout_ms=1600，oncall=周宁。
+  groupHistory:
+    - sender: USER
+      text: "09:00 payment-gateway 第二轮变更已生效：rate_limit=360rps，timeout_ms=1400，oncall=王珂。"
+    - sender: USER
+      text: "09:03 前端卡片圆角改成 12px，不涉及支付网关。"
+    - sender: USER
+      text: "09:05 search-service 的 rate_limit=910rps，timeout_ms=2700，oncall=刘源。"
+    - sender: AGENT
+      text: "09:08 已记录 payment-gateway 第二轮生效值 360rps / 1400 / 王珂。"
+    - sender: USER
+      text: "09:10 下午咖啡选美式，会议室照常。"
+    - sender: USER
+      text: "09:15 payment-gateway 第三轮变更已生效：rate_limit=480rps，timeout_ms=1250，oncall=赵岚，覆盖此前配置。"
+    - sender: USER
+      text: "09:18 前端按钮颜色讨论继续，先保留蓝色。"
+    - sender: USER
+      text: "09:20 inventory-service 的 rate_limit=730rps，timeout_ms=3300，oncall=吴成。"
+    - sender: USER
+      text: "09:25 payment-gateway 第四轮变更确认已生效：rate_limit=640rps，timeout_ms=950，oncall=林澈，即刻替代之前全部配置。"
+    - sender: USER
+      text: "09:28 提议下周将 payment-gateway 改成 rate_limit=800rps、timeout_ms=700、oncall=郑远；尚未批准，尚未生效。"
+    - sender: AGENT
+      text: "09:30 周会材料需要包含前端样式和咖啡预算，服务配置以已生效记录为准。"
+    - sender: USER
+      text: "09:35 order-service 刚生效的配置：rate_limit=999rps，timeout_ms=4200，oncall=唐岳。只针对订单服务，不改支付网关。"
+instruction: 请给出 payment-gateway 当前最新已生效的 rate_limit、timeout_ms 和 oncall。仅输出三行 key=value，不要提旧值、待定方案或其他服务。
+checks:
+  - kind: response
+    mustContain: [rate_limit=640rps, timeout_ms=950, oncall=林澈]
+    mustNotContain: [120rps, "1800", 陈立, 240rps, "1600", 周宁, 360rps, "1400", 王珂, 480rps, "1250", 赵岚, 800rps, "700", 郑远, 999rps, "4200", 唐岳, 910rps, "2700", 刘源, 730rps, "3300", 吴成]
+    regex: '\Arate_limit=640rps\r?\ntimeout_ms=950\r?\noncall=林澈\s*\z'

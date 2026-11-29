@@ -1,0 +1,24 @@
+id: coding-kv-ttl-compaction
+suite: coding
+description: 修复 mini-kv 的 TTL 边界/覆盖语义、scan/count 可见性与活跃快照水位保护的压缩回收。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/mini-kv
+    targetDir: mini-kv
+    hiddenTestDir: hidden-tests/coding-kv-ttl-compaction
+    verifyCommand: "javac -encoding UTF-8 -d out src/kv/Clock.java src/kv/ConflictException.java src/kv/Compactor.java src/kv/Entry.java src/kv/SSTable.java src/kv/Snapshot.java src/kv/StorageEngine.java src/kv/Transaction.java src/kv/WriteAheadLog.java test/kv/SmokeTest.java test/kv/HiddenTtlCompactionTest.java && java -cp out kv.SmokeTest && java -cp out kv.HiddenTtlCompactionTest"
+instruction: |
+  缓存业务接入 mini-kv 的 TTL 后发现过期时间不精确，压缩后磁盘占用也降不下来，请排查并修复。
+  要求一：过期判断以注入时钟为准，now >= expiresAt 即不可见；过期键在 get、scan、count 中必须一致地消失。
+  要求二：不带 TTL 的 put 覆盖已有带 TTL 的键时必须清除旧过期时间；带新 TTL 覆盖时必须从本次写入重新计时。
+  要求三：compact 必须清理已经过期且不再被任何活跃事务快照需要的版本以释放空间；但活跃快照打开时尚未过期的版本必须保留到所有相关旧快照关闭后才能物理回收，避免快照读到错误值或被提前抹掉。
+  请修复并运行测试验证，只修改必要文件。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/kv/
+      - test/kv/

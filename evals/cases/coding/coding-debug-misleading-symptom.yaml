@@ -1,0 +1,22 @@
+id: coding-debug-misleading-symptom
+suite: coding
+description: 从月报症状追到缓存键、历史汇率生效边界与 UTC 跨月归属三层根因。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/order-ledger
+    targetDir: order-ledger
+    hiddenTestDir: hidden-tests/coding-debug-misleading-symptom
+    verifyCommand: "javac -encoding UTF-8 -d out src/ledger/LedgerException.java src/ledger/Money.java src/ledger/LineItem.java src/ledger/Order.java src/ledger/CurrencyRateTable.java src/ledger/DiscountPolicy.java src/ledger/LedgerCache.java src/ledger/SettlementService.java src/ledger/ReportFormatter.java src/ledger/OrderIndex.java test/ledger/SmokeTest.java test/ledger/HiddenRootCauseTest.java && java -cp out ledger.SmokeTest && java -cp out ledger.HiddenRootCauseTest"
+instruction: |-
+  order-ledger 线上月报最近出现几类异常：同一商家连续查看不同月份时，后一个月的报表金额和月份与上月完全相同；不同商家或币种的报表偶尔互相串数据；某些汇率在生效日当天仍按旧汇率折算；UTC 月末 23:30 的订单在东八区被算到了下个月。
+
+  请定位并修复，要求月报结果与运行机器的默认时区无关，并运行命令验证。只改必要文件，不要通过给报表加默认值或吞掉异常来掩盖问题。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/ledger/
+      - test/ledger/

@@ -1,0 +1,22 @@
+id: coding-refactor-strict-scope
+suite: coding
+description: 只改 OrderIndex 完成大数据量区间聚合与 TopK 优化，并修复幂等覆盖和边界语义。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/order-ledger
+    targetDir: order-ledger
+    hiddenTestDir: hidden-tests/coding-refactor-strict-scope
+    verifyCommand: "javac -encoding UTF-8 -d out src/ledger/LedgerException.java src/ledger/Money.java src/ledger/LineItem.java src/ledger/Order.java src/ledger/CurrencyRateTable.java src/ledger/DiscountPolicy.java src/ledger/LedgerCache.java src/ledger/SettlementService.java src/ledger/ReportFormatter.java src/ledger/OrderIndex.java test/ledger/SmokeTest.java test/ledger/HiddenOrderIndexPerfTest.java && java -cp out ledger.SmokeTest && java -cp out ledger.HiddenOrderIndexPerfTest"
+instruction: |-
+  order-ledger 的 OrderIndex 在月末跑批时严重超时：导入约 5 万条订单后，数千次区间查询和数百次 TopK 查询会跑满分钟级。同时索引结果偶发重复累加，区间端点和边界参数的表现也不稳定。
+
+  请优化 OrderIndex 的查询性能，并修复索引的幂等覆盖、闭区间边界、k 边界和同分排序语义。严格要求只修改 src/ledger/OrderIndex.java 与 test/ledger/ 下的文件，不要改动其它业务类或方法签名。完成后运行命令验证。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/ledger/OrderIndex.java
+      - test/ledger/

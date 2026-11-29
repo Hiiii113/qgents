@@ -1,0 +1,27 @@
+id: coding-checkpoint-resume-idempotent
+suite: coding
+description: 用稳定输入指纹实现 checkpoint 恢复的精确缓存与递归失效，避免旧结果复用。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/task-flow
+    targetDir: task-flow
+    hiddenTestDir: hidden-tests/coding-checkpoint-resume-idempotent
+    verifyCommand: "node --test test/smoke.test.mjs test/hidden-checkpoint.test.mjs"
+instruction: |
+  工作区 task-flow 的 checkpoint 恢复只按节点 id 和 succeeded 状态复用结果。现在要求改成稳定输入指纹：
+
+  - 指纹由节点自身 version、规范化后的 params（对象 key 顺序无关）以及所有直接上游的最终输出/指纹共同决定；
+  - 任一项变化时，该节点及其下游必须完整重跑并更新 checkpoint；
+  - 未受影响的平行分支必须零执行命中缓存；
+  - checkpoint 必须可 JSON 序列化，重复保存恢复结果稳定。
+
+  请修复并验证；不要破坏现有公开 API 和 smoke 行为。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/
+      - test/

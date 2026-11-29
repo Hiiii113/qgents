@@ -1,0 +1,6 @@
+out/
+build/
+*.class
+*.tmp
+*.log
+node_modules/
