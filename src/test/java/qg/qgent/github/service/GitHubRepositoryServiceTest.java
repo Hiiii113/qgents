@@ -302,6 +302,49 @@ class GitHubRepositoryServiceTest {
         verify(repositories, never()).delete(any());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "workspaces", "workspaces/default", ".git", ".git/qgents", ".git/qgents/workspaces",
+        ".git/qgents/workspaces/default", ".git/34.git"
+    })
+    void linkedCleanupDirectoriesFailWithoutDeletingOtherProjectFiles(String relative) throws Exception {
+        var repository = new ProjectRepositoryEntity();
+        repository.setProviderRepositoryId(34L);
+        when(repositories.selectOne(any())).thenReturn(repository);
+        Path projectRoot = directories.projectRoot(project);
+        Path outside = directories.projectRoot(999L);
+        for (String sentinel : List.of("34.json", "34.git/HEAD", "default/34.json", "default/34/secret", "keep")) {
+            Path path = outside.resolve(sentinel);
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, "other project");
+        }
+        Path link = projectRoot.resolve(relative);
+        Files.createDirectories(link.getParent());
+        createDirectoryLink(link, outside);
+        try {
+            assertThatThrownBy(() -> service.removeRepository(actor, project, 5L))
+                .isInstanceOf(java.io.UncheckedIOException.class);
+            for (String sentinel : List.of("34.json", "34.git/HEAD", "default/34.json", "default/34/secret", "keep")) {
+                assertThat(outside.resolve(sentinel)).hasContent("other project");
+            }
+            verify(repositories, never()).delete(any());
+        } finally {
+            Files.delete(link);
+        }
+    }
+
+    private void createDirectoryLink(Path link, Path target) throws Exception {
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            // NTFS junction 与符号链接有相同的目录重定向风险，不需要提升权限。
+            Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes());
+            assertThat(process.waitFor()).as(output).isZero();
+        } else {
+            Files.createSymbolicLink(link, target);
+        }
+    }
+
     @Test
     void delayedUnbindCannotDeleteReimportedRepositoryData() throws Exception {
         var original = new ProjectRepositoryEntity();
