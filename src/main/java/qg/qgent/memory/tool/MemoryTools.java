@@ -113,7 +113,8 @@ public final class MemoryTools {
                 case "agent" -> {
                     if (edit) agents.edit(projectId, agentId, anchor, content);
                     else agents.save(projectId, agentId, content);
-                    result.put("content", agents.view(projectId, agentId));
+                    // 不回显全文：正文已在本次调用的参数里，需要时用 read_memory 读取。
+                    result.put("updated", true);
                 }
             }
             return result;

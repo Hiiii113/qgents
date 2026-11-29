@@ -7,6 +7,8 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +25,7 @@ import qg.qgent.workspace.service.WorkSession;
 
 class GitHubToolsTest {
     private static final String API = "https://api.github.com";
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final SandboxCommands commands = mock(SandboxCommands.class);
     private final GitHubRepositoryService repositories = mock(GitHubRepositoryService.class);
     private final RestClient.Builder builder = RestClient.builder().baseUrl(API);
@@ -55,6 +58,15 @@ class GitHubToolsTest {
     }
 
     @Test
+    void githubRequestOnlyParallelsReadCalls() {
+        var registry = new ToolRegistry(new ObjectMapper());
+        registry.register(tools);
+        var request = registry.callbacks().stream().filter(c -> c.name().equals("github_request")).findFirst().orElseThrow();
+        assertThat(request.parallel("{\"method\":\"GET\",\"path\":\"/repos/owner/repo/pulls\"}")).isTrue();
+        assertThat(request.parallel("{\"method\":\"POST\",\"path\":\"/repos/owner/repo/issues\",\"body\":{}}")).isFalse();
+    }
+
+    @Test
     void pagesOnlyLocalImportsWithoutSandbox() {
         when(repositories.catalog(1L, 2L)).thenReturn(new GitHubRepositoryService.Catalog("ACTIVE", List.of(repository(42), repository(43), repository(44))));
         var first = tools.listRepositories(1, 2);
@@ -83,7 +95,80 @@ class GitHubToolsTest {
         server.expect(requestTo(API + "/repos/owner/repo/pulls/12")).andExpect(header("Authorization", "Bearer token")).andRespond(withSuccess(pr, MediaType.APPLICATION_JSON));
         server.expect(requestTo(API + "/repos/owner/repo/issues/5")).andRespond(withSuccess(issue, MediaType.APPLICATION_JSON));
         assertThat((Map<String, Object>) tools.request("GET", "/repos/owner/repo/pulls/12", null).get("data")).containsEntry("merged", true).containsEntry("body", "text").containsEntry("head", Map.of("ref", "feature"));
-        assertThat((Map<String, Object>) tools.request("GET", "/repos/owner/repo/issues/5", null).get("data")).containsEntry("labels", List.of(Map.of("name", "bug"))).containsEntry("assignees", List.of(Map.of("login", "hubot")));
+        var issueResult = tools.request("GET", "/repos/owner/repo/issues/5", null);
+        assertThat((Map<String, Object>) issueResult.get("data")).containsEntry("labels", List.of(Map.of("name", "bug"))).containsEntry("assignees", List.of(Map.of("login", "hubot")));
+        assertThat(issueResult).doesNotContainKey("truncated");
+        server.verify();
+    }
+
+    @Test
+    void boundsOversizedListsKeepingIdentityFieldsAndPagination() throws Exception {
+        token();
+        var issues = new ArrayList<Map<String, Object>>();
+        for (int number = 1; number <= 30; number++)
+            issues.add(Map.of("number", number, "title", "issue " + number, "state", "open", "body", "正文".repeat(2000)));
+        server.expect(requestTo(API + "/repos/owner/repo/issues?per_page=30"))
+            .andRespond(withSuccess(JSON.writeValueAsString(issues), MediaType.APPLICATION_JSON)
+                .header("Link", "<" + API + "/repositories/42/issues?per_page=30&page=2>; rel=\"next\""));
+        var result = tools.request("GET", "/repos/owner/repo/issues?per_page=30", null);
+        var data = (List<Map<String, Object>>) result.get("data");
+        assertThat(result).containsEntry("ok", true).containsEntry("status", 200).containsEntry("truncated", true);
+        assertThat((Map<String, Object>) result.get("pagination")).containsEntry("next", "/repos/owner/repo/issues?per_page=30&page=2");
+        assertThat(data).isNotEmpty().hasSizeLessThan(issues.size());
+        assertThat(data.getFirst()).containsEntry("number", 1).containsEntry("state", "open").containsKey("title");
+        assertThat(result.get("nextAction")).asString().contains("per_page", "pagination.next");
+        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
+        assertThat(JSON.readTree(JSON.writeValueAsString(result)).get("data").isArray()).isTrue();
+        server.verify();
+    }
+
+    @Test
+    void clipsOversizedFieldsInSingleObjectsAndKeepsIdentityData() throws Exception {
+        token();
+        String body = "行\n".repeat(20000);
+        var issue = new LinkedHashMap<String, Object>();
+        issue.put("id", 987654321);
+        issue.put("number", 7);
+        issue.put("title", "长正文");
+        issue.put("state", "open");
+        issue.put("user", Map.of("login", "hubot"));
+        issue.put("labels", List.of(Map.of("name", "bug")));
+        issue.put("body", body);
+        server.expect(requestTo(API + "/repos/owner/repo/issues/7"))
+            .andRespond(withSuccess(JSON.writeValueAsString(issue), MediaType.APPLICATION_JSON));
+        var result = tools.request("GET", "/repos/owner/repo/issues/7", null);
+        var data = (Map<String, Object>) result.get("data");
+        assertThat(result).containsEntry("truncated", true);
+        assertThat((Map<String, Object>) result.get("pagination")).containsEntry("next", null);
+        assertThat(data).containsEntry("id", 987654321).containsEntry("number", 7).containsEntry("title", "长正文").containsEntry("state", "open")
+            .containsEntry("user", Map.of("login", "hubot")).containsEntry("labels", List.of(Map.of("name", "bug")));
+        assertThat((String) data.get("body")).hasSizeLessThan(body.length()).contains("已截断");
+        assertThat(result.get("nextAction")).asString().contains("per_page", "第 1 页");
+        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
+        assertThat(JSON.readTree(JSON.writeValueAsString(result)).get("data").get("body").isTextual()).isTrue();
+        server.verify();
+    }
+
+    @Test
+    void trimsOversizedNestedArraysAndKeepsPerItemIdentity() throws Exception {
+        token();
+        var files = new ArrayList<Map<String, Object>>();
+        for (int index = 1; index <= 40; index++)
+            files.add(Map.of("filename", "src/File" + index + ".java", "status", "modified", "patch", "@@ -1 +1 @@\n" + "-a\n+b\n".repeat(300)));
+        var commit = new LinkedHashMap<String, Object>();
+        commit.put("sha", "abc123");
+        commit.put("commit", Map.of("message", "change"));
+        commit.put("files", files);
+        server.expect(requestTo(API + "/repos/owner/repo/commits/abc123"))
+            .andRespond(withSuccess(JSON.writeValueAsString(commit), MediaType.APPLICATION_JSON));
+        var result = tools.request("GET", "/repos/owner/repo/commits/abc123", null);
+        var data = (Map<String, Object>) result.get("data");
+        var kept = (List<Map<String, Object>>) data.get("files");
+        assertThat(result).containsEntry("truncated", true);
+        assertThat(data).containsEntry("sha", "abc123").containsEntry("commit", Map.of("message", "change"));
+        assertThat(kept).isNotEmpty().hasSizeLessThan(files.size());
+        assertThat(kept.getFirst()).containsEntry("filename", "src/File1.java");
+        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
         server.verify();
     }
 

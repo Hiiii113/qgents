@@ -70,12 +70,11 @@ public class FileEditTool {
                       + before.substring(position + oldText.length());
             byte[] next = after.getBytes(StandardCharsets.UTF_8);
             if (!before.equals(after)) FileWriteTool.atomicReplace(target, next, properties);
+            // 不回显 oldText/newText：调用方已持有这两段文本，回显只会重复进入永久历史。
             ToolResult result = ToolResult.ok();
             result.put("path", path);
             result.put("sha256", FileReadTool.sha256(next));
             result.put("changed", !before.equals(after));
-            result.put("oldText", oldText);
-            result.put("newText", replacement);
             return result;
         } catch (SandboxException exception) {
             throw exception;

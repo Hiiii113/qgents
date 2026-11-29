@@ -67,7 +67,7 @@ class CrossGroupToolsTest {
         memories.writeByAgent(1L, 10L, "# 后端群结论：先做邮箱登录");
         var stored = message(20L, 10L, "昨天完成登录联调");
         stored.setReplyToMessageId(21L);
-        when(messages.searchByQuery(1L, List.of(10L), "登录", 10)).thenReturn(List.of(stored));
+        when(messages.searchByQuery(1L, List.of(10L), "登录", 11)).thenReturn(List.of(stored));
         when(messages.selectById(20L)).thenReturn(stored);
         assertThat(memory(2L, 11L, 4L).readMemory("group", "10")).containsEntry("content", "# 后端群结论：先做邮箱登录");
         var found = tools(2L, 11L, 4L).searchChatHistory("登录", "10", null);

@@ -8,17 +8,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 聊天检索工具共用的模型可见摘要：最多 10 条、每条 200 字，全文由读取消息的工具展开。
+ * 聊天检索工具共用的模型可见摘要：条数按调用方有界 limit，每条 200 字，全文由读取消息的工具展开。
  */
 final class ChatToolOutput {
 
-    private static final int MAX_MESSAGES = 10;
     private static final int MAX_EXCERPT_CHARS = 200;
 
-    static List<Map<String, Object>> digest(List<ContextMessage> messages) {
+    static List<Map<String, Object>> digest(List<ContextMessage> messages, int limit) {
         List<Map<String, Object>> formatted = new ArrayList<>();
         for (ContextMessage message : messages) {
-            if (formatted.size() >= MAX_MESSAGES) {
+            if (formatted.size() >= limit) {
                 break;
             }
             Map<String, Object> item = new LinkedHashMap<>();

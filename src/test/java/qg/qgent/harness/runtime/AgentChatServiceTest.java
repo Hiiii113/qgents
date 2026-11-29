@@ -589,9 +589,11 @@ class AgentChatServiceTest {
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
         when(fixture.history().searchChatHistory(actor, project, source, "登录", 10))
                 .thenReturn(
-                        List.of(
-                                new ContextMessage(
-                                        1L, "TEXT", "USER", actor.toString(), "昨天完成登录联调")));
+                        new ChatHistoryService.SearchResult(
+                                List.of(
+                                        new ContextMessage(
+                                                1L, "TEXT", "USER", actor.toString(), "昨天完成登录联调")),
+                                false));
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "后端群最近怎么样？");
 

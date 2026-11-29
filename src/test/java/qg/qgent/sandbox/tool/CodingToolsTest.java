@@ -98,6 +98,19 @@ class CodingToolsTest {
     }
 
     @Test
+    void editReturnsOnlyPathVersionAndChangeWithoutEchoingText() throws Exception {
+        Files.writeString(workspace.resolve("notes.txt"), "one\ntwo\n");
+        var tools = tools();
+        tools.readFile("notes.txt", null, null);
+        String replacement = "- 新行\n".repeat(500);
+        var result = tools.editFile("notes.txt", "two", replacement, null);
+        assertThat(result).containsOnlyKeys("ok", "path", "sha256", "changed")
+            .containsEntry("ok", true).containsEntry("path", "notes.txt").containsEntry("changed", true);
+        assertThat((String) result.get("sha256")).hasSize(64);
+        assertThat(workspace.resolve("notes.txt")).hasContent("one\n" + replacement + "\n");
+    }
+
+    @Test
     void unobservedFileIsNotOverwrittenAndHiddenFileCanBeCreated() throws Exception {
         Files.writeString(workspace.resolve("keep.txt"), "keep");
         var tools = tools();

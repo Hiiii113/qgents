@@ -77,6 +77,16 @@ class MemoryToolsTest {
     }
 
     @Test
+    void agentMemoryWritesReturnStatusWithoutEchoingDocument() {
+        String content = "# 偏好\n" + "- 先给结论，再解释\n".repeat(8);
+        assertThat(tools.writeMemory("agent", content)).containsOnlyKeys("ok", "updated").containsEntry("updated", true);
+        assertThat(tools.editMemory("agent", "# 偏好", "# 长期偏好"))
+            .containsOnlyKeys("ok", "updated").containsEntry("updated", true);
+        assertThat(tools.readMemory("agent", null)).containsEntry("content", "# 长期偏好\n" + "- 先给结论，再解释\n".repeat(8));
+        assertThat(root.resolve("2/agent-memory/4/memory.md")).hasContent("# 长期偏好\n" + "- 先给结论，再解释\n".repeat(8));
+    }
+
+    @Test
     void ambiguousAndMissingAnchorsNeverChangeAnyScope() {
         for (String scope : new String[]{"project", "group", "agent"}) {
             tools.writeMemory(scope, "A A");

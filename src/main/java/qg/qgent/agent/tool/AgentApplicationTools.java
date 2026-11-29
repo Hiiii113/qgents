@@ -5,11 +5,13 @@ import qg.qgent.agent.dto.AgentApplicationRequest;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.common.web.ApiException;
+import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolResult;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -21,6 +23,8 @@ import java.util.function.Supplier;
  * 申请所属项目与状态，模型只能选择审批哪条申请，不能让它绕过核验生效。
  */
 public class AgentApplicationTools {
+
+    private static final int MAX_SYSTEM_PROMPT_CHARS = 400;
 
     private final AgentApplicationService applications;
     private final Long actor;
@@ -69,10 +73,12 @@ public class AgentApplicationTools {
      * <p>
      * 只读：申请与审批都不依赖哪条消息先发出，管理员按 applicationId 审批。
      */
+    @ParallelTool
     @Tool(
         name = "list_pending_agent_applications",
         description =
-            "取出本项目全部待审批的自定义 Agent 申请，每项含 applicationId、名称、职责和系统提示词。"
+            "取出本项目全部待审批的自定义 Agent 申请，每项含 applicationId、名称、职责和系统提示词摘要。"
+                + "提示词超过 400 字时截断并标 systemPromptTruncated。"
                 + "在项目默认群用普通文本 @项目管理员，说明名称、职责和提示词摘要并问是否同意；"
                 + "不要声称申请已经生效。")
     public ToolResult listPendingAgentApplications() {
@@ -124,16 +130,21 @@ public class AgentApplicationTools {
         });
     }
 
-    private static Map<String, String> summary(AgentEntity application) {
-        return Map.of(
-            "applicationId",
-            application.getId().toString(),
-            "name",
-            application.getName(),
-            "description",
-            application.getDescription() == null ? "" : application.getDescription(),
-            "systemPrompt",
-            application.getSystemPrompt() == null ? "" : application.getSystemPrompt());
+    private static Map<String, Object> summary(AgentEntity application) {
+        String systemPrompt = application.getSystemPrompt() == null ? "" : application.getSystemPrompt();
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("applicationId", application.getId().toString());
+        item.put("name", application.getName());
+        item.put("description", application.getDescription() == null ? "" : application.getDescription());
+        item.put("systemPrompt", excerpt(systemPrompt));
+        item.put("systemPromptTruncated", systemPrompt.length() > MAX_SYSTEM_PROMPT_CHARS);
+        return item;
+    }
+
+    private static String excerpt(String systemPrompt) {
+        return systemPrompt.length() <= MAX_SYSTEM_PROMPT_CHARS
+            ? systemPrompt
+            : systemPrompt.substring(0, MAX_SYSTEM_PROMPT_CHARS) + "...";
     }
 
     private Long parseId(String value) {

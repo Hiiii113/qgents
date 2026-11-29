@@ -28,6 +28,17 @@ public class GitHubTools {
     private static final Pattern NEXT_LINK = Pattern.compile("<([^>]+)>;\\s*rel=\"next\"");
     private static final Set<HttpMethod> ALLOWED_METHODS = Set.of(HttpMethod.GET, HttpMethod.POST, HttpMethod.PATCH, HttpMethod.PUT, HttpMethod.DELETE);
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** 单次工具结果（含 status/pagination/裁剪标记）序列化后的字符上限。 */
+    private static final int MAX_RESULT_CHARS = 32 * 1024;
+    /** 为 truncated 与 nextAction 预留的字符数，不参与 data 预算。 */
+    private static final int TRUNCATION_RESERVE = 512;
+    /** 字段被裁剪到小于该值时直接省略，避免出现只剩标记的无用字段。 */
+    private static final int MIN_FIELD_CHARS = 64;
+    private static final String CLIPPED = "…[该字段过长已截断，用更窄的查询重新获取]";
+    private static final String TRUNCATION_HINT =
+        "单次响应超过 32K 字符上限，已裁剪：长文本字段只保留开头，列表只保留前若干条。"
+            + "先缩小 per_page 并从第 1 页重新获取，避免漏掉被裁掉页尾的内容；"
+            + "确认当前页未被裁剪后，再按 pagination.next 翻页。单个长字段请缩小查询范围。";
     private final RestClient http;
     private final GitHubRepositoryService repositories;
     private final Long actor;
@@ -73,12 +84,15 @@ public class GitHubTools {
         }
     }
 
+    @ParallelTool(argument = "method", value = "GET")
     @Tool(name = "github_request", description =
         "对当前项目已导入仓库调用全部 GitHub REST API 读写操作，method 支持 GET/POST/PATCH/PUT/DELETE。"
             + "查询示例：GET /repos/owner/repo/pulls?state=open、GET /repos/owner/repo/pulls/1、GET /repos/owner/repo/issues/1。"
             + "创建示例：POST /repos/owner/repo/pulls 或 POST /repos/owner/repo/issues；修改用 PATCH /repos/owner/repo/issues/1；"
             + "评论用 POST /repos/owner/repo/issues/1/comments；加标签用 POST /repos/owner/repo/issues/1/labels。"
-            + "path 为相对路径，不接受绝对 URL。返回 {ok,status,data,pagination.next}，204 的 data=null；next 可直接用于下一页请求。写请求按用户任务目标决定。")
+            + "path 为相对路径，不接受绝对 URL。返回 {ok,status,data,pagination.next}，204 的 data=null；next 可直接用于下一页请求。"
+            + "单次结果超过约 32K 字符时会裁剪超长字段或列表尾部并返回 truncated:true 与 nextAction，按提示缩小查询或翻页。"
+            + "只读 GET 可与同轮其他调用并行，写请求按提交顺序串行执行，按用户任务目标决定。")
     public ToolResult request(
         @ToolParam(description = "GET/POST/PATCH/PUT/DELETE") String method,
         @ToolParam(description = "GitHub API 相对路径，可含 query") String path,
@@ -92,12 +106,19 @@ public class GitHubTools {
             var credential = token(repository);
             Raw raw = exchange(verb, path, credential.token(), body);
             if (raw.status() >= 300) throw raw.failure();
-            ToolResult result = ToolResult.ok();
-            result.put("status", raw.status());
-            result.put("data", raw.body().isBlank() ? null : read(raw.body()));
+            Object data = raw.body().isBlank() ? null : read(raw.body());
             Map<String, Object> pagination = new LinkedHashMap<>();
             pagination.put("next", paginationNext(raw.link(), repository, credential.providerRepositoryId()));
+            ToolResult result = ToolResult.ok();
+            result.put("status", raw.status());
+            result.put("data", null);
             result.put("pagination", pagination);
+            Object bounded = bounded(data, MAX_RESULT_CHARS - jsonChars(result) - TRUNCATION_RESERVE);
+            result.put("data", bounded);
+            if (bounded != data) {
+                result.put("truncated", true);
+                result.put("nextAction", TRUNCATION_HINT);
+            }
             return result;
         } catch (RuntimeException e) {
             return error(e);
@@ -178,6 +199,98 @@ public class GitHubTools {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("GitHub 响应不是合法 JSON");
         }
+    }
+
+    /**
+     * 把响应裁剪成模型可见的有界投影：仍然返回合法 JSON，不截断 Markdown 之外的转义序列。
+     * 预算按序列化后的字符数计算，JSON 转义导致的膨胀也已计入。
+     */
+    private Object bounded(Object data, int budget) {
+        if (jsonChars(data) <= budget) return data;
+        return shrink(data, budget);
+    }
+
+    private Object shrink(Object value, int budget) {
+        if (jsonChars(value) <= budget) return value;
+        if (value instanceof String text) return clip(text, budget);
+        if (value instanceof List<?> list) return shrinkList(list, budget);
+        if (value instanceof Map<?, ?> map) return shrinkMap(map, budget);
+        return value;
+    }
+
+    /** 列表保留能放下的前缀；裁剪后用更小的 per_page 从头获取，避免跳过页尾。 */
+    private List<Object> shrinkList(List<?> list, int budget) {
+        List<Object> kept = new ArrayList<>();
+        int remaining = budget - 2;
+        for (Object item : list) {
+            int size = jsonChars(item);
+            if (size + 1 > remaining) {
+                if (kept.isEmpty()) kept.add(shrink(item, Math.max(0, remaining - 1)));
+                break;
+            }
+            kept.add(item);
+            remaining -= size + 1;
+        }
+        return kept;
+    }
+
+    /** 按体积升序分配预算：number/title/state 等小字段优先完整保留，body/patch/diff 等大字段只留开头。 */
+    private Map<String, Object> shrinkMap(Map<?, ?> map, int budget) {
+        List<Field> fields = new ArrayList<>();
+        int fixed = 2;
+        for (var entry : map.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            fields.add(new Field(key, entry.getValue(), jsonChars(entry.getValue())));
+            fixed += jsonChars(key) + 2;
+        }
+        int remaining = budget - fixed;
+        Map<String, Integer> allowances = new HashMap<>();
+        var bySize = new ArrayList<>(fields);
+        bySize.sort(Comparator.comparingInt(Field::size));
+        for (int index = 0; index < bySize.size(); index++) {
+            Field field = bySize.get(index);
+            int share = remaining / (bySize.size() - index);
+            // 小字段（id/number/title/state 等）能完整放下就一直保留，只有需要裁剪的大字段才受限。
+            if (field.size() <= share) {
+                allowances.put(field.key(), field.size());
+                remaining -= field.size();
+                continue;
+            }
+            if (share < MIN_FIELD_CHARS) continue;
+            allowances.put(field.key(), share);
+            remaining -= share;
+        }
+        Map<String, Object> kept = new LinkedHashMap<>();
+        for (Field field : fields) {
+            Integer allowance = allowances.get(field.key());
+            if (allowance == null) continue;
+            kept.put(field.key(), field.size() <= allowance ? field.value() : shrink(field.value(), allowance));
+        }
+        return kept;
+    }
+
+    private String clip(String text, int budget) {
+        if (jsonChars(CLIPPED) > budget) return "";
+        int low = 0;
+        int high = text.length();
+        while (low < high) {
+            int middle = (low + high + 1) / 2;
+            if (jsonChars(text.substring(0, middle) + CLIPPED) <= budget) low = middle;
+            else high = middle - 1;
+        }
+        if (low > 0 && Character.isHighSurrogate(text.charAt(low - 1))) low--;
+        return text.substring(0, low) + CLIPPED;
+    }
+
+    private int jsonChars(Object value) {
+        try {
+            return JSON.writeValueAsString(value).length();
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("GitHub 响应无法序列化");
+        }
+    }
+
+    private record Field(String key, Object value, int size) {
     }
 
     /** 数字仓库路径须核对 ID 后转回已导入仓库路径，不信任分页返回的主机。 */
