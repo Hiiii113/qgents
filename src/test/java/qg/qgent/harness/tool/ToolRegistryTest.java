@@ -24,7 +24,6 @@ class ToolRegistryTest {
                 json.readTree(
                     """
                     {
-                      "$schema": "https://json-schema.org/draft/2020-12/schema",
                       "type": "object",
                       "properties": {
                         "path": {"type": "string", "description": "工作区相对文件路径"},
@@ -57,7 +56,6 @@ class ToolRegistryTest {
                 json.readTree(
                     """
                     {
-                      "$schema": "https://json-schema.org/draft/2020-12/schema",
                       "type": "object",
                       "properties": {},
                       "required": [],
@@ -69,9 +67,60 @@ class ToolRegistryTest {
     @Test
     void parallelToolIsMarkedAndOthersAreNot() {
         ToolRegistry registry = registry(new Fixture());
-        assertThat(registry.callbacks()).hasSize(4);
-        assertThat(registry.callbacks()).filteredOn(ToolCallback::parallel)
+        assertThat(registry.callbacks()).hasSize(6);
+        assertThat(registry.callbacks()).filteredOn(callback -> callback.parallel("{}"))
             .extracting(ToolCallback::name).containsExactly("read_files");
+    }
+
+    @Test
+    void conditionalParallelChecksTheDeclaredArgumentOfEachCall() {
+        ToolCallback callback = callback(new Fixture(), "github_request");
+        assertThat(callback.parallel("{\"method\":\"GET\",\"path\":\"/repos/o/r/pulls\"}")).isTrue();
+        assertThat(callback.parallel("{\"method\":\"get\",\"path\":\"/repos/o/r/pulls\"}")).isTrue();
+        assertThat(callback.parallel("{\"method\":\"POST\",\"path\":\"/repos/o/r/pulls\"}")).isFalse();
+        assertThat(callback.parallel("{\"path\":\"/repos/o/r/pulls\"}")).isFalse();
+        assertThat(callback.parallel("not json")).isFalse();
+    }
+
+    @Test
+    void recordListGeneratesNestedItemProperties() throws Exception {
+        assertThat(json.readTree(callback(new Fixture(), "prepare").inputSchema()))
+            .isEqualTo(
+                json.readTree(
+                    """
+                    {
+                      "type": "object",
+                      "properties": {
+                        "repositories": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "providerRepositoryId": {"type": "string", "description": "仓库 ID"},
+                              "base": {"type": "string", "description": "起始提交"},
+                              "branch": {"type": "string", "description": "分支"}
+                            },
+                            "required": ["providerRepositoryId"],
+                            "additionalProperties": false
+                          },
+                          "description": "仓库列表"
+                        }
+                      },
+                      "required": ["repositories"],
+                      "additionalProperties": false
+                    }
+                    """));
+    }
+
+    @Test
+    void recordArgumentsBindByComponentName() throws Exception {
+        JsonNode result =
+            json.readTree(
+                callback(new Fixture(), "prepare")
+                    .call("{\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":\"main\"}]}"));
+        assertThat(result.get("repositories"))
+            .isEqualTo(
+                json.readTree("[{\"providerRepositoryId\":\"42\",\"base\":\"main\",\"branch\":null}]"));
     }
 
     @Test
@@ -175,6 +224,11 @@ class ToolRegistryTest {
 
     record Message(String id, Long sequence, String replyToId) {}
 
+    record Repository(
+        @ToolParam(description = "仓库 ID") String providerRepositoryId,
+        @ToolParam(description = "起始提交", required = false) String base,
+        @ToolParam(description = "分支", required = false) String branch) {}
+
     private static final class Fixture {
         private final String owner;
 
@@ -223,6 +277,25 @@ class ToolRegistryTest {
         @Tool(name = "reject", description = "拒绝申请")
         public ToolResult reject() {
             throw new ApiException(HttpStatus.CONFLICT, "APPLICATION_STATE_CHANGED", "申请已处理");
+        }
+
+        @ParallelTool(argument = "method", value = "GET")
+        @Tool(name = "github_request", description = "调用 GitHub API")
+        public ToolResult githubRequest(
+            @ToolParam(description = "HTTP 方法") String method,
+            @ToolParam(description = "相对路径") String path) {
+            ToolResult result = ToolResult.ok();
+            result.put("method", method);
+            result.put("path", path);
+            return result;
+        }
+
+        @Tool(name = "prepare", description = "准备仓库")
+        public ToolResult prepare(
+            @ToolParam(description = "仓库列表") List<Repository> repositories) {
+            ToolResult result = ToolResult.ok();
+            result.put("repositories", repositories);
+            return result;
         }
     }
 }

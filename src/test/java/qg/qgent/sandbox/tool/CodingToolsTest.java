@@ -59,7 +59,7 @@ class CodingToolsTest {
             .containsExactlyInAnyOrder("read_file", "write_file", "edit_file");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
             assertThat(callback.inputSchema()).doesNotContain("expectedHash");
-            assertThat(callback.parallel()).isEqualTo(callback.name().equals("read_file"));
+            assertThat(callback.parallel("{}")).isEqualTo(callback.name().equals("read_file"));
         });
         assertThat(registry.callbacks().stream().filter(c -> c.name().equals("read_file")).findFirst().orElseThrow().inputSchema())
             .contains("startLine", "lineCount");
