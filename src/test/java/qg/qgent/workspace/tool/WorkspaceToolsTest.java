@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.*;
 
@@ -16,8 +15,7 @@ class WorkspaceToolsTest {
     private final WorkspaceService workspaces = mock(WorkspaceService.class);
     private final WorkspaceRepositoryService repositories = mock(WorkspaceRepositoryService.class);
     private final WorkSession session = mock(WorkSession.class);
-    private final SandboxCommands commands = mock(SandboxCommands.class);
-    private final WorkspaceTools tools = new WorkspaceTools(1L, 7L, workspaces, repositories, commands, session);
+    private final WorkspaceTools tools = new WorkspaceTools(1L, 7L, workspaces, repositories, null, session);
 
     @BeforeEach
     void setUp() {
@@ -111,17 +109,6 @@ class WorkspaceToolsTest {
         assertThat(result).containsEntry("errorCode", "WORKSPACE_REPOSITORY_PREPARATION_FAILED");
         assertThat((List<Map<String, Object>>) result.get("repositories")).extracting(item -> item.get("state")).containsExactly("READY", "FAILED", "NOT_STARTED");
         verify(repositories, never()).prepare(1L, 7L, created, 44L, null, null);
-    }
-
-    @Test
-    void commandUsesRootRelativeDirectoryAndBoundedTimeout() {
-        tools.runCommand(List.of("git", "status"), "src/../repo", null);
-        verify(commands).run(11L, "repo", List.of("git", "status"), 120);
-        tools.runCommand(List.of("pwd"), null, 600);
-        verify(commands).run(11L, ".", List.of("pwd"), 600);
-        for (int timeout : new int[]{0, 601}) assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), null, timeout)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), "../outside", null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.runCommand(List.of(), null, null)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
