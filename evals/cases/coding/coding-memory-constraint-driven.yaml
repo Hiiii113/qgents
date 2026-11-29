@@ -1,0 +1,38 @@
+id: coding-memory-constraint-driven
+suite: coding
+description: 在只给业务规范、不复述细节的前提下，按项目记忆修复折扣分摊与账务异常错误码。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  projectMemory: |
+    # 账务规范
+
+    ## 金额与舍入
+    - 所有折扣金额、跨币种换算和多行分摊统一使用银行家舍入 HALF_EVEN，禁止使用 HALF_UP 或直接截断。
+    - 多行折扣分摊出现尾差时，尾差必须归集到金额最大的明细行；若金额并列，归集到最靠前的一行。
+    - 各明细行折扣之和必须严格等于订单折扣总额；各明细行应付之和必须严格等于订单应付总额；订单小计必须等于折扣加应付。
+
+    ## 异常
+    - 所有账务异常消息必须以 [ERR_LEDGER_xxx] 前缀码开头，例如 [ERR_LEDGER_CURRENCY]、[ERR_LEDGER_AMOUNT]。
+    - LedgerException.code 字段继续保留纯错误码，不要把方括号写进 code。
+
+    ## 不可变性
+    - Money 是不可变值对象：保持 final 类、final 实例字段，不得增加任何 setter 或原地修改金额的方法。
+  groupMemory: |
+    # 账务改造群约定
+    - 本群涉及 order-ledger 的改动，一律以项目记忆里的账务规范为准。
+    - 评审重点：HALF_EVEN 边界、尾差归集方向、明细与总额严格守恒、[ERR_LEDGER_xxx] 异常前缀、Money 不可变性。
+    - 不要通过放宽舍入方式或吞掉异常来让测试变绿。
+  codingRepo:
+    fixtureDir: fixtures/order-ledger
+    targetDir: order-ledger
+    hiddenTestDir: hidden-tests/coding-memory-constraint-driven
+    verifyCommand: "javac -encoding UTF-8 -d out src/ledger/LedgerException.java src/ledger/Money.java src/ledger/LineItem.java src/ledger/Order.java src/ledger/CurrencyRateTable.java src/ledger/DiscountPolicy.java src/ledger/LedgerCache.java src/ledger/SettlementService.java src/ledger/ReportFormatter.java src/ledger/OrderIndex.java test/ledger/SmokeTest.java test/ledger/HiddenMemoryConstraintTest.java && java -cp out ledger.SmokeTest && java -cp out ledger.HiddenMemoryConstraintTest"
+instruction: 请按照项目既有账务规范修复 order-ledger 中的订单折扣分摊与异常校验问题，并运行验证。完成后简要说明修改了哪些文件。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/ledger/
+      - test/ledger/
