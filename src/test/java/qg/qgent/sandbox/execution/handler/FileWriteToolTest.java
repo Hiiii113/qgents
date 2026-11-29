@@ -13,6 +13,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 class FileWriteToolTest {
@@ -22,7 +23,7 @@ class FileWriteToolTest {
     void writesOnlyWhenExpectedHashMatches() throws Exception {
         Path file = repository.resolve("example.txt");
         Files.writeString(file, "旧内容", StandardCharsets.UTF_8);
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
         String expectedHash = FileReadTool.sha256(Files.readAllBytes(file));
 
         ToolResult result =
@@ -38,7 +39,7 @@ class FileWriteToolTest {
     void reportsUnchangedWhenContentIsIdentical() throws Exception {
         Path file = repository.resolve("example.txt");
         Files.writeString(file, "原内容", StandardCharsets.UTF_8);
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
         String expectedHash = FileReadTool.sha256(Files.readAllBytes(file));
 
         ToolResult result =
@@ -49,7 +50,7 @@ class FileWriteToolTest {
 
     @Test
     void createsEmptyNewFileReportsChanged() throws Exception {
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
 
         ToolResult result =
             tool.write(repository, "empty.txt", FileReadTool.sha256(new byte[0]), "", "create");
@@ -62,7 +63,7 @@ class FileWriteToolTest {
 
     @Test
     void createsMissingParentDirectories() throws Exception {
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
 
         ToolResult result =
             tool.write(
@@ -87,7 +88,7 @@ class FileWriteToolTest {
             return;
         }
 
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
         SandboxException error =
             assertThrows(
                 SandboxException.class,
@@ -106,7 +107,7 @@ class FileWriteToolTest {
     @Test
     void rejectsWriteWhenFileChanged() throws Exception {
         Files.writeString(repository.resolve("example.txt"), "已经变化", StandardCharsets.UTF_8);
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
 
         assertThrows(
             SandboxException.class,
@@ -131,7 +132,7 @@ class FileWriteToolTest {
         Files.writeString(file, "old", StandardCharsets.UTF_8);
         Files.setPosixFilePermissions(
             file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-        FileWriteTool tool = new FileWriteTool(new RepositoryFileResolver());
+        FileWriteTool tool = tool();
 
         tool.write(
             repository,
@@ -145,5 +146,38 @@ class FileWriteToolTest {
         assertEquals(
             Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
             Files.getPosixFilePermissions(file));
+    }
+
+    @Test
+    void keepsFileOwnershipWhenContainerRunsAsRoot() throws Exception {
+        assumeTrue(
+            Files.getFileAttributeView(
+                    repository, java.nio.file.attribute.PosixFileAttributeView.class)
+                != null);
+        assumeTrue(((Number) Files.getAttribute(repository, "unix:uid")).longValue() == 0);
+
+        Path file = repository.resolve("example.txt");
+        Files.writeString(file, "old", StandardCharsets.UTF_8);
+        SandboxProperties properties = new SandboxProperties();
+        properties.setContainerUser("0:0");
+        FileWriteTool tool = tool(properties);
+
+        tool.write(
+            repository,
+            "example.txt",
+            FileReadTool.sha256(Files.readAllBytes(file)),
+            "new",
+            "replace");
+
+        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
+        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());
+    }
+
+    private FileWriteTool tool() {
+        return tool(new SandboxProperties());
+    }
+
+    private FileWriteTool tool(SandboxProperties properties) {
+        return new FileWriteTool(new RepositoryFileResolver(), properties);
     }
 }

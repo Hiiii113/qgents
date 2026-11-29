@@ -14,6 +14,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 class FilePatchToolTest {
@@ -421,7 +422,34 @@ class FilePatchToolTest {
     }
 
     private FilePatchTool tool() {
-        return new FilePatchTool(new RepositoryFileResolver());
+        return new FilePatchTool(new RepositoryFileResolver(), new SandboxProperties());
+    }
+
+    @Test
+    void keepsFileOwnershipWhenContainerRunsAsRoot() throws Exception {
+        assumeTrue(Files.getFileAttributeView(repository, PosixFileAttributeView.class) != null);
+        assumeTrue(((Number) Files.getAttribute(repository, "unix:uid")).longValue() == 0);
+
+        Path file = repository.resolve("owned.txt");
+        Files.writeString(file, "old\n", StandardCharsets.UTF_8);
+        String patch =
+            """
+            @@ -1,1 +1,1 @@
+            -old
+            +new
+            """;
+        SandboxProperties properties = new SandboxProperties();
+        properties.setContainerUser("0:0");
+
+        new FilePatchTool(new RepositoryFileResolver(), properties)
+            .patch(
+                repository,
+                "owned.txt",
+                FileReadTool.sha256(Files.readAllBytes(file)),
+                patch);
+
+        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
+        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());
     }
 
     @Test

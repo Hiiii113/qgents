@@ -216,6 +216,8 @@ sandbox:
   docker-host: ${SANDBOX_DOCKER_HOST:unix:///var/run/docker.sock}
   # 标识管理沙箱的后端实例，用于容器归属。
   instance-id: ${SANDBOX_INSTANCE_ID:local}
+  # 容器内运行用户，格式为 uid:gid（非负整数）；0:0 以 root 运行，不调整工作区文件属主。
+  container-user: "${SANDBOX_CONTAINER_USER:10001:10001}"
   # 后端进程可见的工作区路径。
   # Docker 宿主机可见的同一工作区，用于 bind mount；容器部署时与上面的路径不同。
   # 后端保存的工作区元数据，不挂载给用户命令容器。

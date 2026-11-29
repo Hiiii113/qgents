@@ -3,6 +3,7 @@ package qg.qgent.sandbox.execution.handler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 import java.io.IOException;
@@ -29,8 +30,6 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 @Component
 @RequiredArgsConstructor
 public class FileWriteTool {
-    private static final int SANDBOX_UID = 10001;
-    private static final int SANDBOX_GID = 10001;
     private static final Set<PosixFilePermission> DEFAULT_FILE_PERMISSIONS =
         Set.of(
             PosixFilePermission.OWNER_READ,
@@ -39,6 +38,7 @@ public class FileWriteTool {
             PosixFilePermission.OTHERS_READ);
 
     private final RepositoryFileResolver files;
+    private final SandboxProperties properties;
 
     /**
      * 写入完整文件内容。mode 为 create 时目标必须不存在，replace 时目标必须已存在。
@@ -78,7 +78,7 @@ public class FileWriteTool {
             byte[] next = text.getBytes(StandardCharsets.UTF_8);
             // 新建空文件时 previous 与 next 都为空字节数组，内容相等但存在性已变化，必须记为变更
             boolean changed = !existed || !Arrays.equals(previous, next);
-            atomicReplace(target, next);
+            atomicReplace(target, next, properties);
             ToolResult result = ToolResult.ok();
             result.put("path", path);
             result.put("sha256", FileReadTool.sha256(next));
@@ -102,11 +102,13 @@ public class FileWriteTool {
     }
 
     /**
-     * 通过临时文件 + 原子替换写入目标，并保留/修复目标文件的 POSIX 权限与沙箱用户属主；
+     * 通过临时文件 + 原子替换写入目标，并保留/修复目标文件的 POSIX 权限与配置的容器运行用户属主；
+     * 容器以 root 运行时跳过 chown。
      * 任一步骤失败都保证目标文件要么保持原样，要么已被完整替换（不会出现部分写入）。
      * 与 {@link FilePatchTool} 共享同一写入路径。
      */
-    static void atomicReplace(Path target, byte[] next) throws IOException {
+    static void atomicReplace(Path target, byte[] next, SandboxProperties properties)
+        throws IOException {
         Set<PosixFilePermission> permissions = existingPermissions(target);
         Path temporary = Files.createTempFile(target.getParent(), ".qgents-", ".tmp");
         try {
@@ -116,7 +118,7 @@ public class FileWriteTool {
                 target,
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING);
-            grantSandboxOwnership(target, permissions);
+            applySandboxOwnership(target, permissions, properties);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -130,13 +132,18 @@ public class FileWriteTool {
         }
     }
 
-    private static void grantSandboxOwnership(Path target, Set<PosixFilePermission> permissions)
+    private static void applySandboxOwnership(
+        Path target, Set<PosixFilePermission> permissions, SandboxProperties properties)
         throws IOException {
         // 先设置权限（保证 group/others 可读），即使后续 chown 失败，沙箱进程仍能读取文件。
         try {
             Files.setPosixFilePermissions(target, permissions);
         } catch (UnsupportedOperationException e) {
             // 非 POSIX 文件系统（如 Windows 挂载）不支持权限设置，跳过。
+        }
+        // 容器以 root 运行时无需调整属主，也避免对每个文件做一次无效 chown。
+        if (properties.runsAsRoot()) {
+            return;
         }
         PosixFileAttributeView view =
             Files.getFileAttributeView(
@@ -145,8 +152,10 @@ public class FileWriteTool {
             return;
         }
         try {
-            Files.setAttribute(target, "unix:uid", SANDBOX_UID, LinkOption.NOFOLLOW_LINKS);
-            Files.setAttribute(target, "unix:gid", SANDBOX_GID, LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(
+                target, "unix:uid", properties.containerUid(), LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(
+                target, "unix:gid", properties.containerGid(), LinkOption.NOFOLLOW_LINKS);
         } catch (IOException | UnsupportedOperationException e) {
             // chown 需要特权，失败不阻断写入；文件权限已在上方保证可读。
         }

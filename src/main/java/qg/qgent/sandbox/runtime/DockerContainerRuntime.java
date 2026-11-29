@@ -13,6 +13,8 @@ import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -47,10 +49,6 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private static final String MAX_EXPIRES_AT_LABEL = LABEL_PREFIX + "max-expires-at";
     private static final String EXECUTION_TIMEOUT_LABEL =
         LABEL_PREFIX + "execution-timeout-seconds";
-    // 沙箱容器运行用户（与 sandbox-images/dev-tools Dockerfile 的 USER_ID 一致），
-    // workspace 目录属主需与之一致，非 root 沙箱才能读写 git 检出的文件。
-    private static final int SANDBOX_UID = 10001;
-    private static final int SANDBOX_GID = 10001;
 
     private final DockerClient docker;
     private final SandboxProperties properties;
@@ -69,10 +67,13 @@ public class DockerContainerRuntime implements ContainerRuntime {
             throw new SandboxException(CONFLICT, "SANDBOX_ID_CONFLICT", "沙箱编号已经存在");
         }
 
-        grantSandboxOwnership(
-            allocation.getId(), paths.resolveLocal(allocation.getWorkspaceStorageKey()));
-        grantSandboxOwnership(
-            allocation.getId(), paths.resolveLocalGit(allocation.getWorkspaceStorageKey()));
+        if (!properties.runsAsRoot()) {
+            // workspace 目录属主需与容器运行用户一致，非 root 沙箱才能读写 git 检出的文件。
+            grantSandboxOwnership(
+                allocation.getId(), paths.resolveLocal(allocation.getWorkspaceStorageKey()));
+            grantSandboxOwnership(
+                allocation.getId(), paths.resolveLocalGit(allocation.getWorkspaceStorageKey()));
+        }
         String image =
             Optional.ofNullable(properties.getImages().get(allocation.getImageProfile()))
                 .orElseThrow(() ->
@@ -95,7 +96,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
             containerId =
                 docker.createContainerCmd(image)
                     .withName("qgents-sandbox-" + allocation.getId())
-                    .withUser("10001:10001")
+                    .withUser(properties.getContainerUser())
                     .withWorkingDir("/workspace")
                     .withLabels(labels(allocation))
                     .withHostConfig(hostConfig)
@@ -124,7 +125,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
     }
 
     /**
-     * 将工作区及其文件属主递归改为沙箱运行用户（uid 10001），保证非 root 沙箱可读写。
+     * 将工作区及其文件属主递归改为配置的容器运行用户，保证非 root 沙箱可读写。
      * 在宿主机原生文件系统（Linux 服务器）上 chown 真实生效；Docker Desktop 的 Windows 挂载不支持 chown，静默跳过。
      */
     private void grantSandboxOwnership(UUID sandboxId, Path repository) {
@@ -134,9 +135,11 @@ public class DockerContainerRuntime implements ContainerRuntime {
             for (Path path :
                 stream.filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 try {
-                    Files.setAttribute(path, "unix:uid", SANDBOX_UID, LinkOption.NOFOLLOW_LINKS);
-                    Files.setAttribute(path, "unix:gid", SANDBOX_GID, LinkOption.NOFOLLOW_LINKS);
-                } catch (Exception e) {
+                    Files.setAttribute(
+                        path, "unix:uid", properties.containerUid(), LinkOption.NOFOLLOW_LINKS);
+                    Files.setAttribute(
+                        path, "unix:gid", properties.containerGid(), LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException | UnsupportedOperationException e) {
                     failed++;
                 }
             }
@@ -146,7 +149,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
                     sandboxId,
                     failed);
             }
-        } catch (Exception e) {
+        } catch (IOException | UncheckedIOException | SecurityException e) {
             log.warn(
                 "grant sandbox ownership failed sandboxId={} category={}",
                 sandboxId,
@@ -160,10 +163,14 @@ public class DockerContainerRuntime implements ContainerRuntime {
      * 不挂载宿主机路径；rootfs 可写仅影响当前容器，持久文件仍通过完整 Workspace 挂载保存。
      */
     Map<String, String> tmpfsMounts() {
-        String developerHomeOptions = "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=";
+        int uid = properties.containerUid();
+        int gid = properties.containerGid();
+        String developerHomeOptions =
+            "rw,nosuid,nodev,uid=%d,gid=%d,mode=700,size=".formatted(uid, gid);
         // Maven Wrapper、Gradle native 组件和 Jansi 都需要从各自缓存目录加载可执行文件。
         // Docker tmpfs 默认包含 noexec，必须显式声明 exec；HOME 本身仍保持 noexec。
-        String executableCacheOptions = "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=";
+        String executableCacheOptions =
+            "rw,exec,nosuid,nodev,uid=%d,gid=%d,mode=700,size=".formatted(uid, gid);
         return Map.of(
             "/tmp", "rw,noexec,nosuid,size=512m",
             "/var/tmp", "rw,noexec,nosuid,size=512m",

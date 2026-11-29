@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileGlobTool;
 import qg.qgent.sandbox.execution.handler.FilePatchTool;
@@ -63,6 +64,7 @@ class CodingToolsTest {
         paths =
                 new WorkspacePathResolver(
                         new ProjectDirectoryService(root.toString(), root.toString()));
+        SandboxProperties properties = new SandboxProperties();
         files =
                 new SandboxFiles(
                         sessions,
@@ -71,9 +73,9 @@ class CodingToolsTest {
                         new FileGlobTool(resolver),
                         new FileReadTool(resolver),
                         new FileSearchTool(executor, json, resolver),
-                        new FileWriteTool(resolver),
-                        new FileEditTool(resolver),
-                        new FilePatchTool(resolver));
+                        new FileWriteTool(resolver, properties),
+                        new FileEditTool(resolver, properties),
+                        new FilePatchTool(resolver, properties));
         allocation = allocation(workspaceId);
         when(sandboxes.findAllocation(sandboxId)).thenReturn(allocation);
         workspace = workspace(workspaceId);
