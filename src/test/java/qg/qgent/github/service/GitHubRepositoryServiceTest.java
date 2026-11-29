@@ -304,7 +304,7 @@ class GitHubRepositoryServiceTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {
-        "workspaces", "workspaces/default", ".git", ".git/qgents", ".git/qgents/workspaces",
+        ".", "workspaces", "workspaces/default", "workspaces/default/34", ".git", ".git/qgents", ".git/qgents/workspaces",
         ".git/qgents/workspaces/default", ".git/34.git"
     })
     void linkedCleanupDirectoriesFailWithoutDeletingOtherProjectFiles(String relative) throws Exception {
@@ -318,7 +318,8 @@ class GitHubRepositoryServiceTest {
             Files.createDirectories(path.getParent());
             Files.writeString(path, "other project");
         }
-        Path link = projectRoot.resolve(relative);
+        Path link = relative.equals(".") ? projectRoot : projectRoot.resolve(relative);
+        if (relative.equals(".")) Files.delete(projectRoot);
         Files.createDirectories(link.getParent());
         createDirectoryLink(link, outside);
         try {
@@ -338,11 +339,22 @@ class GitHubRepositoryServiceTest {
             // NTFS junction 与符号链接有相同的目录重定向风险，不需要提升权限。
             Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true).start();
-            String output = new String(process.getInputStream().readAllBytes());
+            String output;
+            try (var input = process.getInputStream()) {
+                output = new String(input.readAllBytes());
+            }
             assertThat(process.waitFor()).as(output).isZero();
         } else {
             Files.createSymbolicLink(link, target);
         }
+    }
+
+    @Test
+    void cleanupToleratesStorageRootThatHasNeverBeenCreated() {
+        var unused = root.resolve("not-created");
+        var empty = new ProjectDirectoryService(unused.toString(), unused.toString());
+        empty.deleteRepository(project, 34L);
+        assertThat(unused).doesNotExist();
     }
 
     @Test

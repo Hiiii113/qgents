@@ -147,7 +147,12 @@ public class ProjectDirectoryService {
     }
 
     private boolean checkedDirectory(Path project, Path directory) throws IOException {
-        Path expectedProject = root.toRealPath().resolve(project.getFileName());
+        Path expectedProject;
+        try {
+            expectedProject = root.toRealPath().resolve(project.getFileName());
+        } catch (NoSuchFileException missing) {
+            return false;
+        }
         Path current = project;
         if (!checkDirectory(current, project, expectedProject)) return false;
         for (Path part : project.relativize(directory)) {
