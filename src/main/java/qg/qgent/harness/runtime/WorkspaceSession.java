@@ -86,20 +86,6 @@ final class WorkspaceSession implements WorkSession {
     }
 
     @Override
-    public Long requireInitialized() {
-        synchronized (work.environmentLock) {
-            if (work.isCancelled() || execution.isStopRequested()) {
-                throw new IllegalStateException("Agent 运行已取消");
-            }
-            Long id = workspaceId();
-            if (id == null || !work.openedWorkspaces.contains(id)) {
-                throw new IllegalArgumentException("请先通过代码工具或 run_command 初始化当前 Workspace");
-            }
-            return id;
-        }
-    }
-
-    @Override
     public void select(Long workspaceId) {
         synchronized (this) {
             if (!Objects.equals(this.workspaceId, workspaceId)) {
@@ -109,11 +95,6 @@ final class WorkspaceSession implements WorkSession {
         }
         execution.run.setWorkspaceId(workspaceId);
         runs.save(execution.run);
-    }
-
-    @Override
-    public synchronized void setDirectory(String directory) {
-        this.directory = WorkSession.resolveDirectory(".", directory);
     }
 
     private synchronized void bindDefault(Long workspaceId) {

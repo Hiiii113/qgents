@@ -16,7 +16,7 @@ public interface WorkSession {
     Long workspaceId();
 
     /**
-     * 当前目录，相对 Workspace 根。
+     * 本次运行的初始目录（子任务可显式指定），相对 Workspace 根。
      */
     String directory();
 
@@ -31,16 +31,9 @@ public interface WorkSession {
     Long ensure(Long workspaceId);
 
     /**
-     * 当前选择已初始化时返回它，否则提示先初始化。
-     */
-    Long requireInitialized();
-
-    /**
      * 切换当前选择并重置目录。
      */
     void select(Long workspaceId);
-
-    void setDirectory(String directory);
 
     /**
      * 将输入路径解析为相对 Workspace 根的规范路径，拒绝绝对路径与越出根目录的 {@code ..}。

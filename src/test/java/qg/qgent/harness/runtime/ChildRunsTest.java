@@ -26,7 +26,7 @@ class ChildRunsTest {
         Long workspaceId = TestIds.next();
         WorkContext work = new WorkContext(TestIds.next(), projectId, TestIds.next(), TestIds.next(), null, TestIds.next(), false);
         ChildRuns.Execution execution =
-                new ChildRuns.Execution(new AgentRunEntity(), null, null, ".");
+                new ChildRuns.Execution(new AgentRunEntity(), null, null, "src/runtime");
         WorkspaceService workspaces = mock(WorkspaceService.class);
         WorkspaceEntity defaultWs = new WorkspaceEntity();
         defaultWs.setId(workspaceId);
@@ -41,8 +41,6 @@ class ChildRunsTest {
                         workspaces,
                         mock(SandboxSessionManager.class),
                         mock(AgentRunService.class));
-        session.setDirectory("src/runtime");
-
         session.ensure();
 
         assertThat(session.workspaceId()).isEqualTo(workspaceId);
