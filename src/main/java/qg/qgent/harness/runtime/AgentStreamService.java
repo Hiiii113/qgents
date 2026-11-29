@@ -20,14 +20,13 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 
 /**
  * 一次 Agent 运行的可展示进度。
  * <p>
  * 正文增量只保存在当前进程，按 120ms/200 字聚合后经 WebSocket 推送给群成员，不写数据库；
- * 工具明细写入 {@code agent_run_tools}，快照以数据库为准，运行结束后或进程重启后仍能回看。
- * 正文重启后不可恢复，以数据库终态、工具明细和最终消息为准。
+ * 工具明细仅写入 {@code agent_run_tools}，前端只接收映射后的动态状态文案。
+ * 正文重启后不可恢复，以数据库终态和最终消息为准。
  */
 @Service
 public class AgentStreamService {
@@ -81,9 +80,10 @@ public class AgentStreamService {
             flush(state, true);
             int round = state.root.round(state.run.getId()).incrementAndGet();
             state.round = round;
+            state.runningTools.clear();
             state.segments.add(new Segment(round));
             long revision = state.root.revision(state.run.getId()).incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, RunStatus.RUNNING, revision));
+            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
         }
         drainFrames(state);
     }
@@ -101,10 +101,7 @@ public class AgentStreamService {
                         .eq(AgentRunEntity::getGroupId, groupId)
                         .orderByDesc(AgentRunEntity::getCreatedAt)
                         .last("LIMIT " + limit));
-        Map<Long, List<AgentRunToolEntity>> rows = toolRows(found);
-        return found.stream()
-            .map(run -> snapshot(run, rows.getOrDefault(run.getId(), List.of())))
-            .toList();
+        return found.stream().map(this::snapshot).toList();
     }
 
     /**
@@ -128,7 +125,7 @@ public class AgentStreamService {
         long sequence = state.root.seq(state.run.getId()).incrementAndGet();
         long revision = state.root.revision(state.run.getId()).incrementAndGet();
         Map<String, Object> payload = basePayload(state.run);
-        payload.put("status", RunStatus.RUNNING.name());
+        payload.put("status", state.status.name());
         payload.put("round", state.round);
         payload.put("seq", sequence);
         payload.put("revision", revision);
@@ -144,28 +141,23 @@ public class AgentStreamService {
         payload.put("round", state.round);
         payload.put("rounds", rounds(state.run));
         payload.put("revision", revision);
+        payload.put("activity", activity(state, status));
         return payload;
     }
 
-    private Map<String, Object> toolPayload(
-        LiveRun state,
-        String phase,
-        String toolCallId,
-        String toolName,
-        int round,
-        Boolean ok,
-        String text,
-        long revision) {
-        Map<String, Object> payload = basePayload(state.run);
-        payload.put("status", RunStatus.RUNNING.name());
-        payload.put("round", round);
-        payload.put("revision", revision);
-        payload.put("phase", phase);
-        payload.put("toolCallId", toolCallId);
-        payload.put("tool", toolName(toolName));
-        payload.put("ok", ok);
-        payload.put("started".equals(phase) ? "input" : "output", text);
-        return payload;
+    /**
+     * 发布已持久化的状态变化，取消请求也能立即更新在线客户端。
+     */
+    public void statusChanged(Long runId, RunStatus status) {
+        LiveRun state = live.get(runId);
+        if (state == null) return;
+        synchronized (state) {
+            if (state.closed || state.status == status) return;
+            state.status = status;
+            long revision = state.root.revision(runId).incrementAndGet();
+            emit(state, "agent-run.updated", updatedPayload(state, status, revision));
+        }
+        drainFrames(state);
     }
 
     /**
@@ -244,13 +236,15 @@ public class AgentStreamService {
         return payload;
     }
 
-    private AgentRunSnapshot snapshot(AgentRunEntity run, List<AgentRunToolEntity> rows) {
+    private AgentRunSnapshot snapshot(AgentRunEntity run) {
         LiveRun state = live.get(run.getId());
         RootStream root = roots.get(rootRunId(run));
         int round = root == null ? 0 : root.roundValue(run.getId());
         long revision = root == null ? 0 : root.revisionValue(run.getId());
         long seq = root == null ? 0 : root.seqValue(run.getId());
         List<AgentRunSnapshot.Segment> segments = List.of();
+        RunStatus status = run.getStatus();
+        String activity = activity(null, status);
         if (state != null) {
             // 与 segments 在同一把锁内取版本号，避免迟到的快照把已有正文改回空。
             synchronized (state) {
@@ -258,6 +252,10 @@ public class AgentStreamService {
                 revision = state.root.revisionValue(run.getId());
                 seq = state.root.seqValue(run.getId());
                 segments = segments(state);
+                if (status == RunStatus.RUNNING && state.status == RunStatus.CANCELLING) {
+                    status = state.status;
+                }
+                activity = activity(state, status);
             }
         }
         return new AgentRunSnapshot(
@@ -268,7 +266,7 @@ public class AgentStreamService {
             id(run.getGroupId()),
             id(run.getAgentId()),
             id(run.getTriggerMessageId()),
-            run.getStatus().name(),
+            status.name(),
             run.getFailureCode() == null ? null : run.getFailureCode().name(),
             round,
             rounds(run),
@@ -278,7 +276,7 @@ public class AgentStreamService {
             seq,
             revision,
             segments,
-            tools(run, rows),
+            activity,
             run.getResult(),
             iso(run.getCreatedAt()),
             iso(run.getFinishedAt()));
@@ -294,37 +292,28 @@ public class AgentStreamService {
         return result;
     }
 
-    /**
-     * 按 run_id 一次取回工具明细，避免最近运行列表逐条查询。
-     */
-    private Map<Long, List<AgentRunToolEntity>> toolRows(List<AgentRunEntity> found) {
-        if (found.isEmpty()) return Map.of();
-        return toolRuns.byRunIds(found.stream().map(AgentRunEntity::getId).toList()).stream()
-            .collect(Collectors.groupingBy(AgentRunToolEntity::getRunId));
+    private static String activity(LiveRun state, RunStatus status) {
+        if (status == RunStatus.CANCELLING) return "正在停止…";
+        if (status != RunStatus.RUNNING) return null;
+        if (state == null || state.runningTools.isEmpty()) return "正在思考…";
+        return toolActivity(state.runningTools.lastEntry().getValue());
     }
 
-    private static List<AgentRunSnapshot.Tool> tools(
-        AgentRunEntity run, List<AgentRunToolEntity> rows) {
-        List<AgentRunSnapshot.Tool> result = new ArrayList<>(rows.size());
-        for (AgentRunToolEntity row : rows) {
-            result.add(
-                new AgentRunSnapshot.Tool(
-                    row.getToolCallId(),
-                    row.getTool(),
-                    row.getRound() == null ? 0 : row.getRound(),
-                    toolState(row.getState(), run.getStatus()),
-                    row.getInput(),
-                    row.getOutput()));
-        }
-        return result;
-    }
-
-    /**
-     * 运行已结束时不会再有工具事件，库里残留的 running 按中性的“结束”返回。
-     */
-    private static String toolState(String state, RunStatus runStatus) {
-        boolean terminal = runStatus != RunStatus.RUNNING && runStatus != RunStatus.CANCELLING;
-        return terminal && "running".equals(state) ? "done" : state;
+    private static String toolActivity(String tool) {
+        if (tool.startsWith("github_")) return "正在访问 GitHub…";
+        return switch (tool) {
+            case "run_command", "command_output" -> "running command…";
+            case "read_project_memory", "read_group_memory", "read_agent_memory",
+                "read_other_group_memory", "search_chat_history", "read_chat_message",
+                "list_other_groups", "search_other_group_chat_history",
+                "read_other_group_chat_message" -> "正在查找记忆…";
+            case "edit_project_memory", "write_project_memory", "edit_group_memory",
+                "write_group_memory", "edit_agent_memory", "write_agent_memory" -> "正在更新记忆…";
+            case "read_file", "glob_files", "search_code", "read_attachment",
+                "activate_skill" -> "正在查看文件…";
+            case "write_file", "edit_file", "apply_patch" -> "正在修改文件…";
+            default -> "正在思考…";
+        };
     }
 
     private int rounds(AgentRunEntity run) {
@@ -400,6 +389,8 @@ public class AgentStreamService {
         private final RootStream root;
         private final List<Segment> segments = new ArrayList<>();
         private final StringBuilder pending = new StringBuilder();
+        private final LinkedHashMap<String, String> runningTools = new LinkedHashMap<>();
+        private RunStatus status;
         private final Object frameLock = new Object();
         private final java.util.ArrayDeque<PendingFrame> pendingFrames =
             new java.util.ArrayDeque<>();
@@ -409,6 +400,7 @@ public class AgentStreamService {
 
         LiveRun(AgentRunEntity run, RootStream root) {
             this.run = run;
+            this.status = run.getStatus();
             this.rootRunId = rootRunId(run);
             this.root = root;
         }
@@ -473,24 +465,24 @@ public class AgentStreamService {
             row.setState("running");
             row.setInput(text);
             row.setStartedAt(LocalDateTime.now(ZoneOffset.UTC));
-            // 先落库再广播：随后读库的快照不会把这个工具当成不存在。
+            // 工具明细仅落库，实时事件只包含动态状态。
             toolRuns.insert(row);
             synchronized (state) {
                 if (state.closed) return;
-                flush(state, true);
+                state.pending.setLength(0);
+                state.segments.getLast().text.setLength(0);
+                state.runningTools.put(toolCallId, toolName);
                 long revision = state.root.revision(state.run.getId()).incrementAndGet();
-                emit(
-                    state,
-                    "agent-run.tool-started",
-                    toolPayload(
-                        state, "started", toolCallId, toolName, round, null, text, revision));
+                Map<String, Object> payload = updatedPayload(state, state.status, revision);
+                payload.put("clearText", true);
+                emit(state, "agent-run.updated", payload);
             }
             drainFrames(state);
         }
 
         public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
             String text = truncate(output);
-            // 运行已结束也要结算：库里残留 running 的会按 done 展示，这里能给出真实结果。
+            // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 state.run.getId(),
                 toolCallId,
@@ -500,20 +492,12 @@ public class AgentStreamService {
             if (state.closed) return;
             synchronized (state) {
                 if (state.closed) return;
-                flush(state, true);
-                long revision = state.root.revision(state.run.getId()).incrementAndGet();
-                emit(
-                    state,
-                    "agent-run.tool-finished",
-                    toolPayload(
-                        state,
-                        "finished",
-                        toolCallId,
-                        toolName,
-                        state.round,
-                        ok,
-                        text,
-                        revision));
+                String previous = activity(state, state.status);
+                state.runningTools.remove(toolCallId);
+                if (!Objects.equals(previous, activity(state, state.status))) {
+                    long revision = state.root.revision(state.run.getId()).incrementAndGet();
+                    emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
+                }
             }
             drainFrames(state);
         }

@@ -11,6 +11,7 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
+import qg.qgent.harness.runtime.AgentStreamService;
 import qg.qgent.project.service.ProjectAccessService;
 
 import java.time.LocalDateTime;
@@ -30,6 +31,7 @@ public class AgentRunService {
     private final AgentRunMapper runs;
     private final MessageService messages;
     private final ProjectAccessService access;
+    private final AgentStreamService streams;
     private final Map<Long, Runnable> cancellationSignals = new ConcurrentHashMap<>();
 
     /**
@@ -224,7 +226,7 @@ public class AgentRunService {
     }
 
     public boolean requestChildCancellation(Long rootRunId, Long childRunId) {
-        return runs.update(
+        boolean cancelled = runs.update(
             null,
             Wrappers.<AgentRunEntity>lambdaUpdate()
                 .set(AgentRunEntity::getStatus, RunStatus.CANCELLING)
@@ -232,6 +234,8 @@ public class AgentRunService {
                 .eq(AgentRunEntity::getParentRunId, rootRunId)
                 .eq(AgentRunEntity::getStatus, RunStatus.RUNNING))
             > 0;
+        if (cancelled) streams.statusChanged(childRunId, RunStatus.CANCELLING);
+        return cancelled;
     }
 
     public int cancel(Long actor, Long projectId, Long groupId, Long messageId) {
@@ -257,6 +261,7 @@ public class AgentRunService {
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
         if (cancelled > 0 && activeRoots != null) {
+            activeRoots.forEach(run -> streams.statusChanged(run.getId(), RunStatus.CANCELLING));
             activeRoots.stream()
                 .map(AgentRunEntity::getId)
                 .map(cancellationSignals::get)
@@ -279,6 +284,7 @@ public class AgentRunService {
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
         if (cancelled > 0) {
+            streams.statusChanged(rootRunId, RunStatus.CANCELLING);
             Runnable signal = cancellationSignals.get(rootRunId);
             if (signal != null) signal.run();
         }

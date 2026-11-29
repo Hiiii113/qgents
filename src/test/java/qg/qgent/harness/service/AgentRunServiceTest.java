@@ -14,15 +14,22 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import qg.qgent.chat.dto.MessageResponse;
+import qg.qgent.chat.service.GroupService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
+import qg.qgent.harness.mapper.AgentRunToolMapper;
+import qg.qgent.harness.runtime.AgentStreamService;
+import qg.qgent.realtime.service.RealtimeHub;
+import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.support.TestIds;
 
@@ -32,7 +39,10 @@ class AgentRunServiceTest {
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
     private final MessageService messages = mock(MessageService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
-    private final AgentRunService service = new AgentRunService(runs, messages, access);
+    private final RealtimeHub realtime = mock(RealtimeHub.class);
+    private final AgentStreamService streams = new AgentStreamService(
+            runs, mock(AgentRunToolMapper.class), mock(GroupService.class), realtime);
+    private final AgentRunService service = new AgentRunService(runs, messages, access, streams);
 
     @BeforeAll
     static void initTableInfo() {
@@ -78,6 +88,39 @@ class AgentRunServiceTest {
                         "parent_run_id IS NULL",
                         "status");
         verifyNoInteractions(access);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"message", "root", "child"})
+    void acceptedCancellationImmediatelyPublishesStoppingActivity(String target) {
+        AgentRunEntity run = runningRoot();
+        run.setAgentId(TestIds.next());
+        run.setPromptTokens(0L);
+        run.setCachedTokens(0L);
+        if ("child".equals(target)) run.setParentRunId(TestIds.next());
+        streams.sink(run);
+        when(runs.update(isNull(), any())).thenReturn(1);
+        when(runs.selectList(any())).thenReturn(java.util.List.of(run));
+        messageFrom(actor);
+
+        switch (target) {
+            case "message" -> assertThat(service.cancel(actor, projectId, groupId, messageId))
+                    .isEqualTo(1);
+            case "root" -> assertThat(service.cancelRoot(run.getId())).isEqualTo(1);
+            case "child" -> assertThat(service.requestChildCancellation(
+                    run.getParentRunId(), run.getId())).isTrue();
+            default -> throw new AssertionError(target);
+        }
+
+        ArgumentCaptor<RealtimeFrame> sent = ArgumentCaptor.forClass(RealtimeFrame.class);
+        verify(realtime, atLeastOnce()).broadcastToUsers(any(), sent.capture());
+        assertThat(sent.getAllValues().getLast().payload())
+                .containsEntry("status", "CANCELLING")
+                .containsEntry("activity", "正在停止…");
+        // 查询在取消写入前读到的 RUNNING 记录不能倒退已发布的取消状态。
+        var snapshot = streams.recentRuns(projectId, groupId, actor, 20).getFirst();
+        assertThat(snapshot.getStatus()).isEqualTo("CANCELLING");
+        assertThat(snapshot.getActivity()).isEqualTo("正在停止…");
     }
 
     @Test

@@ -5,17 +5,19 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import qg.qgent.chat.entity.ChatGroupEntity;
 import qg.qgent.chat.service.GroupService;
@@ -29,6 +31,7 @@ import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.realtime.service.RealtimeHub;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.support.TestIds;
+import tools.jackson.databind.json.JsonMapper;
 
 class AgentStreamServiceTest {
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
@@ -36,47 +39,33 @@ class AgentStreamServiceTest {
     private final GroupService groups = mock(GroupService.class);
     private final RealtimeHub realtime = mock(RealtimeHub.class);
     private final AgentStreamService service = new AgentStreamService(runs, toolRuns, groups, realtime);
-    // agent_run_tools 的内存替身：insert/finish/byRunIds 走真实写入路径。
     private final List<AgentRunToolEntity> toolRows = new CopyOnWriteArrayList<>();
 
     {
+        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         when(toolRuns.insert(any(AgentRunToolEntity.class)))
-                .thenAnswer(
-                        invocation -> {
-                            AgentRunToolEntity row = invocation.getArgument(0);
-                            row.setId((long) toolRows.size() + 1);
-                            toolRows.add(row);
-                            return 1;
-                        });
-        when(toolRuns.byRunIds(any()))
-                .thenAnswer(
-                        invocation -> {
-                            Collection<Long> runIds = invocation.getArgument(0);
-                            return toolRows.stream()
-                                    .filter(row -> runIds.contains(row.getRunId()))
-                                    .toList();
-                        });
-        doAnswer(
-                        invocation -> {
-                            Long runId = invocation.getArgument(0);
-                            String toolCallId = invocation.getArgument(1);
-                            for (AgentRunToolEntity row : toolRows) {
-                                if (row.getRunId().equals(runId)
-                                        && row.getToolCallId().equals(toolCallId)) {
-                                    row.setState(invocation.getArgument(2));
-                                    row.setOutput(invocation.getArgument(3));
-                                    row.setFinishedAt(invocation.getArgument(4));
-                                }
-                            }
-                            return null;
-                        })
-                .when(toolRuns)
-                .finish(any(), any(), any(), any(), any());
+                .thenAnswer(invocation -> {
+                    AgentRunToolEntity row = invocation.getArgument(0);
+                    row.setId((long) toolRows.size() + 1);
+                    toolRows.add(row);
+                    return 1;
+                });
+        doAnswer(invocation -> {
+            Long runId = invocation.getArgument(0);
+            String toolCallId = invocation.getArgument(1);
+            for (AgentRunToolEntity row : toolRows) {
+                if (row.getRunId().equals(runId) && row.getToolCallId().equals(toolCallId)) {
+                    row.setState(invocation.getArgument(2));
+                    row.setOutput(invocation.getArgument(3));
+                    row.setFinishedAt(invocation.getArgument(4));
+                }
+            }
+            return null;
+        }).when(toolRuns).finish(any(), any(), any(), any(), any());
     }
 
     @Test
-    void broadcastsSnapshotsDeltasAndToolFramesToTheGroupMembers() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+    void broadcastsOnlyActivityAndTextToTheGroupMembers() {
         AgentRunEntity run = run();
         Long member = TestIds.next();
         when(groups.memberUserIds(run.getGroupId())).thenReturn(Set.of(member));
@@ -85,7 +74,6 @@ class AgentStreamServiceTest {
         sink.delta("正在检查仓库结构。");
         sink.toolStarted("call-a", "run_command", "{\"cmd\":\"ls\"}");
         sink.toolFinished("call-a", "run_command", true, "{\"ok\":true}");
-        sink.delta("工具返回后继续输出。");
         sink.roundStarted();
         sink.delta("最终答复。");
         run.setStatus(RunStatus.SUCCEEDED);
@@ -95,133 +83,149 @@ class AgentStreamServiceTest {
         verify(realtime, org.mockito.Mockito.atLeastOnce())
                 .broadcastToUsers(eq(Set.of(member)), any(RealtimeFrame.class));
         List<RealtimeFrame> frames = frames();
-        assertThat(frames)
-                .extracting(RealtimeFrame::type)
-                .containsExactly(
-                        "agent-run.updated",
-                        "agent-run.delta",
-                        "agent-run.tool-started",
-                        "agent-run.tool-finished",
-                        "agent-run.delta",
-                        "agent-run.updated",
-                        "agent-run.delta",
-                        "agent-run.updated");
+        assertThat(frames).extracting(RealtimeFrame::type)
+                .containsOnly("agent-run.updated", "agent-run.delta");
         assertThat(frames).allSatisfy(frame -> {
             assertThat(frame.scope()).isEqualTo("project");
             assertThat(frame.projectId()).isEqualTo(run.getProjectId().toString());
             assertThat(frame.groupId()).isEqualTo(run.getGroupId().toString());
             assertThat(frame.resourceId()).isEqualTo(run.getId().toString());
+            assertThat(frame.payload()).doesNotContainKeys(
+                    "toolCallId", "tool", "tools", "input", "output", "phase", "arguments");
         });
-        assertThat(frames.stream().filter(frame -> "agent-run.delta".equals(frame.type())))
-                .extracting(frame -> frame.payload().get("text"))
-                .containsExactly("正在检查仓库结构。", "工具返回后继续输出。", "最终答复。");
-        assertThat(toolFrame(frames, "agent-run.tool-started").payload())
-                .containsEntry("toolCallId", "call-a")
-                .containsEntry("tool", "run_command")
-                .containsEntry("input", "{\"cmd\":\"ls\"}");
-        assertThat(toolFrame(frames, "agent-run.tool-finished").payload())
-                .containsEntry("toolCallId", "call-a")
-                .containsEntry("output", "{\"ok\":true}");
+        assertThat(updatesOf(run)).extracting(value -> value.get("activity"))
+                .containsExactly("正在思考…", "running command…", "正在思考…", "正在思考…", null);
+        assertThat(updatesOf(run).get(1)).containsEntry("clearText", true);
         assertThat(frames.getLast().payload())
-                .containsEntry("status", "SUCCEEDED")
-                .containsEntry("rounds", 2);
-        assertThat(frames.getLast().payload().toString())
-                .doesNotContain("reasoning", "arguments");
+                .containsEntry("status", "SUCCEEDED").containsEntry("rounds", 2)
+                .containsEntry("activity", null);
+        assertThat(frames.stream().filter(frame -> "agent-run.delta".equals(frame.type())))
+                .extracting(frame -> frame.payload().get("text")).contains("最终答复。");
+    }
+
+    @Test
+    void clearsBothFlushedAndPendingTransitionTextButKeepsOtherRounds() {
+        AgentRunEntity run = run();
+        RunStreamSink sink = service.sink(run);
+        sink.roundStarted();
+        sink.delta("上一轮正文。".repeat(40));
+        sink.roundStarted();
+        sink.delta("过渡文字".repeat(60));
+        sink.delta("尚未推送的过渡文字");
+        sink.toolStarted("call-1", "read_file", "private input");
+
+        AgentRunSnapshot snapshot = recent(run);
+        assertThat(snapshot.getSegments()).containsExactly(
+                new AgentRunSnapshot.Segment(1, "上一轮正文。".repeat(40)));
+        assertThat(updatesOf(run).getLast()).containsEntry("clearText", true)
+                .containsEntry("round", 2).containsEntry("activity", "正在查看文件…");
+        sink.toolFinished("call-1", "read_file", true, "private output");
+        sink.roundStarted();
+        sink.delta("最终正文".repeat(60));
+        assertThat(recent(run).getSegments()).containsExactly(
+                new AgentRunSnapshot.Segment(1, "上一轮正文。".repeat(40)),
+                new AgentRunSnapshot.Segment(3, "最终正文".repeat(60)));
+        assertThat(JsonMapper.builder().build().writeValueAsString(recent(run)))
+                .doesNotContain("tools", "private input", "private output", "过渡文字");
+        verify(toolRuns, never()).byRunIds(any());
+    }
+
+    @Test
+    void latestRunningToolWinsAndFinishingItRestoresThePreviousActivity() {
+        AgentRunEntity run = run();
+        RunStreamSink sink = service.sink(run);
+        sink.toolStarted("read", "read_file", null);
+        sink.toolStarted("command", "run_command", null);
+        assertThat(recent(run).getActivity()).isEqualTo("running command…");
+        sink.toolFinished("command", "run_command", true, null);
+        assertThat(recent(run).getActivity()).isEqualTo("正在查看文件…");
+        sink.toolStarted("read-again", "glob_files", null);
+        int updates = updatesOf(run).size();
+        sink.toolFinished("read", "read_file", true, null);
+        assertThat(updatesOf(run)).hasSize(updates);
+        sink.toolFinished("read-again", "glob_files", true, null);
+        assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
+        assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在思考…");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "run_command,running command…", "command_output,running command…",
+        "read_project_memory,正在查找记忆…", "read_group_memory,正在查找记忆…",
+        "read_agent_memory,正在查找记忆…", "read_other_group_memory,正在查找记忆…",
+        "search_chat_history,正在查找记忆…", "read_chat_message,正在查找记忆…",
+        "list_other_groups,正在查找记忆…", "search_other_group_chat_history,正在查找记忆…",
+        "read_other_group_chat_message,正在查找记忆…",
+        "edit_project_memory,正在更新记忆…", "write_project_memory,正在更新记忆…",
+        "edit_group_memory,正在更新记忆…", "write_group_memory,正在更新记忆…",
+        "edit_agent_memory,正在更新记忆…", "write_agent_memory,正在更新记忆…",
+        "read_file,正在查看文件…", "glob_files,正在查看文件…", "search_code,正在查看文件…",
+        "read_attachment,正在查看文件…", "activate_skill,正在查看文件…",
+        "write_file,正在修改文件…", "edit_file,正在修改文件…", "apply_patch,正在修改文件…",
+        "github_list_repositories,正在访问 GitHub…", "github_list_pull_requests,正在访问 GitHub…",
+        "github_get_pull_request,正在访问 GitHub…", "github_list_issues,正在访问 GitHub…",
+        "github_get_issue,正在访问 GitHub…", "github_request,正在访问 GitHub…",
+        "github_push,正在访问 GitHub…", "github_git,正在访问 GitHub…",
+        "unknown_tool,正在思考…", "mcp__server__read_file,正在思考…"
+    })
+    void mapsToolActivityWithoutExposingTheTool(String tool, String activity) {
+        AgentRunEntity run = run();
+        RunStreamSink sink = service.sink(run);
+        sink.toolStarted("call", tool, "secret");
+        assertThat(recent(run).getActivity()).isEqualTo(activity);
+        assertThat(updatesOf(run).getLast()).containsEntry("activity", activity);
+        sink.toolFinished("call", tool, true, "secret");
+        assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
     }
 
     @Test
     void deltaPushesTheFrameAsSoonAsTheFlushThresholdIsReached() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         AgentRunEntity run = run();
-        Long member = TestIds.next();
-        when(groups.memberUserIds(run.getGroupId())).thenReturn(Set.of(member));
         RunStreamSink sink = service.sink(run);
         sink.roundStarted();
-
-        // 达到 200 字阈值立即广播，不需要等到 finished() 或其他回合/工具事件。
         sink.delta("a".repeat(200));
-
-        List<RealtimeFrame> deltas =
-                frames().stream()
-                        .filter(frame -> "agent-run.delta".equals(frame.type()))
-                        .toList();
+        List<RealtimeFrame> deltas = frames().stream()
+                .filter(frame -> "agent-run.delta".equals(frame.type())).toList();
         assertThat(deltas).hasSize(1);
-        assertThat(deltas.getFirst().payload())
-                .containsEntry("runId", run.getId().toString())
-                .containsEntry("round", 1)
-                .containsEntry("seq", 1L)
+        assertThat(deltas.getFirst().payload()).containsEntry("runId", run.getId().toString())
+                .containsEntry("round", 1).containsEntry("seq", 1L)
                 .containsEntry("text", "a".repeat(200));
     }
 
     @Test
-    void snapshotCombinesLiveSegmentsWithDatabaseTerminalStateAndKeepsSeqAcrossResume() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+    void snapshotKeepsSequenceAndRoundAcrossChildResume() {
         AgentRunEntity root = run();
-        RunStreamSink rootSink = service.sink(root);
-        rootSink.roundStarted();
+        service.sink(root);
         AgentRunEntity run = childOf(root);
-        when(runs.selectList(any())).thenReturn(List.of(run));
         RunStreamSink sink = service.sink(run);
-
         sink.roundStarted();
-        sink.delta("a");
-        AgentRunSnapshot beforeFlush = recent(run);
-        assertThat(beforeFlush.getSegments()).isEmpty();
-        assertThat(beforeFlush.getSeq()).isZero();
-
-        sink.toolStarted("call-1", "run_command", null);
-        AgentRunSnapshot running = recent(run);
-        assertThat(running.getRound()).isEqualTo(1);
-        assertThat(running.getSeq()).isEqualTo(1);
-        assertThat(running.getSegments())
-                .extracting(AgentRunSnapshot.Segment::text)
-                .containsExactly("a");
-        assertThat(running.getTools())
-                .extracting(AgentRunSnapshot.Tool::toolCallId, AgentRunSnapshot.Tool::state)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("call-1", "running"));
-
-        sink.toolFinished("call-1", "run_command", true, null);
+        sink.delta("a".repeat(200));
+        assertThat(recent(run).getSeq()).isEqualTo(1);
         run.setStatus(RunStatus.SUCCEEDED);
         run.setResult("a");
         run.setRounds(1);
-        run.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
         sink.finished();
         AgentRunSnapshot finished = recent(run);
         assertThat(finished.getStatus()).isEqualTo("SUCCEEDED");
         assertThat(finished.getResult()).isEqualTo("a");
         assertThat(finished.getRound()).isEqualTo(1);
         assertThat(finished.getSegments()).isEmpty();
-        assertThat(finished.getTools())
-                .extracting(AgentRunSnapshot.Tool::toolCallId, AgentRunSnapshot.Tool::state)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("call-1", "ok"));
+        assertThat(finished.getActivity()).isNull();
 
-        // 续接同一子运行：round 与 seq 到根运行结束前继续递增，前端不会把增量当过期。
         run.setStatus(RunStatus.RUNNING);
         RunStreamSink resumed = service.sink(run);
         resumed.roundStarted();
-        resumed.delta("b");
-        resumed.toolStarted("call-2", "run_command", null);
+        resumed.delta("b".repeat(200));
         AgentRunSnapshot afterResume = recent(run);
         assertThat(afterResume.getRound()).isEqualTo(2);
         assertThat(afterResume.getSeq()).isEqualTo(2);
-        assertThat(afterResume.getRevision()).isGreaterThan(1);
-        assertThat(afterResume.getSegments())
-                .extracting(AgentRunSnapshot.Segment::text)
-                .containsExactly("b");
-
-        resumed.toolFinished("call-2", "run_command", false, null);
-        resumed.finished();
-        assertThat(updatesOf(run))
-                .anySatisfy(
-                        value -> {
-                            assertThat(value).containsEntry("status", "RUNNING");
-                            assertThat(value).containsEntry("round", 2);
-                        });
+        assertThat(afterResume.getRevision()).isGreaterThan(finished.getRevision());
+        assertThat(afterResume.getSegments()).containsExactly(
+                new AgentRunSnapshot.Segment(2, "b".repeat(200)));
     }
 
     @Test
     void snapshotsExposeCacheHitRateForZeroAndPositiveUsage() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         AgentRunEntity cached = run();
         cached.setStatus(RunStatus.SUCCEEDED);
         cached.setPromptTokens(200L);
@@ -229,210 +233,162 @@ class AgentStreamServiceTest {
         AgentRunEntity uncached = run();
         uncached.setStatus(RunStatus.SUCCEEDED);
         when(runs.selectList(any())).thenReturn(List.of(cached, uncached));
-
-        List<AgentRunSnapshot> snapshots =
-                service.recentRuns(cached.getProjectId(), cached.getGroupId(), TestIds.next(), 20);
-
-        assertThat(snapshots)
-                .extracting(
-                        AgentRunSnapshot::getPromptTokens,
-                        AgentRunSnapshot::getCachedTokens,
+        assertThat(service.recentRuns(cached.getProjectId(), cached.getGroupId(), TestIds.next(), 20))
+                .extracting(AgentRunSnapshot::getPromptTokens, AgentRunSnapshot::getCachedTokens,
                         AgentRunSnapshot::getCacheHitRate)
-                .containsExactly(
-                        org.assertj.core.groups.Tuple.tuple(200L, 150L, 0.75),
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(200L, 150L, 0.75),
                         org.assertj.core.groups.Tuple.tuple(0L, 0L, 0.0));
     }
 
     @Test
     void firstRoundIsReservedAsOneAndLoopDoesNotDuplicateIt() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
-        AgentRunEntity root = run();
-        service.sink(root);
-        AgentRunEntity child = childOf(root);
-
-        RunStreamSink sink = service.sink(child);
+        AgentRunEntity run = run();
+        RunStreamSink sink = service.sink(run);
         sink.roundStarted();
-
-        List<Map<String, Object>> first = updatesOf(child);
-        assertThat(first).hasSize(1);
-        assertThat(first.getFirst())
-                .containsEntry("runId", child.getId().toString())
-                .containsEntry("status", "RUNNING")
-                .containsEntry("round", 1)
-                .containsEntry("revision", 1L);
-
+        assertThat(updatesOf(run)).hasSize(1);
+        assertThat(updatesOf(run).getFirst()).containsEntry("round", 1)
+                .containsEntry("revision", 1L).containsEntry("activity", "正在思考…");
         sink.roundStarted();
-        List<Map<String, Object>> second = updatesOf(child);
-        assertThat(second).hasSize(2);
-        assertThat(second.getLast()).containsEntry("round", 2).containsEntry("revision", 2L);
+        assertThat(updatesOf(run)).hasSize(2);
+        assertThat(updatesOf(run).getLast()).containsEntry("round", 2).containsEntry("revision", 2L);
     }
 
     @Test
     void everyStateChangeCarriesAStrictlyIncreasingRevision() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
-        AgentRunEntity root = run();
-        service.sink(root);
-        AgentRunEntity child = childOf(root);
-        when(runs.selectList(any())).thenReturn(List.of(child));
-        RunStreamSink sink = service.sink(child);
-        AgentRunSnapshot started = recent(child);
-
-        sink.roundStarted();
-        sink.delta("a");
-        sink.toolStarted("call-1", "run_command", null);
-        AgentRunSnapshot toolStarted = recent(child);
-        assertThat(toolStarted.getTools())
-                .extracting(AgentRunSnapshot.Tool::toolCallId)
-                .containsExactly("call-1");
-        sink.toolFinished("call-1", "run_command", true, null);
-        AgentRunSnapshot toolFinished = recent(child);
-        assertThat(toolFinished.getTools())
-                .extracting(AgentRunSnapshot.Tool::state)
-                .containsExactly("ok");
-        assertThat(toolFinished.getRevision()).isGreaterThan(toolStarted.getRevision());
-        assertThat(toolStarted.getRevision()).isGreaterThan(started.getRevision());
-
-        child.setStatus(RunStatus.SUCCEEDED);
-        sink.finished();
-
-        assertThat(
-                        frames().stream()
-                                .filter(frame ->
-                                        child.getId()
-                                                .toString()
-                                                .equals(frame.payload().get("runId")))
-                                .map(frame -> ((Number) frame.payload().get("revision")).longValue())
-                                .toList())
-                .isSorted()
-                .doesNotHaveDuplicates();
-    }
-
-    @Test
-    void terminalEventUsesRecordStatusWhenCancellationWins() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         AgentRunEntity run = run();
         RunStreamSink sink = service.sink(run);
-        sink.roundStarted();
-        run.setStatus(RunStatus.CANCELLED);
-        run.setResult("Agent 运行已取消");
+        AgentRunSnapshot started = recent(run);
+        sink.toolStarted("call", "run_command", null);
+        AgentRunSnapshot toolStarted = recent(run);
+        sink.toolFinished("call", "run_command", true, null);
+        AgentRunSnapshot toolFinished = recent(run);
+        assertThat(toolStarted.getRevision()).isGreaterThan(started.getRevision());
+        assertThat(toolFinished.getRevision()).isGreaterThan(toolStarted.getRevision());
+        sink.delta("a".repeat(200));
+        run.setStatus(RunStatus.SUCCEEDED);
         sink.finished();
-
-        assertThat(updatesOf(run).getLast())
-                .containsEntry("status", "CANCELLED")
-                .containsEntry("runId", run.getId().toString());
+        assertThat(frames().stream()
+                .map(frame -> ((Number) frame.payload().get("revision")).longValue()).toList())
+                .isSorted().doesNotHaveDuplicates();
     }
 
     @Test
-    void snapshotExposesFailureCodeOnAFailedRun() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+    void cancellationOverridesToolActivityUntilTheTerminalEvent() {
         AgentRunEntity run = run();
+        RunStreamSink sink = service.sink(run);
+        sink.toolStarted("call", "run_command", null);
+        service.statusChanged(run.getId(), RunStatus.CANCELLING);
+        assertThat(updatesOf(run).getLast()).containsEntry("status", "CANCELLING")
+                .containsEntry("activity", "正在停止…");
+        run.setStatus(RunStatus.CANCELLING);
+        assertThat(recent(run).getActivity()).isEqualTo("正在停止…");
+        sink.toolFinished("call", "run_command", true, null);
+        sink.roundStarted();
+        assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在停止…");
+        sink.delta("a".repeat(200));
+        assertThat(frames().getLast().payload()).containsEntry("status", "CANCELLING");
+        run.setStatus(RunStatus.CANCELLED);
+        sink.finished();
+        assertThat(updatesOf(run).getLast()).containsEntry("status", "CANCELLED")
+                .containsEntry("activity", null);
+        assertThat(recent(run).getActivity()).isNull();
+    }
+
+    @Test
+    void snapshotsMapStatusWithoutALiveRun() {
+        AgentRunEntity run = run();
+        assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
+        run.setStatus(RunStatus.CANCELLING);
+        assertThat(recent(run).getActivity()).isEqualTo("正在停止…");
         run.setStatus(RunStatus.FAILED);
         run.setFailureCode(FailureCode.UPSTREAM_TIMEOUT);
-
         AgentRunSnapshot snapshot = recent(run);
-
         assertThat(snapshot.getStatus()).isEqualTo("FAILED");
         assertThat(snapshot.getFailureCode()).isEqualTo("UPSTREAM_TIMEOUT");
+        assertThat(snapshot.getActivity()).isNull();
     }
 
     @Test
-    void keepsToolDetailsInRecentRunsAfterTheLiveRunIsCleanedUp() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+    void keepsToolDetailsInStorageAfterTheLiveRunIsCleanedUp() {
         AgentRunEntity run = run();
-        when(runs.selectList(any())).thenReturn(List.of(run));
         RunStreamSink sink = service.sink(run);
-        sink.roundStarted();
         sink.toolStarted("call-1", "run_command", "{\"cmd\":\"ls\"}");
-        sink.toolFinished("call-1", "run_command", true, "{\"ok\":true,\"stdout\":\"a\"}");
+        sink.toolFinished("call-1", "run_command", true, "{\"stdout\":\"a\"}");
+        sink.roundStarted();
+        sink.roundStarted();
         sink.toolStarted("call-2", "read_file", "{\"path\":\"a.txt\"}");
         run.setStatus(RunStatus.SUCCEEDED);
-        run.setResult("done");
         sink.finished();
-
-        AgentRunSnapshot snapshot = recent(run);
-        assertThat(snapshot.getStatus()).isEqualTo("SUCCEEDED");
-        assertThat(snapshot.getTools())
-                .containsExactly(
-                        new AgentRunSnapshot.Tool(
-                                "call-1",
-                                "run_command",
-                                1,
-                                "ok",
-                                "{\"cmd\":\"ls\"}",
-                                "{\"ok\":true,\"stdout\":\"a\"}"),
-                        // 运行结束时仍 running 的工具按 done 返回。
-                        new AgentRunSnapshot.Tool(
-                                "call-2", "read_file", 1, "done", "{\"path\":\"a.txt\"}", null));
-
-        List<RealtimeFrame> frames = frames();
-        assertThat(toolFrame(frames, "agent-run.tool-started").payload())
-                .containsEntry("tool", "run_command")
-                .containsEntry("input", "{\"cmd\":\"ls\"}");
-        assertThat(toolFrame(frames, "agent-run.tool-finished").payload())
-                .containsEntry("output", "{\"ok\":true,\"stdout\":\"a\"}");
+        // 迟到的工具结果仍结算到存储，不再发送实时事件。
+        int frameCount = frames().size();
+        sink.toolFinished("call-2", "read_file", null, "file contents");
+        assertThat(frames()).hasSize(frameCount);
+        assertThat(toolRows).hasSize(2);
+        AgentRunToolEntity first = toolRows.getFirst();
+        assertThat(first.getRunId()).isEqualTo(run.getId());
+        assertThat(first.getToolCallId()).isEqualTo("call-1");
+        assertThat(first.getTool()).isEqualTo("run_command");
+        assertThat(first.getRound()).isEqualTo(1);
+        assertThat(first.getState()).isEqualTo("ok");
+        assertThat(first.getInput()).isEqualTo("{\"cmd\":\"ls\"}");
+        assertThat(first.getOutput()).isEqualTo("{\"stdout\":\"a\"}");
+        assertThat(first.getStartedAt()).isNotNull();
+        assertThat(first.getFinishedAt()).isAfterOrEqualTo(first.getStartedAt());
+        AgentRunToolEntity second = toolRows.getLast();
+        assertThat(second.getTool()).isEqualTo("read_file");
+        assertThat(second.getRound()).isEqualTo(2);
+        assertThat(second.getState()).isEqualTo("done");
+        assertThat(second.getInput()).isEqualTo("{\"path\":\"a.txt\"}");
+        assertThat(second.getOutput()).isEqualTo("file contents");
+        assertThat(second.getStartedAt()).isNotNull();
+        assertThat(second.getFinishedAt()).isAfterOrEqualTo(second.getStartedAt());
+        assertThat(JsonMapper.builder().build().writeValueAsString(recent(run)))
+                .doesNotContain("tools", "call-1", "call-2", "stdout", "file contents");
+        verify(toolRuns, never()).byRunIds(any());
     }
 
     @Test
-    void truncatesToolInputAndOutputToTwoThousandCharacters() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+    void preservesToolTextAndNameLimitsInStorage() {
         AgentRunEntity run = run();
-        when(runs.selectList(any())).thenReturn(List.of(run));
         RunStreamSink sink = service.sink(run);
-        sink.roundStarted();
-        sink.toolStarted("call-1", "run_command", "x".repeat(2500));
-        sink.toolFinished("call-1", "run_command", false, "y".repeat(2500));
-
-        AgentRunSnapshot.Tool tool = recent(run).getTools().getFirst();
-        assertThat(tool.state()).isEqualTo("failed");
-        assertThat(tool.input()).isEqualTo("x".repeat(2000) + "…");
-        assertThat(tool.output()).isEqualTo("y".repeat(2000) + "…");
+        sink.toolStarted("call", "t".repeat(80), "x".repeat(2500));
+        sink.toolFinished("call", "t".repeat(80), false, "y".repeat(2500));
+        AgentRunToolEntity tool = toolRows.getFirst();
+        assertThat(tool.getTool()).isEqualTo("t".repeat(64));
+        assertThat(tool.getState()).isEqualTo("failed");
+        assertThat(tool.getInput()).isEqualTo("x".repeat(2000) + "…");
+        assertThat(tool.getOutput()).isEqualTo("y".repeat(2000) + "…");
     }
 
     @Test
     void memberLookupFailureKeepsTheRunAndPublishesNoAudience() {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         AgentRunEntity run = run();
         when(groups.memberUserIds(run.getGroupId()))
                 .thenThrow(new IllegalStateException("group removed"));
         RunStreamSink sink = service.sink(run);
-        sink.roundStarted();
         sink.delta("a");
         run.setStatus(RunStatus.SUCCEEDED);
         sink.finished();
-
         verify(realtime, org.mockito.Mockito.atLeastOnce())
                 .broadcastToUsers(eq(Set.of()), any(RealtimeFrame.class));
         assertThat(recent(run).getStatus()).isEqualTo("SUCCEEDED");
     }
 
     private AgentRunSnapshot recent(AgentRunEntity run) {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
         when(runs.selectList(any())).thenReturn(List.of(run));
-        return service.recentRuns(run.getProjectId(), run.getGroupId(), TestIds.next(), 20)
-                .getFirst();
+        return service.recentRuns(run.getProjectId(), run.getGroupId(), TestIds.next(), 20).getFirst();
     }
 
-    @SuppressWarnings("unchecked")
     private List<RealtimeFrame> frames() {
         ArgumentCaptor<RealtimeFrame> sent = ArgumentCaptor.forClass(RealtimeFrame.class);
-        verify(realtime, org.mockito.Mockito.atLeastOnce())
-                .broadcastToUsers(any(), sent.capture());
+        verify(realtime, org.mockito.Mockito.atLeastOnce()).broadcastToUsers(any(), sent.capture());
         return sent.getAllValues();
     }
 
-    private static RealtimeFrame toolFrame(List<RealtimeFrame> frames, String type) {
-        return frames.stream()
-                .filter(frame -> type.equals(frame.type()))
-                .findFirst()
-                .orElseThrow();
-    }
-
     private List<Map<String, Object>> updatesOf(AgentRunEntity run) {
-        return frames().stream()
-                .filter(frame -> "agent-run.updated".equals(frame.type()))
+        return frames().stream().filter(frame -> "agent-run.updated".equals(frame.type()))
                 .map(RealtimeFrame::payload)
-                .filter(value -> run.getId().toString().equals(value.get("runId")))
-                .toList();
+                .filter(value -> run.getId().toString().equals(value.get("runId"))).toList();
     }
 
     private AgentRunEntity childOf(AgentRunEntity root) {
