@@ -24,8 +24,8 @@ import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.user.mapper.UserGroupPreferenceMapper;
 
-/** 真实跨群权限与聊天服务：成员变更、项目边界及消息归属。 */
-class CrossGroupToolsTest {
+/** 跨群读取权限与聊天服务：成员变更、项目边界及消息归属（经由 {@link ChatHistorySearchTool} 与 {@link MemoryTools}）。 */
+class CrossGroupReadAccessTest {
     @TempDir Path root;
     private final ChatGroupMapper groupMapper = mock(ChatGroupMapper.class);
     private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
