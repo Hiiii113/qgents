@@ -51,14 +51,14 @@ public class AgentRunSnapshot {
     @Schema(description = "已推送的最后一个 delta 序号")
     private long seq;
 
-    @Schema(description = "运行状态版本号；每次 updated/tool/delta 单调 +1")
+    @Schema(description = "运行状态版本号；每次 updated/delta 单调 +1")
     private long revision;
 
     @Schema(description = "已 flush 的可展示正文分段")
     private List<Segment> segments;
 
-    @Schema(description = "运行内的工具调用，按开始顺序，含已结束的工具")
-    private List<Tool> tools;
+    @Schema(description = "当前动态状态文案；终态为空")
+    private String activity;
 
     @Schema(description = "数据库中的最终结果文本")
     private String result;
@@ -67,9 +67,5 @@ public class AgentRunSnapshot {
     private String finishedAt;
 
     public record Segment(int round, String text) {
-    }
-
-    public record Tool(
-        String toolCallId, String tool, int round, String state, String input, String output) {
     }
 }
