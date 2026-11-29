@@ -39,21 +39,27 @@ public class ChatHistoryService {
 
     /**
      * 在指定项目群聊内按关键字检索历史聊天记录。Skill 与 Memory 不属于聊天检索范围。
+     * 多取一条判定是否还有更多命中，返回不超过有界 limit 的 messages 与 truncated。
      */
-    public List<ContextMessage> searchChatHistory(
+    public SearchResult searchChatHistory(
         Long actor, Long projectId, Long groupId, String query, Integer limit) {
         groupService.requireGroupMember(projectId, groupId, actor);
         if (query == null || query.isBlank()) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST, "CHAT_SEARCH_QUERY_REQUIRED", "聊天检索关键字不能为空");
         }
-        int messageLimit = Math.min(Math.max(limit == null ? 10 : limit, 1), 50);
-        return messageMapper
-            .searchByQuery(projectId, List.of(groupId), query.trim(), messageLimit)
-            .stream()
-            .map(this::toContextMessage)
-            .toList();
+        int count = Math.min(Math.max(limit == null ? 10 : limit, 1), 50);
+        List<ContextMessage> found =
+            messageMapper
+                .searchByQuery(projectId, List.of(groupId), query.trim(), count + 1)
+                .stream()
+                .map(this::toContextMessage)
+                .toList();
+        return new SearchResult(found.subList(0, Math.min(count, found.size())), found.size() > count);
     }
+
+    /** 模型可见的检索结果：messages 已按调用方的有界 limit 裁剪。 */
+    public record SearchResult(List<ContextMessage> messages, boolean truncated) { }
 
     public ContextMessage readChatMessage(
         Long actor, Long projectId, Long groupId, Long messageId) {

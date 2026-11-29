@@ -19,15 +19,21 @@ class ChatHistorySearchToolTest {
     private final ChatHistorySearchTool tool = new ChatHistorySearchTool(history, access, 1L, 2L, 3L, 4L);
 
     @Test
-    void searchesCurrentGroupAndReturnsAtMostTenBoundedDigests() {
+    void returnsTheRequestedNumberOfBoundedDigestsAndForwardsServiceTruncation() {
         List<ContextMessage> messages = new ArrayList<>();
         for (int i = 0; i < 12; i++) messages.add(new ContextMessage((long) i, "TEXT", "USER", "u", "x".repeat(240)));
-        when(history.searchChatHistory(1L, 2L, 3L, "登录", 50)).thenReturn(messages);
+        when(history.searchChatHistory(1L, 2L, 3L, "登录", 50))
+            .thenReturn(new ChatHistoryService.SearchResult(messages, false));
         var result = tool.searchChatHistory("登录", null, 50);
-        assertThat(result).containsEntry("ok", true);
-        assertThat((List<?>) result.get("messages")).hasSize(10);
+        assertThat(result).containsEntry("ok", true).doesNotContainKey("truncated");
+        assertThat((List<?>) result.get("messages")).hasSize(12);
         assertThat((String) ((Map<?, ?>) ((List<?>) result.get("messages")).getFirst()).get("text")).hasSize(203).endsWith("...");
         verifyNoInteractions(access);
+        when(history.searchChatHistory(1L, 2L, 3L, "登录", 10))
+            .thenReturn(new ChatHistoryService.SearchResult(messages.subList(0, 10), true));
+        var clipped = tool.searchChatHistory("登录", null, null);
+        assertThat((List<?>) clipped.get("messages")).hasSize(10);
+        assertThat(clipped).containsEntry("truncated", true);
     }
 
     @Test
@@ -38,10 +44,13 @@ class ChatHistorySearchToolTest {
 
     @Test
     void everySearchQueriesFreshHistoryAndLimitsAreBounded() {
-        when(history.searchChatHistory(1L, 2L, 3L, "key", 10)).thenReturn(List.of());
+        when(history.searchChatHistory(1L, 2L, 3L, "key", 10))
+            .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
         assertThat(tool.searchChatHistory("key", null, null)).containsEntry("ok", true);
         assertThat(tool.searchChatHistory("key", null, null)).containsEntry("ok", true);
         verify(history, times(2)).searchChatHistory(1L, 2L, 3L, "key", 10);
+        when(history.searchChatHistory(1L, 2L, 3L, "key", 50))
+            .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
         tool.searchChatHistory("key", null, 500);
         verify(history).searchChatHistory(1L, 2L, 3L, "key", 50);
     }

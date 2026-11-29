@@ -132,6 +132,62 @@ class ToolCallExecutorTest {
     }
 
     @Test
+    void conditionalParallelKeepsNonMatchingCallsAsBarriers() throws Exception {
+        var started = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var finished = new AtomicInteger();
+        var written = new AtomicBoolean();
+        ToolCallback api =
+                new ToolCallback(
+                        "api",
+                        "api",
+                        "{}",
+                        arguments -> arguments.startsWith("GET "),
+                        arguments -> {
+                            if (arguments.equals("POST /pulls")) {
+                                assertThat(finished.get()).isEqualTo(2);
+                                written.set(true);
+                                return arguments;
+                            }
+                            if (arguments.equals("GET after")) {
+                                assertThat(written.get()).isTrue();
+                                return arguments;
+                            }
+                            started.countDown();
+                            try {
+                                await(release);
+                            } catch (InterruptedException exception) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(exception);
+                            }
+                            assertThat(written.get()).isFalse();
+                            finished.incrementAndGet();
+                            return arguments;
+                        });
+        try (var caller = Executors.newSingleThreadExecutor()) {
+            var running =
+                    caller.submit(() ->
+                            executor.execute(
+                                    TestIds.next(),
+                                    List.of(
+                                            new ToolCall("a", "api", "GET pulls"),
+                                            new ToolCall("b", "api", "GET issues"),
+                                            new ToolCall("w", "api", "POST /pulls"),
+                                            new ToolCall("c", "api", "GET after")),
+                                    Map.of("api", api),
+                                    () -> false));
+            try {
+                await(started);
+                assertThat(written.get()).isFalse();
+            } finally {
+                release.countDown();
+            }
+            assertThat(running.get(5, TimeUnit.SECONDS).responses()).hasSize(4);
+            assertThat(written.get()).isTrue();
+        }
+    }
+
+    @Test
     void failedAndUnknownCallsRetainTheirOwnIdsWithoutDroppingOtherResults() {
         ToolCallback broken =
                 callback(

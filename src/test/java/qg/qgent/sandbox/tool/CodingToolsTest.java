@@ -59,7 +59,7 @@ class CodingToolsTest {
             .containsExactlyInAnyOrder("read_file", "write_file", "edit_file");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
             assertThat(callback.inputSchema()).doesNotContain("expectedHash");
-            assertThat(callback.parallel()).isEqualTo(callback.name().equals("read_file"));
+            assertThat(callback.parallel("{}")).isEqualTo(callback.name().equals("read_file"));
         });
         assertThat(registry.callbacks().stream().filter(c -> c.name().equals("read_file")).findFirst().orElseThrow().inputSchema())
             .contains("startLine", "lineCount");
@@ -95,6 +95,19 @@ class CodingToolsTest {
         assertThat(tools.editFile("src/notes.txt", "three", "four", null)).containsEntry("changed", true);
         assertThat(tools.editFile("src/notes.txt", "two", "TWO", null)).containsEntry("changed", true);
         assertThat(workspace.resolve("src/notes.txt")).hasContent("one\nTWO\nfour\n");
+    }
+
+    @Test
+    void editReturnsOnlyPathVersionAndChangeWithoutEchoingText() throws Exception {
+        Files.writeString(workspace.resolve("notes.txt"), "one\ntwo\n");
+        var tools = tools();
+        tools.readFile("notes.txt", null, null);
+        String replacement = "- 新行\n".repeat(500);
+        var result = tools.editFile("notes.txt", "two", replacement, null);
+        assertThat(result).containsOnlyKeys("ok", "path", "sha256", "changed")
+            .containsEntry("ok", true).containsEntry("path", "notes.txt").containsEntry("changed", true);
+        assertThat((String) result.get("sha256")).hasSize(64);
+        assertThat(workspace.resolve("notes.txt")).hasContent("one\n" + replacement + "\n");
     }
 
     @Test

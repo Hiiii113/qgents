@@ -1,9 +1,9 @@
 package qg.qgent.chat.tool;
 
 import org.springframework.http.HttpStatus;
-import qg.qgent.common.web.ApiException;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.CrossGroupAccessService;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
@@ -49,7 +49,7 @@ public final class ChatHistorySearchTool {
     }
 
     @ParallelTool
-    @Tool(name = "search_chat_history", description = "按非空关键词检索聊天记录；省略 groupId 搜当前会话，指定则须提问用户和 Agent 都属于目标群。命中返回摘要，全文用 read_chat_message。")
+    @Tool(name = "search_chat_history", description = "按非空关键词检索聊天记录；省略 groupId 搜当前会话，指定则须提问用户和 Agent 都属于目标群。按 limit 返回摘要（每条 200 字），全文用 read_chat_message；truncated 为 true 表示命中超过 limit 未全部返回。")
     public ToolResult searchChatHistory(
         @ToolParam(description = "非空检索关键词") String query,
         @ToolParam(description = "目标群 ID，省略搜当前会话", required = false) String groupId,
@@ -61,9 +61,12 @@ public final class ChatHistorySearchTool {
             ToolResult denial = denial(source, groupId);
             if (denial != null) return denial;
             int count = Math.max(1, Math.min(limit == null ? 10 : limit, 50));
+            ChatHistoryService.SearchResult search =
+                history.searchChatHistory(actor, projectId, source, query, count);
             ToolResult result = ToolResult.ok();
             result.put("group", source.toString());
-            result.put("messages", ChatToolOutput.digest(history.searchChatHistory(actor, projectId, source, query, count)));
+            result.put("messages", ChatToolOutput.digest(search.messages(), count));
+            if (search.truncated()) result.put("truncated", true);
             return result;
         });
     }

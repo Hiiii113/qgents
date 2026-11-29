@@ -17,10 +17,13 @@ import java.util.stream.Stream;
  * 项目持久目录：一个项目一个目录，按项目 ID 命名。
  * <p>
  * 目录内 memory.md 是项目记忆，groups/ 保存每个群聊的群记忆，.git/ 保存各仓库共享的 bare Git 数据，
- * workspaces/ 保存每个 Workspace 的普通工作文件（每仓库一个 worktree）。
+ * workspaces/ 保存每个 Workspace 的普通工作文件（每仓库一个 worktree），
+ * caches/ 保存跨沙箱复用的包管理器缓存，与代码和 Git 数据分开放置。
  */
 @Component
 public class ProjectDirectoryService {
+    public static final String CACHE_DIRECTORY = "caches";
+
     private final Path root;
     private final Path dockerHostRoot;
 
@@ -64,6 +67,28 @@ public class ProjectDirectoryService {
      */
     public Path workspacesRoot(Long projectId) {
         return create(projectRoot(projectId).resolve("workspaces"));
+    }
+
+    /**
+     * 项目级包管理器缓存根目录，不存在时创建；容器销毁不会删除，仅随项目删除清理。
+     */
+    public Path cacheRoot(Long projectId) {
+        return cacheRoot(projectRoot(projectId));
+    }
+
+    /**
+     * 给定项目目录的项目级缓存根目录，不存在时创建。
+     * 沙箱运行时从 Workspace 路径反推项目目录，避免重复解析存储键。
+     */
+    public Path cacheRoot(Path projectRoot) {
+        return create(projectRoot.resolve(CACHE_DIRECTORY));
+    }
+
+    /**
+     * 单个包管理器缓存目录，不存在时创建；name 是内部固定标识，不接受外部输入。
+     */
+    public Path cacheDirectory(Path projectRoot, String name) {
+        return create(cacheRoot(projectRoot).resolve(name));
     }
 
     /**

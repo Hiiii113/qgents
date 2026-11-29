@@ -70,21 +70,21 @@ class BriefingServiceTest {
         assertThat(briefing)
                 .isEqualTo(
                         """
-                        当前群：登录改造（群 ID %d）
-                        近期群消息：
-                        [1] USER 7：先做邮箱登录
-                        [2] USER 8：[图片 photo.png，附件 ID 9，类型 image/png，2048 字节]
-                        [3] AGENT 9：[文件 附件 ID 11]
                         当前项目记忆（memory.md 全文）：
                         # 项目记忆
-                        当前群记忆（由后台从群消息提炼，是快照）：
-                        # 群记忆
                         当前 Agent 私有记忆：
                         # 分工
                         当前项目可激活的 Skill 目录（包含 ID、名称和用途描述；需要时调用 activate_skill 读取正文）：
                         - 登录（ID %d）：登录规范
+                        当前群：登录改造（群 ID %d）
+                        当前群记忆（由后台从群消息提炼，是快照）：
+                        # 群记忆
+                        近期群消息：
+                        [1] USER 7：先做邮箱登录
+                        [2] USER 8：[图片 photo.png，附件 ID 9，类型 image/png，2048 字节]
+                        [3] AGENT 9：[文件 附件 ID 11]
                         """
-                                .formatted(groupId, skillId));
+                                .formatted(skillId, groupId));
     }
 
     @Test
@@ -115,7 +115,7 @@ class BriefingServiceTest {
         assertThat(service.systemPrompt(agent, Scope.ROOT))
                 .startsWith("你是 评审助手，项目群聊中的助手。你的职责：负责代码评审")
                 .contains("你只评审 Pull Request")
-                .contains("只有不带工具调用的普通文本回复才会结束本轮 loop");
+                .contains("当回复不含工具调用且没有待处理的子 Agent 时，本轮 loop 结束");
         assertThat(service.systemPrompt(agent, Scope.CHILD))
                 .startsWith("你是 评审助手 委派的一名临时子 Agent。")
                 .doesNotContain("负责代码评审", "你只评审 Pull Request");
@@ -130,7 +130,7 @@ class BriefingServiceTest {
             for (boolean direct : List.of(false, true)) {
                 assertThat(service.systemPrompt(agent, scope, direct))
                         .as("scope=%s, direct=%s", scope, direct)
-                        .contains("只有不带工具调用的普通文本回复才会结束本轮 loop")
+                        .contains("当回复不含工具调用且没有待处理的子 Agent 时，本轮 loop 结束")
                         .doesNotContain(
                                 "同一轮回复可以同时包含明文进度汇报和工具调用",
                                 "可以先输出 1~2 句简短明文进度汇报");
@@ -171,6 +171,114 @@ class BriefingServiceTest {
         assertThat(service.systemPrompt(agent, Scope.ROOT))
                 .startsWith("你是 评审助手，项目群聊中的助手。")
                 .doesNotContain("这是一对一私聊");
+    }
+
+    @Test
+    void stableBackgroundStaysAheadOfDynamicSessionContent() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                groupId = TestIds.next(),
+                agentId = TestIds.next(),
+                skillId = TestIds.next();
+        givenContext(actor, projectId, groupId, agentId);
+        when(skills.publishedCatalog(actor, projectId))
+                .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
+        when(history.recentMessages(actor, projectId, groupId, 30))
+                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录")));
+
+        String briefing = service.context(actor, projectId, groupId, agentId, Scope.ROOT);
+
+        assertThat(briefing.indexOf("当前项目记忆"))
+                .isLessThan(briefing.indexOf("当前 Agent 私有记忆"));
+        assertThat(briefing.indexOf("当前 Agent 私有记忆"))
+                .isLessThan(briefing.indexOf("当前项目可激活的 Skill 目录"));
+        assertThat(briefing.indexOf("当前项目可激活的 Skill 目录"))
+                .isLessThan(briefing.indexOf("当前群："));
+        assertThat(briefing.indexOf("当前群：")).isLessThan(briefing.indexOf("当前群记忆"));
+        assertThat(briefing.indexOf("当前群记忆")).isLessThan(briefing.indexOf("近期群消息"));
+    }
+
+    @Test
+    void skillCatalogRendersInIdOrderEvenWhenTheSourceOrderChanges() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                groupId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, groupId, agentId);
+        Long earlierId = 10L, laterId = 20L;
+        when(skills.publishedCatalog(actor, projectId))
+                .thenReturn(
+                        List.of(
+                                new ContextSkill(laterId, "后发布的 Skill", "后"),
+                                new ContextSkill(earlierId, "先发布的 Skill", "先")));
+
+        String briefing = service.context(actor, projectId, groupId, agentId, Scope.ROOT);
+
+        assertThat(briefing.indexOf("先发布的 Skill"))
+                .isLessThan(briefing.indexOf("后发布的 Skill"));
+    }
+
+    @Test
+    void recentMessagesSkipTheTriggerMessageThatCarriesTheSameInstruction() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                groupId = TestIds.next(),
+                agentId = TestIds.next(),
+                triggerMessageId = TestIds.next();
+        givenContext(actor, projectId, groupId, agentId);
+        ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", "8", "先看历史");
+        earlier.setId(Long.toString(TestIds.next()));
+        ContextMessage trigger = new ContextMessage(2L, "TEXT", "USER", "7", "检查登录");
+        trigger.setId(triggerMessageId.toString());
+        when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
+        when(history.recentMessages(actor, projectId, groupId, 30))
+                .thenReturn(List.of(earlier, trigger));
+
+        String briefing =
+                service.context(
+                        actor,
+                        projectId,
+                        groupId,
+                        agentId,
+                        Scope.ROOT,
+                        false,
+                        triggerMessageId);
+
+        assertThat(briefing).contains("先看历史").doesNotContain("检查登录");
+    }
+
+    @Test
+    void systemPromptOnlyInjectsRulesForMountedCapabilities() {
+        AgentEntity agent = new AgentEntity();
+        agent.setName("评审助手");
+
+        assertThat(service.systemPrompt(agent, Scope.ROOT, false, true))
+                .contains(
+                        "list_pending_agent_applications",
+                        "approve_agent_application",
+                        "项目记忆更新前");
+        assertThat(service.systemPrompt(agent, Scope.ROOT, false, false))
+                .doesNotContain("list_pending_agent_applications", "approve_agent_application")
+                .contains("submit_agent_application", "项目记忆更新前");
+        assertThat(service.systemPrompt(agent, Scope.CHILD))
+                .doesNotContain(
+                        "list_pending_agent_applications",
+                        "submit_agent_application",
+                        "项目记忆更新前")
+                .contains("edit_memory(scope=group)", "search_chat_history");
+        assertThat(service.systemPrompt(agent, Scope.ROOT, true, true))
+                .doesNotContain("项目记忆更新前", "当前群记忆由后台")
+                .contains("这是一对一私聊", "read_memory(scope=group) 须指定目标 groupId");
+    }
+
+    @Test
+    void systemPromptEncouragesIndependentCallsInTheSameRound() {
+        AgentEntity agent = new AgentEntity();
+        agent.setName("评审助手");
+
+        assertThat(service.systemPrompt(agent, Scope.ROOT))
+                .contains("同一轮可以提交多个互不依赖的调用", "服务端按顺序执行写操作")
+                .doesNotContain("存在依赖的操作按顺序分轮执行");
     }
 
     private void givenContext(Long actor, Long projectId, Long groupId, Long agentId) {

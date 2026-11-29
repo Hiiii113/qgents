@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.MessageMapper;
@@ -103,6 +104,29 @@ class ChatHistoryServiceTest {
     }
 
     @Test
+    void searchFetchesOneExtraMatchToMarkClippingAndKeepsTheLimitBounded() {
+        Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
+        List<MessageEntity> matches =
+                List.of(
+                        message(TestIds.next(), group),
+                        message(TestIds.next(), group),
+                        message(TestIds.next(), group));
+        when(messages.searchByQuery(project, List.of(group), "登录", 3)).thenReturn(matches);
+
+        var clipped = service.searchChatHistory(actor, project, group, " 登录 ", 2);
+
+        assertThat(clipped.messages()).hasSize(2);
+        assertThat(clipped.truncated()).isTrue();
+        when(messages.searchByQuery(project, List.of(group), "登录", 11)).thenReturn(matches);
+
+        var complete = service.searchChatHistory(actor, project, group, "登录", 10);
+
+        assertThat(complete.messages()).hasSize(3);
+        assertThat(complete.truncated()).isFalse();
+        verify(groups, times(2)).requireGroupMember(project, group, actor);
+    }
+
+    @Test
     void messageFromAnotherGroupIsNotReturned() {
         Long id = TestIds.next();
         MessageEntity message = new MessageEntity();
@@ -111,5 +135,15 @@ class ChatHistoryServiceTest {
         assertThatThrownBy(() ->
                         service.readChatMessage(TestIds.next(), TestIds.next(), TestIds.next(), id))
                 .isInstanceOf(ApiException.class);
+    }
+
+    private MessageEntity message(Long id, Long group) {
+        MessageEntity message = new MessageEntity();
+        message.setId(id);
+        message.setGroupId(group);
+        message.setMessageType("TEXT");
+        message.setSenderType("USER");
+        message.setContent("{\"text\":\"命中\"}");
+        return message;
     }
 }

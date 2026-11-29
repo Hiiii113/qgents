@@ -1,5 +1,10 @@
 package qg.qgent.workspace.tool;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.extern.slf4j.Slf4j;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
@@ -11,6 +16,7 @@ import qg.qgent.workspace.service.WorkSession;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
 import qg.qgent.workspace.service.WorkspaceService;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,12 +60,12 @@ public final class WorkspaceTools {
         return result;
     }
 
-    @Tool(name = "prepare_workspace", description = "在当前或指定 Workspace 批量准备已导入仓库 worktree；仅用户明确要求隔离工作时传 create=true 并提供 instruction，创建并选中新 Workspace。repositories 至少一项，每项 {providerRepositoryId, base?, branch?}，ID 必须是十进制字符串。base 省略时用默认 Workspace 已准备仓库的 HEAD，否则远端默认分支。复用既有工作树不重置、不清理修改，base/branch 未生效时返回 note；分支冲突失败不覆盖。不自动 commit/push/PR。返回 path/baseCommit/head/branch/state/note，须向用户说明。")
+    @Tool(name = "prepare_workspace", description = "在当前或指定 Workspace 批量准备已导入仓库 worktree；仅用户明确要求隔离工作时传 create=true 并提供 instruction，创建并选中新 Workspace。repositories 至少一项，base 省略时用默认 Workspace 已准备仓库的 HEAD，否则远端默认分支。复用既有工作树不重置、不清理修改，base/branch 未生效时返回 note；分支冲突失败不覆盖。不自动 commit/push/PR。返回 path/baseCommit/head/branch/state/note，须向用户说明。")
     public ToolResult prepareWorkspace(
         @ToolParam(description = "已有 Workspace ID，省略用当前；不能与 create=true 同传", required = false) String workspaceId,
         @ToolParam(description = "是否新建隔离 Workspace，默认 false", required = false) Boolean create,
         @ToolParam(description = "create=true 时必填的用户任务意图", required = false) String instruction,
-        @ToolParam(description = "仓库列表，至少一项") List<Map<String, Object>> repositories) {
+        @ToolParam(description = "仓库列表，至少一项") List<RepositorySpec> repositories) {
         boolean creating = Boolean.TRUE.equals(create);
         if (creating && (instruction == null || instruction.isBlank()))
             throw new IllegalArgumentException("新建 Workspace 的任务意图不能为空");
@@ -123,22 +129,20 @@ public final class WorkspaceTools {
         return selected == null ? workspaces.defaultWorkspace(projectId) : workspaces.require(projectId, selected);
     }
 
-    private List<RepositoryRequest> repositoryRequests(List<Map<String, Object>> repositories) {
+    private List<RepositoryRequest> repositoryRequests(List<RepositorySpec> repositories) {
         List<RepositoryRequest> requests = new ArrayList<>();
-        for (Map<String, Object> request : repositories) {
-            if (request == null) throw new IllegalArgumentException("仓库条目不能为空");
-            if (!(request.get("providerRepositoryId") instanceof String text))
-                throw new IllegalArgumentException("providerRepositoryId 必须是十进制字符串 ID，例如 \"42\"");
-            requests.add(new RepositoryRequest(requiredResourceId(text), optionalString(request, "base"), optionalString(request, "branch")));
+        for (RepositorySpec repository : repositories) {
+            if (repository == null) throw new IllegalArgumentException("仓库条目不能为空");
+            requests.add(new RepositoryRequest(
+                requiredResourceId(repository.providerRepositoryId()),
+                optionalText(repository.base()),
+                optionalText(repository.branch())));
         }
         return requests;
     }
 
-    private String optionalString(Map<String, Object> request, String key) {
-        Object value = request.get(key);
-        if (value == null) return null;
-        if (!(value instanceof String text)) throw new IllegalArgumentException(key + " 必须是字符串");
-        return text.isBlank() ? null : text;
+    private String optionalText(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private ToolResult preparation(WorkspaceEntity workspace, ToolResult result, List<Map<String, Object>> items) {
@@ -166,6 +170,36 @@ public final class WorkspaceTools {
 
     private String describe(RuntimeException exception) {
         return exception.getMessage() == null ? "工作区操作失败" : exception.getMessage();
+    }
+
+    /**
+     * 单项仓库参数：ID 只接受 JSON 字符串，数字会被 Jackson 静默转成文本并可能丢精度。
+     * 字段描述直接进入 prepare_workspace 的 items.properties。
+     */
+    public record RepositorySpec(
+        @ToolParam(description = "已导入仓库 ID，十进制字符串，例如 \"42\"")
+        @JsonDeserialize(using = TextOnlyDeserializer.class)
+        String providerRepositoryId,
+        @ToolParam(description = "起始提交；省略时用默认 Workspace 已准备仓库的 HEAD，否则用远端默认分支", required = false)
+        @JsonDeserialize(using = TextOnlyDeserializer.class)
+        String base,
+        @ToolParam(description = "要检出的分支；省略时用仓库默认分支", required = false)
+        @JsonDeserialize(using = TextOnlyDeserializer.class)
+        String branch) { }
+
+    /** 只接受 JSON 字符串，不接受数字等会被静默转成文本的值。 */
+    static final class TextOnlyDeserializer extends JsonDeserializer<String> {
+        @Override
+        public String deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            if (!parser.hasToken(JsonToken.VALUE_STRING)) {
+                String field = parser.currentName();
+                throw new IllegalArgumentException(
+                    "providerRepositoryId".equals(field)
+                        ? "providerRepositoryId 必须是十进制字符串 ID，例如 \"42\""
+                        : field + " 必须是字符串");
+            }
+            return parser.getText();
+        }
     }
 
     private record RepositoryRequest(Long id, String base, String branch) { }

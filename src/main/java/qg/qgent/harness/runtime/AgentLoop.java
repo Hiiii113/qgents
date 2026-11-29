@@ -1,6 +1,8 @@
 package qg.qgent.harness.runtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -26,6 +28,7 @@ import java.util.function.Supplier;
  */
 @Component
 public class AgentLoop {
+    private static final Logger log = LoggerFactory.getLogger(AgentLoop.class);
     private static final Duration CANCELLATION_CHECK_INTERVAL = Duration.ofMillis(100);
     // 截断的工具调用参数不完整，执行只会得到误导性错误；先让模型自己缩小一步再重试。
     private static final int MAX_TRUNCATION_RECOVERIES = 2;
@@ -33,11 +36,16 @@ public class AgentLoop {
         "上一轮回复超过了 max_tokens 被截断，其中不完整的工具调用已丢弃且没有执行。"
             + "请把较大的修改或输出拆成更小的步骤后重试，例如把 file_edit 拆成多次小块修改，"
             + "不要在一次工具调用里写完整个大文件。";
+    // 部分正文仍要交付，但必须让用户知道回答被输出上限截断了。
+    static final String TRUNCATED_TEXT_MARKER = "\n\n…（本次回复因输出长度上限被截断，内容可能不完整）";
     private final ModelClient model;
     private final ToolCallExecutor toolCalls;
     private final HarnessMetrics metrics;
     private final int maxRounds;
     private final Duration modelCallTimeout;
+    private final int contextSoftBudgetChars;
+    private final int contextKeepRecentRounds;
+    private final int contextFoldIntervalRounds;
 
     public AgentLoop(
         ModelClient model,
@@ -48,6 +56,46 @@ public class AgentLoop {
         this(model, json, HarnessMetrics.noop(), maxRounds, maxParallelToolCalls, modelCallTimeout);
     }
 
+    public AgentLoop(
+        ModelClient model,
+        ObjectMapper json,
+        HarnessMetrics metrics,
+        int maxRounds,
+        int maxParallelToolCalls,
+        Duration modelCallTimeout) {
+        this(
+            model,
+            json,
+            metrics,
+            maxRounds,
+            maxParallelToolCalls,
+            modelCallTimeout,
+            ContextBudget.DEFAULT_SOFT_BUDGET_CHARS,
+            ContextBudget.DEFAULT_KEEP_RECENT_ROUNDS,
+            ContextBudget.DEFAULT_FOLD_INTERVAL_ROUNDS);
+    }
+
+    AgentLoop(
+        ModelClient model,
+        ObjectMapper json,
+        int maxRounds,
+        int maxParallelToolCalls,
+        Duration modelCallTimeout,
+        int contextSoftBudgetChars,
+        int contextKeepRecentRounds,
+        int contextFoldIntervalRounds) {
+        this(
+            model,
+            json,
+            HarnessMetrics.noop(),
+            maxRounds,
+            maxParallelToolCalls,
+            modelCallTimeout,
+            contextSoftBudgetChars,
+            contextKeepRecentRounds,
+            contextFoldIntervalRounds);
+    }
+
     @Autowired
     public AgentLoop(
         ModelClient model,
@@ -55,15 +103,24 @@ public class AgentLoop {
         HarnessMetrics metrics,
         @Value("${app.agent.max-rounds:30}") int maxRounds,
         @Value("${app.agent.max-parallel-tool-calls:4}") int maxParallelToolCalls,
-        @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout) {
+        @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout,
+        @Value("${app.agent.context.soft-budget-chars:120000}") int contextSoftBudgetChars,
+        @Value("${app.agent.context.keep-recent-rounds:6}") int contextKeepRecentRounds,
+        @Value("${app.agent.context.fold-interval-rounds:4}") int contextFoldIntervalRounds) {
         this.model = model;
         this.metrics = metrics;
         this.toolCalls = new ToolCallExecutor(json, maxParallelToolCalls, metrics);
         if (maxRounds < 1) throw new IllegalArgumentException("max-rounds 必须大于 0");
         if (modelCallTimeout.isZero() || modelCallTimeout.isNegative())
             throw new IllegalArgumentException("model-call-timeout 必须大于 0");
+        // 配置错误在启动期就暴露，不等到第一段运行中途。
+        ContextBudget.validate(
+            contextSoftBudgetChars, contextKeepRecentRounds, contextFoldIntervalRounds);
         this.maxRounds = maxRounds;
         this.modelCallTimeout = modelCallTimeout;
+        this.contextSoftBudgetChars = contextSoftBudgetChars;
+        this.contextKeepRecentRounds = contextKeepRecentRounds;
+        this.contextFoldIntervalRounds = contextFoldIntervalRounds;
     }
 
     /**
@@ -136,8 +193,14 @@ public class AgentLoop {
         int totalToolCalls = 0;
         int failedToolCalls = 0;
         int truncationRecoveries = 0;
+        int currentRound = 0;
+        // 折叠间隔状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
+        ContextBudget budget =
+            new ContextBudget(
+                contextSoftBudgetChars, contextKeepRecentRounds, contextFoldIntervalRounds);
         try {
             for (int round = 1; round <= maxRounds; round++) {
+                currentRound = round;
                 if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
                     return new Result(
                         false,
@@ -146,6 +209,7 @@ public class AgentLoop {
                         snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
                 }
                 conversation.appendAll(updates.drain());
+                foldHistoryIfOverBudget(runId, conversation, budget, round);
                 List<ToolCallback> tools = availableTools.get();
                 Map<String, ToolCallback> callbacks = new LinkedHashMap<>();
                 for (ToolCallback tool : tools) {
@@ -225,9 +289,10 @@ public class AgentLoop {
                     String text = assistant.text();
                     if (assistant.toolCalls().isEmpty() && text != null && !text.isBlank()) {
                         conversation.append(assistant);
+                        // 截断的部分正文照常交付，但显式标记，避免用户误以为回答完整。
                         return new Result(
                             true,
-                            text,
+                            text + TRUNCATED_TEXT_MARKER,
                             round,
                             snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
                     }
@@ -243,6 +308,8 @@ public class AgentLoop {
                     conversation.append(new ModelMessage.UserMessage(TRUNCATION_RECOVERY_GUIDE));
                     continue;
                 }
+                // 正常轮次说明截断已恢复；计数只统计“连续”截断，失败文案才准确。
+                truncationRecoveries = 0;
                 if (assistant.toolCalls().isEmpty()) {
                     String text = assistant.text();
                     if (text == null || text.isBlank()) {
@@ -279,10 +346,15 @@ public class AgentLoop {
                 metrics.recordLlmCall(modelName(), "ok", modelElapsedNanos, reply.usage());
                 conversation.append(assistant);
                 long toolStartNanos = System.nanoTime();
-                ToolCallExecutor.Result results =
-                    toolCalls.execute(
-                        runId, assistant.toolCalls(), callbacks, cancelled, sink);
-                toolTimeMs += elapsedMs(toolStartNanos);
+                ToolCallExecutor.Result results;
+                try {
+                    results =
+                        toolCalls.execute(
+                            runId, assistant.toolCalls(), callbacks, cancelled, sink);
+                } finally {
+                    // 工具执行抛异常时也要计入已经花掉的工具时间。
+                    toolTimeMs += elapsedMs(toolStartNanos);
+                }
                 totalToolCalls += results.totalCalls();
                 failedToolCalls += results.failedCalls();
                 if (results.cancelled()) {
@@ -302,9 +374,40 @@ public class AgentLoop {
                 maxRounds,
                 snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
                 FailureCode.AGENT_FAILURE);
+        } catch (RuntimeException exception) {
+            if (exception instanceof LoopFailure) throw exception;
+            // 未分类异常也带上已执行轮次和已产生的用量，调用方才能在异常路径结算。
+            throw new LoopFailure(
+                new Result(
+                    false,
+                    null,
+                    currentRound,
+                    snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                    FailureCode.AGENT_FAILURE),
+                exception);
         } finally {
             conversation.clearStagedImages();
         }
+    }
+
+    /**
+     * 超预算时批量折叠较早的大型工具结果；折叠没有带来变化就不记轮次，也不改写历史。
+     */
+    private void foldHistoryIfOverBudget(
+        Long runId, Conversation conversation, ContextBudget budget, int round) {
+        List<ModelMessage> history = conversation.history();
+        long estimated = ContextBudget.estimateChars(conversation.systemPrompt(), history);
+        if (!budget.due(round, estimated)) return;
+        List<ModelMessage> folded = budget.fold(history);
+        if (folded == history) return;
+        conversation.replaceHistory(folded);
+        budget.markFolded(round);
+        log.debug(
+            "context folded runId={} round={} charsBefore={} charsAfter={}",
+            runId,
+            round,
+            estimated,
+            ContextBudget.estimateChars(conversation.systemPrompt(), folded));
     }
 
     private static Metrics snapshot(
@@ -581,6 +684,14 @@ public class AgentLoop {
         }
 
         private synchronized void appendAll(List<ModelMessage> messages) {
+            history.addAll(messages);
+        }
+
+        /**
+         * 软预算折叠后整体替换历史；折叠只改工具结果正文，工具调用对应关系由折叠逻辑保证。
+         */
+        private synchronized void replaceHistory(List<ModelMessage> messages) {
+            history.clear();
             history.addAll(messages);
         }
     }

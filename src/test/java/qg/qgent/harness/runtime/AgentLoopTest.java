@@ -1,6 +1,7 @@
 package qg.qgent.harness.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -43,6 +44,19 @@ class AgentLoopTest {
 
     private AgentLoop loop(int rounds, Duration timeout) {
         return new AgentLoop(model, new ObjectMapper(), rounds, 4, timeout);
+    }
+
+    private AgentLoop loop(
+            int rounds, int softBudgetChars, int keepRecentRounds, int foldIntervalRounds) {
+        return new AgentLoop(
+                model,
+                new ObjectMapper(),
+                rounds,
+                4,
+                Duration.ofMinutes(5),
+                softBudgetChars,
+                keepRecentRounds,
+                foldIntervalRounds);
     }
 
     @Test
@@ -136,6 +150,104 @@ class AgentLoopTest {
                         throw new AssertionError("续接应保留此前工具结果");
                     }
                 });
+    }
+
+    @Test
+    void foldsOlderLargeToolResultsOnlyWhenTheSoftBudgetIsExceeded() {
+        AgentLoop loop = loop(4, 800, 1, 10);
+        String payload = "工具结果".repeat(300);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        toolCallWithReasoning("call-1", "big", "先想一下"),
+                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
+                        reply("完成"));
+        AgentLoop.Conversation conversation =
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        conversation,
+                        () -> callbacks(new BigTools(payload)),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(3)).stream(requests.capture(), any());
+        List<ModelMessage> last = requests.getAllValues().getLast().messages();
+        // 首轮用户指令保持原样。
+        assertThat(text(last.get(1))).isEqualTo("首轮指令");
+        // 助手消息的工具调用与思考内容不被折叠。
+        ModelMessage.AssistantMessage first = (ModelMessage.AssistantMessage) last.get(2);
+        assertThat(first.toolCalls())
+                .extracting(ModelMessage.ToolCall::id)
+                .containsExactly("call-1");
+        assertThat(first.reasoningContent()).isEqualTo("先想一下");
+        // 较早轮次的大工具结果被折叠，最近一轮保持完整。
+        assertThat(response(last, "call-1").responseData())
+                .doesNotContain("工具结果")
+                .contains("已折叠");
+        assertThat(response(last, "call-2").responseData()).contains(payload);
+    }
+
+    @Test
+    void keepsLargeToolResultsWhileUnderTheSoftBudget() {
+        AgentLoop loop = loop(4, 1_000_000, 1, 10);
+        String payload = "工具结果".repeat(300);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        toolCalls(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
+                        reply("完成"));
+        AgentLoop.Conversation conversation =
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        conversation,
+                        () -> callbacks(new BigTools(payload)),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(3)).stream(requests.capture(), any());
+        assertThat(response(requests.getAllValues().getLast().messages(), "call-1").responseData())
+                .contains(payload);
+    }
+
+    @Test
+    void foldSpacingKeepsTheAlreadySentPrefixStable() {
+        AgentLoop loop = loop(6, 800, 1, 10);
+        String payload = "工具结果".repeat(300);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        toolCalls(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
+                        toolCalls(new ModelMessage.ToolCall("call-3", "big", "{}")),
+                        toolCalls(new ModelMessage.ToolCall("call-4", "big", "{}")),
+                        reply("完成"));
+        AgentLoop.Conversation conversation =
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+
+        loop.run(
+                TestIds.next(),
+                conversation,
+                () -> callbacks(new BigTools(payload)),
+                () -> false);
+
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(5)).stream(requests.capture(), any());
+        List<ModelMessage> folded = requests.getAllValues().get(2).messages();
+        assertThat(response(folded, "call-1").responseData()).contains("已折叠");
+        // 折叠发生在第 3 轮，之后仍超预算也不在间隔内改写已发送的历史前缀。
+        for (int index = 3; index < 5; index++) {
+            List<ModelMessage> later = requests.getAllValues().get(index).messages();
+            assertThat(later.subList(0, folded.size())).containsExactlyElementsOf(folded);
+        }
     }
 
     @Test
@@ -480,7 +592,7 @@ class AgentLoopTest {
     }
 
     @Test
-    void lengthTruncatedTextReplySucceedsWithPartialText() {
+    void lengthTruncatedTextReplyIsDeliveredWithAnExplicitMarker() {
         AgentLoop loop = loop(3);
         when(model.stream(any(), any()))
                 .thenReturn(
@@ -501,9 +613,102 @@ class AgentLoopTest {
                         sink);
 
         assertThat(result.success()).isTrue();
-        assertThat(result.text()).isEqualTo("写到一半被截断");
+        // 部分正文照常交付，但必须显式标记截断。
+        assertThat(result.text()).isEqualTo("写到一半被截断" + AgentLoop.TRUNCATED_TEXT_MARKER);
         assertThat(sink.rounds).isEqualTo(1);
         verify(model, times(1)).stream(any(), any());
+    }
+
+    @Test
+    void truncationRecoveryCounterResetsAfterANormalRound() {
+        AgentLoop loop = loop(6);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        truncatedToolCall("count"),
+                        toolCall("count"),
+                        truncatedToolCall("count"),
+                        truncatedToolCall("count"),
+                        truncatedToolCall("count"));
+        Counter tools = new Counter();
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "通用 Agent",
+                        List.of(new ModelMessage.UserMessage("持续截断")),
+                        () -> callbacks(tools),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.text()).contains("连续被截断");
+        assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(tools.calls).isEqualTo(1);
+        // 中间的正常轮已经清零计数，所以第三轮连续截断才失败。
+        verify(model, times(5)).stream(any(), any());
+    }
+
+    @Test
+    void unexpectedFailureCarriesRoundsAndUsageForSettlement() {
+        AgentLoop loop = loop(4);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        Mono.just(
+                                new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage(
+                                                "",
+                                                List.of(
+                                                        new ModelMessage.ToolCall(
+                                                                "call-1", "count", "{}")),
+                                                null),
+                                        "tool_calls",
+                                        new ModelClient.Usage(100, 20, 60, 5))))
+                .thenThrow(new IllegalStateException("模型不可用"));
+        Counter tools = new Counter();
+
+        Throwable thrown =
+                catchThrowable(
+                        () ->
+                                loop.run(
+                                        TestIds.next(),
+                                        "通用 Agent",
+                                        List.of(new ModelMessage.UserMessage("统计")),
+                                        () -> callbacks(tools),
+                                        () -> false));
+
+        assertThat(thrown)
+                .isInstanceOf(LoopFailure.class)
+                .hasMessage("模型不可用")
+                .hasCauseInstanceOf(IllegalStateException.class);
+        LoopFailure failure = (LoopFailure) thrown;
+        // 出错的那一轮也算已执行轮次。
+        assertThat(failure.snapshot().rounds()).isEqualTo(2);
+        // 之前轮次已产生的用量不能丢。
+        assertThat(failure.snapshot().metrics().promptTokens()).isEqualTo(100);
+        assertThat(failure.snapshot().metrics().cachedTokens()).isEqualTo(60);
+        assertThat(failure.snapshot().metrics().reasoningTokens()).isEqualTo(5);
+        assertThat(failure.snapshot().metrics().toolCalls()).isEqualTo(1);
+        assertThat(failure.snapshot().failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+    }
+
+    @Test
+    void unexpectedFailureDuringRoundSetupKeepsTheAttemptedRound() {
+        AgentLoop loop = loop(3);
+
+        Throwable thrown =
+                catchThrowable(
+                        () ->
+                                loop.run(
+                                        TestIds.next(),
+                                        "通用 Agent",
+                                        List.of(new ModelMessage.UserMessage("执行")),
+                                        () -> {
+                                            throw new IllegalStateException("工具装配失败");
+                                        },
+                                        () -> false));
+
+        assertThat(thrown).isInstanceOf(LoopFailure.class).hasMessage("工具装配失败");
+        assertThat(((LoopFailure) thrown).snapshot().rounds()).isEqualTo(1);
+        assertThat(((LoopFailure) thrown).snapshot().metrics().promptTokens()).isZero();
     }
 
     @Test
@@ -777,6 +982,24 @@ class AgentLoopTest {
                 .containsExactly("call-1");
     }
 
+    private static ModelMessage.ToolResponse response(List<ModelMessage> messages, String callId) {
+        return messages.stream()
+                .filter(ModelMessage.ToolResponseMessage.class::isInstance)
+                .map(ModelMessage.ToolResponseMessage.class::cast)
+                .flatMap(message -> message.responses().stream())
+                .filter(response -> response.id().equals(callId))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("需要工具结果 " + callId));
+    }
+
+    private Mono<ModelClient.Reply> toolCallWithReasoning(String id, String name, String reasoning) {
+        return Mono.just(
+                new ModelClient.Reply(
+                        new ModelMessage.AssistantMessage(
+                                "", List.of(new ModelMessage.ToolCall(id, name, "{}")), reasoning),
+                        "tool_calls"));
+    }
+
     private static String text(ModelMessage message) {
         return switch (message) {
             case ModelMessage.SystemMessage system -> system.text();
@@ -948,6 +1171,19 @@ class AgentLoopTest {
         @Tool(name = "count", description = "计数")
         public int count() {
             return ++calls;
+        }
+    }
+
+    public static class BigTools {
+        private final String payload;
+
+        BigTools(String payload) {
+            this.payload = payload;
+        }
+
+        @Tool(name = "big", description = "返回大结果")
+        public String big() {
+            return payload;
         }
     }
 }

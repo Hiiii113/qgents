@@ -19,6 +19,8 @@ final class WorkContext {
     final Long rootRunId;
     // 本次运行是否发生在私聊里：私聊没有群记忆，也不写共享的项目记忆。
     final boolean direct;
+    // 触发本次运行的真实发送者是否为项目管理员：只影响审批工具与对应规则的挂载。
+    final boolean projectAdmin;
     final Object environmentLock = new Object();
     final Set<Long> openedWorkspaces = ConcurrentHashMap.newKeySet();
     final Map<Long, Object> toolsets = new ConcurrentHashMap<>();
@@ -36,6 +38,18 @@ final class WorkContext {
         AgentEntity agent,
         Long rootRunId,
         boolean direct) {
+        this(actorId, projectId, groupId, agentId, agent, rootRunId, direct, false);
+    }
+
+    WorkContext(
+        Long actorId,
+        Long projectId,
+        Long groupId,
+        Long agentId,
+        AgentEntity agent,
+        Long rootRunId,
+        boolean direct,
+        boolean projectAdmin) {
         this.actorId = actorId;
         this.projectId = projectId;
         this.groupId = groupId;
@@ -43,6 +57,7 @@ final class WorkContext {
         this.agent = agent;
         this.rootRunId = rootRunId;
         this.direct = direct;
+        this.projectAdmin = projectAdmin;
     }
 
     void cancel() {

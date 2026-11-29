@@ -41,6 +41,13 @@ class AgentApplicationToolsTest {
                         "list_pending_agent_applications",
                         "approve_agent_application",
                         "reject_agent_application");
+        // 待审批列表只读可并行；提交与审批改变申请状态，必须保持顺序屏障。
+        assertThat(registry.callbacks())
+                .filteredOn(callback -> callback.name().equals("list_pending_agent_applications"))
+                .allSatisfy(callback -> assertThat(callback.parallel("{}")).isTrue());
+        assertThat(registry.callbacks())
+                .filteredOn(callback -> !callback.name().equals("list_pending_agent_applications"))
+                .allSatisfy(callback -> assertThat(callback.parallel("{}")).isFalse());
     }
 
     @Test
@@ -88,15 +95,30 @@ class AgentApplicationToolsTest {
 
         assertThat(result).containsEntry("ok", true);
         @SuppressWarnings("unchecked")
-        List<Map<String, String>> listed = (List<Map<String, String>>) result.get("applications");
+        List<Map<String, Object>> listed = (List<Map<String, Object>>) result.get("applications");
         assertThat(listed).hasSize(2);
         assertThat(listed.get(0))
                 .containsEntry("applicationId", first.getId().toString())
                 .containsEntry("name", "评审助手")
                 .containsEntry("description", "负责代码评审")
-                .containsEntry("systemPrompt", "你负责评审 Pull Request");
+                .containsEntry("systemPrompt", "你负责评审 Pull Request")
+                .containsEntry("systemPromptTruncated", false);
         // 没有描述的申请回报空字符串，模型不用区分 null 与缺失字段。
         assertThat(listed.get(1)).containsEntry("description", "");
+    }
+
+    @Test
+    void longPendingSystemPromptsAreTruncatedAndMarked() {
+        AgentEntity pending = pending(TestIds.next());
+        pending.setSystemPrompt("规".repeat(500));
+        when(applications.pendingApplications(actor, projectId)).thenReturn(List.of(pending));
+
+        Map<String, Object> result = tools.listPendingAgentApplications();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> listed = (Map<String, Object>) ((List<?>) result.get("applications")).getFirst();
+        assertThat((String) listed.get("systemPrompt")).hasSize(403).endsWith("...");
+        assertThat(listed).containsEntry("systemPromptTruncated", true);
     }
 
     @Test

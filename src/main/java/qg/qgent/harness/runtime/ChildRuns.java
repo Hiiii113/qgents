@@ -161,7 +161,8 @@ final class ChildRuns {
         ToolResult result = ToolResult.ok();
         result.put("runId", child.run.getId().toString());
         result.put("status", child.run.getStatus().name());
-        result.put("result", child.run.getResult() == null ? "" : child.run.getResult());
+        // 反复查询与完成通知使用同一上限，避免重复注入超大子结果。
+        result.put("result", boundedResult(child.run.getResult()));
         result.put("waiting", waiting);
         return result;
     }
@@ -375,6 +376,12 @@ final class ChildRuns {
                         child.run.setFailureCode(result.success() ? null : result.failureCode());
                     } catch (RuntimeException exception) {
                         failure = exception;
+                        // 未分类异常同样结算已执行轮次与累计用量：最昂贵的失败也要有账单。
+                        if (exception instanceof LoopFailure loopFailure) {
+                            AgentLoop.Result settled = loopFailure.snapshot();
+                            totalRounds += settled.rounds();
+                            child.run.addMetrics(settled.metrics(), loop.modelName());
+                        }
                     }
                     RunStatus finishStatus;
                     String finishResult;
@@ -453,7 +460,7 @@ final class ChildRuns {
                             + " 已结束，状态："
                             + child.run.getStatus()
                             + "。执行结果：\n"
-                            + notifiedResult(child.run.getResult())));
+                            + boundedResult(child.run.getResult())));
                 if (child.releaseReservation()) active--;
                 child.finishTurn(child.run);
                 lock.notifyAll();
@@ -463,9 +470,9 @@ final class ChildRuns {
     }
 
     /**
-     * 只截断注入父 Agent 历史的那份结果；子运行记录保留完整正文。
+     * 只截断注入父 Agent 历史或状态读取的那份结果；子运行记录保留完整正文。
      */
-    private static String notifiedResult(String result) {
+    private static String boundedResult(String result) {
         if (result == null) return "";
         if (result.length() <= NOTIFIED_RESULT_LIMIT) return result;
         int cut = NOTIFIED_RESULT_LIMIT - NOTIFIED_RESULT_TRUNCATED.length();

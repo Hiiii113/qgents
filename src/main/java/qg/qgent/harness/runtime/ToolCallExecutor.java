@@ -19,6 +19,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * 连续的并行工具使用有界执行池；其他调用形成屏障，结果保持模型顺序。
+ * 能否并行由 {@link ToolCallback#parallel(String)} 按本次调用参数判定。
  */
 final class ToolCallExecutor {
     private final ObjectMapper json;
@@ -213,7 +214,7 @@ final class ToolCallExecutor {
     private static boolean parallel(
         Map<String, ToolCallback> callbacks, ToolCall call) {
         ToolCallback callback = callbacks.get(call.name());
-        return callback != null && callback.parallel();
+        return callback != null && callback.parallel(call.arguments());
     }
 
     private static boolean stopped(BooleanSupplier cancelled) {
