@@ -180,16 +180,13 @@ class CodingToolsTest {
     }
 
     @Test
-    void immutableChildDirectoryNormalizesRelativePathsAndWindowsSeparators() throws Exception {
+    void workspaceRelativePathsAndWindowsSeparatorsAreNormalized() throws Exception {
         Files.createDirectories(workspace.resolve("src/test"));
         Files.writeString(workspace.resolve("src/README.md"), "# readme\n");
         Files.writeString(workspace.resolve("src/test/App.java"), "class App {}\n");
-        var session = mock(WorkSession.class);
-        when(session.ensure()).thenReturn(1L);
-        when(session.directory()).thenReturn("src/main");
-        var tools = new CodingTools(session, files);
-        assertThat(tools.readFile("../README.md", null, null)).containsEntry("path", "src/README.md");
-        assertThat(tools.readFile("..\\test\\App.java", null, null)).containsEntry("path", "src/test/App.java");
+        var tools = tools();
+        assertThat(tools.readFile("src/main/../README.md", null, null)).containsEntry("path", "src/README.md");
+        assertThat(tools.readFile("src\\test\\App.java", null, null)).containsEntry("path", "src/test/App.java");
     }
 
     @Test

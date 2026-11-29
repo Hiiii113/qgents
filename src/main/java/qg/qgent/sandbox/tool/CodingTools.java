@@ -96,7 +96,7 @@ public class CodingTools {
     }
 
     private String resolve(String value) {
-        return WorkSession.resolveDirectory(session.directory(), value);
+        return WorkSession.resolveDirectory(".", value);
     }
 
     private String resolveFile(String value) {

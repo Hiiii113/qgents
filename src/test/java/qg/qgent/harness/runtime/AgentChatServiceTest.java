@@ -840,7 +840,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void rootAndChildKeepIndependentWorkspaceAndWorkingDirectorySelections() throws Exception {
+    void rootAndChildKeepIndependentWorkspaceSelections() throws Exception {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -854,7 +854,7 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
                         return request.messages().size() == 2
-                            ? toolCall("read_file", "{\"path\":\"README.md\"}")
+                            ? toolCall("read_file", "{\"path\":\"child/README.md\"}")
                             : reply("子工作区分析结束");
                     }
                     return switch (rootCalls.incrementAndGet()) {
@@ -865,7 +865,7 @@ class AgentChatServiceTest {
                                         new ModelMessage.AssistantMessage.ToolCall("call-3", "start_subagent",
                                                 "{\"instruction\":\"使用独立工作区\",\"workspaceId\":\""
                                                         + childWorkspaceId
-                                                        + "\",\"directory\":\"child-start\"}"));
+                                                        + "\"}"));
                         case 2 -> toolCall("read_file", "{\"path\":\"parent/README.md\"}");
                         default -> reply("两个工作区已分别完成");
                     };
@@ -902,7 +902,7 @@ class AgentChatServiceTest {
         verify(fixture.sessions()).release(rootWorkspaceId, fixture.root().getId());
         verify(fixture.sessions()).release(childWorkspaceId, fixture.root().getId());
         verify(fixture.workspaces(), never()).create(any());
-        assertThat(locations.values()).contains(new CodeLocation(childWorkspaceId, "child-start/README.md"));
+        assertThat(locations.values()).contains(new CodeLocation(childWorkspaceId, "child/README.md"));
     }
 
     @Test

@@ -21,12 +21,11 @@ class ChildRunsTest {
     private static final String TRUNCATED_MARKER = "\n…（已截断，完整结果见子运行记录）";
 
     @Test
-    void bindingTheLazyDefaultWorkspacePreservesTheAgentDirectory() {
+    void bindingTheLazyDefaultWorkspaceSelectsTheDefaultWorkspace() {
         Long projectId = TestIds.next();
         Long workspaceId = TestIds.next();
         WorkContext work = new WorkContext(TestIds.next(), projectId, TestIds.next(), TestIds.next(), null, TestIds.next(), false);
-        ChildRuns.Execution execution =
-                new ChildRuns.Execution(new AgentRunEntity(), null, null, "src/runtime");
+        ChildRuns.Execution execution = new ChildRuns.Execution(new AgentRunEntity(), null, null);
         WorkspaceService workspaces = mock(WorkspaceService.class);
         WorkspaceEntity defaultWs = new WorkspaceEntity();
         defaultWs.setId(workspaceId);
@@ -44,25 +43,6 @@ class ChildRunsTest {
         session.ensure();
 
         assertThat(session.workspaceId()).isEqualTo(workspaceId);
-        assertThat(session.directory()).isEqualTo("src/runtime");
-    }
-
-    @Test
-    void explicitlySelectingAnotherWorkspaceResetsTheAgentDirectory() {
-        WorkContext work = new WorkContext(TestIds.next(), TestIds.next(), TestIds.next(), TestIds.next(), null, TestIds.next(), false);
-        ChildRuns.Execution execution =
-                new ChildRuns.Execution(new AgentRunEntity(), null, TestIds.next(), "src/runtime");
-        WorkspaceSession session =
-                new WorkspaceSession(
-                        work,
-                        execution,
-                        mock(WorkspaceService.class),
-                        mock(SandboxSessionManager.class),
-                        mock(AgentRunService.class));
-
-        session.select(TestIds.next());
-
-        assertThat(session.directory()).isEqualTo(".");
     }
 
     @Test
@@ -71,7 +51,7 @@ class ChildRunsTest {
         AgentRunEntity run = new AgentRunEntity();
         run.setId(runId);
         ChildRuns children = children(runId);
-        ChildRuns.Execution child = new ChildRuns.Execution(run, null, null, ".");
+        ChildRuns.Execution child = new ChildRuns.Execution(run, null, null);
         assertThat(children.reserve(child)).isTrue();
         child.schedule();
         assertThat(children.requestStop(child)).isTrue();
@@ -97,7 +77,7 @@ class ChildRunsTest {
         run.setStatus(RunStatus.SUCCEEDED);
         run.setResult(result);
         ChildRuns children = children(runId);
-        ChildRuns.Execution child = new ChildRuns.Execution(run, null, null, ".");
+        ChildRuns.Execution child = new ChildRuns.Execution(run, null, null);
         assertThat(children.reserve(child)).isTrue();
         child.schedule();
         assertThat(child.beginFinishing()).isTrue();

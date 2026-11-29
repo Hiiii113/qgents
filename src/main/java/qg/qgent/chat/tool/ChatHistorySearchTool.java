@@ -49,10 +49,10 @@ public final class ChatHistorySearchTool {
     }
 
     @ParallelTool
-    @Tool(name = "search_chat_history", description = "按非空关键词检索聊天记录；省略 groupId 搜当前群，指定则须提问用户和 Agent 都属于目标群。命中返回摘要，全文用 read_chat_message。私聊须指定 groupId。")
+    @Tool(name = "search_chat_history", description = "按非空关键词检索聊天记录；省略 groupId 搜当前会话，指定则须提问用户和 Agent 都属于目标群。命中返回摘要，全文用 read_chat_message。")
     public ToolResult searchChatHistory(
         @ToolParam(description = "非空检索关键词") String query,
-        @ToolParam(description = "目标群 ID，省略搜当前群", required = false) String groupId,
+        @ToolParam(description = "目标群 ID，省略搜当前会话", required = false) String groupId,
         @ToolParam(description = "最大命中数，默认 10、最多 50", required = false) Integer limit) {
         if (query == null || query.isBlank())
             return ToolResult.error("CHAT_HISTORY_QUERY_REQUIRED", "search_chat_history 需要非空 query");
@@ -69,10 +69,10 @@ public final class ChatHistorySearchTool {
     }
 
     @ParallelTool
-    @Tool(name = "read_chat_message", description = "按消息 ID 读取全文及 replyToId。省略 groupId 读当前群；指定时经跨群权限校验，消息必须属于目标群。")
+    @Tool(name = "read_chat_message", description = "按消息 ID 读取全文及 replyToId。省略 groupId 读当前会话；指定时经跨群权限校验，消息必须属于目标群。")
     public ToolResult readChatMessage(
         @ToolParam(description = "消息 ID，来自上下文、检索结果或 replyToId") String messageId,
-        @ToolParam(description = "目标群 ID，省略读当前群", required = false) String groupId) {
+        @ToolParam(description = "目标群 ID，省略读当前会话", required = false) String groupId) {
         return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天消息读取失败", () -> {
             Long id = parseId(messageId, "MESSAGE_ID_INVALID", "messageId 必须是消息 ID");
             Long source = source(groupId);

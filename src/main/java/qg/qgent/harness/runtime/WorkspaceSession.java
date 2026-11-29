@@ -5,10 +5,8 @@ import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.workspace.service.WorkSession;
 import qg.qgent.workspace.service.WorkspaceService;
 
-import java.util.Objects;
-
 /**
- * 一次 Agent 对话的工作区会话：当前选择与目录由单个对话独占，沙箱会话由根运行持有、跨子 Agent 复用。
+ * 一次 Agent 对话的工作区会话：当前选择由单个对话独占，沙箱会话由根运行持有、跨子 Agent 复用。
  * <p>
  * 首次调用代码工具时才建立目录与沙箱；运行取消时不再新建环境。
  */
@@ -19,7 +17,6 @@ final class WorkspaceSession implements WorkSession {
     private final SandboxSessionManager sessions;
     private final AgentRunService runs;
     private Long workspaceId;
-    private String directory;
 
     WorkspaceSession(
         WorkContext work,
@@ -33,17 +30,11 @@ final class WorkspaceSession implements WorkSession {
         this.sessions = sessions;
         this.runs = runs;
         this.workspaceId = execution.initialWorkspaceId;
-        this.directory = WorkSession.resolveDirectory(".", execution.initialDirectory);
     }
 
     @Override
     public synchronized Long workspaceId() {
         return workspaceId;
-    }
-
-    @Override
-    public synchronized String directory() {
-        return directory;
     }
 
     @Override
@@ -88,9 +79,6 @@ final class WorkspaceSession implements WorkSession {
     @Override
     public void select(Long workspaceId) {
         synchronized (this) {
-            if (!Objects.equals(this.workspaceId, workspaceId)) {
-                this.directory = ".";
-            }
             this.workspaceId = workspaceId;
         }
         execution.run.setWorkspaceId(workspaceId);

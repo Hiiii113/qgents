@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 单个 Agent 对话的工作区会话：记录当前 Workspace 与相对目录，并按需准备沙箱环境。
+ * 单个 Agent 对话的工作区会话：记录当前 Workspace，并按需准备沙箱环境。
  * <p>
  * 工具只通过这个接口使用工作区；沙箱懒启动、取消拦截与跨子 Agent 复用由 Harness 实现（WorkspaceSession）。
  */
@@ -14,11 +14,6 @@ public interface WorkSession {
      * 当前选中的 Workspace；尚未选择时为 null。
      */
     Long workspaceId();
-
-    /**
-     * 本次运行的初始目录（子任务可显式指定），相对 Workspace 根。
-     */
-    String directory();
 
     /**
      * 用当前选择准备代码环境；未选择时使用项目默认 Workspace。
@@ -31,7 +26,7 @@ public interface WorkSession {
     Long ensure(Long workspaceId);
 
     /**
-     * 切换当前选择并重置目录。
+     * 切换当前选择。
      */
     void select(Long workspaceId);
 

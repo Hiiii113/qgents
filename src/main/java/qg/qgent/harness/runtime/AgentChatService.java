@@ -299,7 +299,7 @@ public class AgentChatService {
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
                 loop.conversation(briefing.systemPrompt(agent, Scope.ROOT, task.direct()), List.of(user));
-            ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null, ".");
+            ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
             AgentLoop.Result result =
                 loop.run(
@@ -519,9 +519,7 @@ public class AgentChatService {
         public ToolResult startSubagent(
             @ToolParam(description = "子任务和必要背景") String instruction,
             @ToolParam(description = "可选初始 Workspace ID；未提供时继承当前选择", required = false)
-            String workspaceId,
-            @ToolParam(description = "可选初始工作目录；未提供时继承当前目录", required = false)
-            String directory) {
+            String workspaceId) {
             if (!canDelegate) return ToolResult.error("DELEGATION_NOT_ALLOWED", "子 Agent 不允许继续委派");
             if (instruction == null || instruction.isBlank())
                 return ToolResult.error("INVALID_ARGUMENT", "子任务内容不能为空");
@@ -531,15 +529,10 @@ public class AgentChatService {
                     : workspaces
                     .require(work.projectId, requiredId(workspaceId))
                     .getId();
-            String childDirectory =
-                directory == null || directory.isBlank()
-                    ? session.directory()
-                    : WorkSession.resolveDirectory(".", directory);
             return work.children.start(
                 execution.run,
                 instruction,
                 selected,
-                childDirectory,
                 text ->
                     loop.conversation(
                         briefing.systemPrompt(work.agent, Scope.CHILD, work.direct),

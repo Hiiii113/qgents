@@ -170,8 +170,11 @@ public class ProjectDirectoryService {
         } catch (NoSuchFileException missing) {
             return false;
         }
+        if (attributes.isSymbolicLink()) {
+            throw new IOException("仓库清理路径不能包含链接: " + directory);
+        }
         Path real = directory.toRealPath();
-        if (attributes.isSymbolicLink() || !real.startsWith(expectedProject)
+        if (!real.startsWith(expectedProject)
             || !real.equals(expectedProject.resolve(project.relativize(directory)))) {
             throw new IOException("仓库清理路径不能包含链接: " + directory);
         }
