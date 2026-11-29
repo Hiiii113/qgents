@@ -26,19 +26,6 @@ public class CodingTools {
 
     @ParallelTool
     @Tool(
-        name = "glob_files",
-        description =
-            "按 glob 发现工作区文件，包含隐藏配置，排除版本库元数据和常见构建目录。结果有上限；truncated=true 时缩小 path 或 glob。")
-    public ToolResult globFiles(
-        @ToolParam(description = "工作区相对路径，默认根目录", required = false) String path,
-        @ToolParam(description = "例如 **/*.java，默认 **", required = false) String glob,
-        @ToolParam(description = "返回数量，1～1000，默认 200", required = false) Integer limit) {
-        return files.listFiles(
-            workspaceId(), resolve(path), glob == null ? "**" : glob, number(limit, 200, 1000));
-    }
-
-    @ParallelTool
-    @Tool(
         name = "read_file",
         description = "按行读取 UTF-8 文件，返回行号、总行数和截断信息。用 nextLine 继续读取。修改前先读取；文件版本由系统保存，无需复制哈希。")
     public ToolResult readFile(
@@ -54,25 +41,6 @@ public class CodingTools {
                 number(lineCount, 200, 1000));
         if (Boolean.TRUE.equals(result.get("ok"))) hashes.put(path, (String) result.get("sha256"));
         return result;
-    }
-
-    @ParallelTool
-    @Tool(
-        name = "search_code",
-        description = "用 ripgrep 正则搜索文件正文，返回路径、行号和命中行。无匹配是成功的空结果，失败返回错误。truncated=true 时缩小范围。")
-    public ToolResult searchCode(
-        @ToolParam(description = "ripgrep 正则表达式") String pattern,
-        @ToolParam(description = "工作区相对文件或目录，默认根目录", required = false) String path,
-        @ToolParam(description = "文件 glob，默认 **", required = false) String glob,
-        @ToolParam(description = "最多命中数量，1～1000，默认 100", required = false) Integer limit) {
-        if (pattern == null || pattern.isBlank())
-            throw new IllegalArgumentException("pattern 不能为空");
-        return files.searchCode(
-            workspaceId(),
-            pattern,
-            resolve(path),
-            glob == null ? "**" : glob,
-            number(limit, 100, 1000));
     }
 
     @Tool(
@@ -111,20 +79,6 @@ public class CodingTools {
         return outcome(
             path,
             files.editFile(id, path, hash, oldText, newText, Boolean.TRUE.equals(replaceAll)));
-    }
-
-    @Tool(
-        name = "apply_patch",
-        description = "对已读取文件应用 unified diff。文件版本由系统保存；补丁必须精确匹配，失败后重新读取或改用 edit_file。")
-    public ToolResult applyPatch(
-        @ToolParam(description = "工作区相对文件路径") String path,
-        @ToolParam(description = "统一 Diff 文本") String patch) {
-        path = resolveFile(path);
-        Long id = workspaceId();
-        String hash = hashes.get(path);
-        if (hash == null) return ToolResult.error("FILE_NOT_READ", "请先 read_file 再应用补丁：" + path);
-        if (patch == null || patch.isBlank()) throw new IllegalArgumentException("patch 不能为空");
-        return outcome(path, files.patchFile(id, path, hash, patch));
     }
 
     private ToolResult outcome(String path, ToolResult result) {
