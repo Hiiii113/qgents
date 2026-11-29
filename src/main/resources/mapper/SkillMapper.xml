@@ -21,7 +21,7 @@
         WHERE project_id = #{projectId}
           AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})
           AND status = 'PUBLISHED'
-        ORDER BY updated_at DESC
+        ORDER BY id ASC
     </select>
 
     <select id="findVisiblePublishedById" resultMap="skill">

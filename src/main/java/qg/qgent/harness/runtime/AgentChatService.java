@@ -40,6 +40,7 @@ import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.GroupMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.tool.MemoryTools;
+import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxSessionManager;
@@ -66,9 +67,14 @@ public class AgentChatService {
             "wait_subagent",
             "get_subagent_result",
             "message_subagent",
-            "continue_subagent",
             "stop_subagent",
             "cancel_agent");
+    // 审批工具只在真实发送者是项目管理员时挂载；子 Agent 不挂载任何申请审批工具。
+    private static final Set<String> ADMIN_APPLICATION_TOOLS =
+        Set.of(
+            "list_pending_agent_applications",
+            "approve_agent_application",
+            "reject_agent_application");
     private final GitHubCapability github;
     private final SandboxCommands workspaceCommands;
     private final WorkspaceService workspaces;
@@ -90,6 +96,7 @@ public class AgentChatService {
     private final CrossGroupAccessService crossGroup;
     private final AgentService agents;
     private final AgentApplicationService agentApplications;
+    private final ProjectAccessService access;
     private final McpToolCallbacks mcp;
     private final Executor childExecutor;
     private final int maxSubagents;
@@ -117,6 +124,7 @@ public class AgentChatService {
         CrossGroupAccessService crossGroup,
         AgentService agents,
         AgentApplicationService agentApplications,
+        ProjectAccessService access,
         McpToolCallbacks mcp,
         Executor childExecutor,
         int maxSubagents) {
@@ -142,6 +150,7 @@ public class AgentChatService {
             crossGroup,
             agents,
             agentApplications,
+            access,
             mcp,
             childExecutor,
             maxSubagents,
@@ -171,6 +180,7 @@ public class AgentChatService {
         CrossGroupAccessService crossGroup,
         AgentService agents,
         AgentApplicationService agentApplications,
+        ProjectAccessService access,
         McpToolCallbacks mcp,
         @Qualifier("agentSubagentExecutor") Executor childExecutor,
         @Value("${app.agent.max-subagents:8}") int maxSubagents,
@@ -197,6 +207,7 @@ public class AgentChatService {
         this.crossGroup = crossGroup;
         this.agents = agents;
         this.agentApplications = agentApplications;
+        this.access = access;
         this.mcp = mcp;
         this.childExecutor = childExecutor;
         this.maxSubagents = maxSubagents;
@@ -247,6 +258,7 @@ public class AgentChatService {
     public Outcome runTask(TaskRun task, String instruction) {
         // 未启用或不属于本项目的 Agent 不产生运行，也不产生回复。
         AgentEntity agent = agents.requireActiveProjectAgent(task.projectId(), task.agentId());
+        boolean projectAdmin = access.isProjectAdmin(task.projectId(), task.actorId());
         AgentRunEntity root =
             runService.startRoot(
                 task.agentId(),
@@ -264,7 +276,8 @@ public class AgentChatService {
                 task.agentId(),
                 agent,
                 root.getId(),
-                task.direct());
+                task.direct(),
+                projectAdmin);
         RunLifecycle lifecycle = new RunLifecycle(runService, sessions, work);
         work.children =
             new ChildRuns(
@@ -295,10 +308,13 @@ public class AgentChatService {
                     task.agentId(),
                     Scope.ROOT,
                     instruction,
-                    task.direct());
+                    task.direct(),
+                    task.triggerMessageId());
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
-                loop.conversation(briefing.systemPrompt(agent, Scope.ROOT, task.direct()), List.of(user));
+                loop.conversation(
+                    briefing.systemPrompt(agent, Scope.ROOT, task.direct(), projectAdmin),
+                    List.of(user));
             ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
             AgentLoop.Result result =
@@ -393,7 +409,7 @@ public class AgentChatService {
     }
 
     /**
-     * 用户消息 = 本轮任务 + 与主运行同一套渲染的上下文正文。
+     * 用户消息 = 稳定背景与近期上下文在前，本轮任务在最后，便于复用稳定前缀；触发消息不重复注入。
      */
     private String userInput(
         Long actor,
@@ -402,10 +418,12 @@ public class AgentChatService {
         Long agentId,
         Scope scope,
         String instruction,
-        boolean direct) {
-        return instruction
-            + "\n\n"
-            + briefing.context(actor, projectId, groupId, agentId, scope, direct);
+        boolean direct,
+        Long triggerMessageId) {
+        return briefing.context(
+                actor, projectId, groupId, agentId, scope, direct, triggerMessageId)
+            + "\n当前任务：\n"
+            + instruction;
     }
 
     private String answer(AgentRunEntity root) {
@@ -478,7 +496,7 @@ public class AgentChatService {
                 memories, groupMemory, agentMemories, crossGroup,
                 work.actorId, work.projectId, work.direct ? null : work.groupId,
                 work.agentId, canDelegate && !work.direct);
-            // 申请与审批只装配给主 Agent：子 Agent 不能替用户提交申请，也不能代替管理员审批。
+            // 申请只装配给主 Agent：子 Agent 不能替用户提交申请；审批工具再按真实发送者的管理员身份过滤。
             this.applicationTools =
                 canDelegate
                     ? new AgentApplicationTools(
@@ -508,6 +526,9 @@ public class AgentChatService {
                 codingTools);
             if (applicationTools != null) registry.register(applicationTools);
             List<ToolCallback> available = new ArrayList<>(registry.callbacks());
+            if (!work.projectAdmin)
+                available.removeIf(
+                    callback -> ADMIN_APPLICATION_TOOLS.contains(callback.name()));
             if (!canDelegate)
                 available.removeIf(callback -> CHILD_CONTROL_TOOLS.contains(callback.name()));
             available.addAll(mcp.forRun(work.projectId, work.agentId, work.actorId));
@@ -540,7 +561,7 @@ public class AgentChatService {
                 selected,
                 text ->
                     loop.conversation(
-                        briefing.systemPrompt(work.agent, Scope.CHILD, work.direct),
+                        briefing.systemPrompt(work.agent, Scope.CHILD, work.direct, false),
                         List.of(
                             new ModelMessage.UserMessage(
                                 userInput(
@@ -550,13 +571,15 @@ public class AgentChatService {
                                     work.agentId,
                                     Scope.CHILD,
                                     text,
-                                    work.direct)))));
+                                    work.direct,
+                                    null)))));
         }
 
         @Tool(name = "wait_subagent", description = "等待指定子 Agent 最多 30 秒；等待超时返回当前状态，可再次等待。")
         public ToolResult waitSubagent(
             @ToolParam(description = "start_subagent 返回的 runId") String runId,
-            @ToolParam(description = "等待秒数，0～30，默认 10") Integer waitSeconds) {
+            @ToolParam(description = "等待秒数，0～30，默认 10", required = false)
+                Integer waitSeconds) {
             return work.children.waitFor(runId, bounded(waitSeconds, 10, 0, 30));
         }
 
@@ -566,18 +589,14 @@ public class AgentChatService {
             return work.children.status(runId, false);
         }
 
-        @Tool(name = "message_subagent", description = "向指定子 Agent 补充要求或背景。忙碌时会排入同一对话；已结束时续接原对话。")
+        @Tool(
+            name = "message_subagent",
+            description =
+                "向指定子 Agent 补充要求或背景；忙碌时排入同一对话，已结束时续接原对话和工具上下文继续执行。")
         public ToolResult messageSubagent(
             @ToolParam(description = "子 Agent runId") String runId,
             @ToolParam(description = "补充要求或消息") String message) {
             return work.children.handoff(runId, message);
-        }
-
-        @Tool(name = "continue_subagent", description = "续接同一个子 Agent 的原对话和工具上下文，继续执行补充任务。")
-        public ToolResult continueSubagent(
-            @ToolParam(description = "子 Agent runId") String runId,
-            @ToolParam(description = "继续要求") String instruction) {
-            return work.children.handoff(runId, instruction);
         }
 
         @Tool(name = "stop_subagent", description = "停止指定子 Agent；不会取消主运行或其他子 Agent。")

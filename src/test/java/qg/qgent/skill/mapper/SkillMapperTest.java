@@ -10,6 +10,18 @@ import qg.qgent.support.TestIds;
 
 class SkillMapperTest {
     @Test
+    void publishedCatalogUsesStableIdOrder() {
+        var configuration = MapperTestSupport.configuration(SkillMapper.class);
+        var catalog =
+                configuration.getMappedStatement(
+                        SkillMapper.class.getName() + ".listPublishedCatalog");
+        var sql =
+                catalog.getBoundSql(
+                        Map.of("projectId", TestIds.next(), "actor", TestIds.next()));
+        assertThat(sql.getSql()).contains("ORDER BY id ASC").doesNotContain("updated_at");
+    }
+
+    @Test
     void listAndActivationShareMappingsAndListRestrictsUnpublishedSharedContent() {
         var configuration = MapperTestSupport.configuration(SkillMapper.class);
         String namespace = SkillMapper.class.getName();

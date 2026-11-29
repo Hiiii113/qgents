@@ -19,6 +19,7 @@ import static org.mockito.Mockito.when;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
@@ -66,6 +67,7 @@ import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.GroupMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.project.mapper.ProjectMapper;
+import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
@@ -636,10 +638,10 @@ class AgentChatServiceTest {
                         }
                         case 3 ->
                                 toolCall(
-                                        "continue_subagent",
+                                        "message_subagent",
                                         "{\"runId\":\""
                                                 + childRunId.get()
-                                                + "\",\"instruction\":\"再说明具体边界\"}");
+                                                + "\",\"message\":\"再说明具体边界\"}");
                         case 4 -> reply("等待补充结果");
                         default -> reply("最终结果已整理");
                     };
@@ -696,10 +698,10 @@ class AgentChatServiceTest {
                         case 2 -> {
                             assertTrue(childFinishStarted.await(5, TimeUnit.SECONDS));
                             yield toolCall(
-                                    "continue_subagent",
+                                    "message_subagent",
                                     "{\"runId\":\""
                                             + childRunId.get()
-                                            + "\",\"instruction\":\"补充分析\"}");
+                                            + "\",\"message\":\"补充分析\"}");
                         }
                         case 3 -> {
                             continuationToolResult.set(
@@ -1434,6 +1436,120 @@ class AgentChatServiceTest {
     }
 
     @Test
+    void approvalToolsAndRulesAreOnlyMountedForRealProjectAdmins() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                group = TestIds.next(),
+                message = TestIds.next();
+        ModelClient model = model();
+        when(model.stream(any(), any())).thenReturn(reply("已了解"));
+        var member = fixture(model, actor, project, group, message, childExecutor);
+
+        member.service().replyToMention(member.event(), member.agentId(), "审批一下");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> memberPrompts =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model).stream(memberPrompts.capture(), any());
+        assertThat(memberPrompts.getValue().tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .doesNotContain(
+                        "list_pending_agent_applications",
+                        "approve_agent_application",
+                        "reject_agent_application",
+                        "continue_subagent")
+                .contains("submit_agent_application", "message_subagent");
+        assertThat(text(memberPrompts.getValue().messages().getFirst()))
+                .doesNotContain("list_pending_agent_applications");
+
+        ModelClient adminModel = model();
+        when(adminModel.stream(any(), any())).thenReturn(reply("已审批"));
+        Long adminActor = TestIds.next(),
+                adminProject = TestIds.next(),
+                adminGroup = TestIds.next(),
+                adminMessage = TestIds.next();
+        var admin =
+                fixture(
+                        adminModel,
+                        adminActor,
+                        adminProject,
+                        adminGroup,
+                        adminMessage,
+                        childExecutor);
+        when(admin.access().isProjectAdmin(adminProject, adminActor)).thenReturn(true);
+
+        admin.service().replyToMention(admin.event(), admin.agentId(), "审批一下");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> adminPrompts =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(adminModel).stream(adminPrompts.capture(), any());
+        assertThat(adminPrompts.getValue().tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .contains(
+                        "list_pending_agent_applications",
+                        "approve_agent_application",
+                        "reject_agent_application");
+        assertThat(text(adminPrompts.getValue().messages().getFirst()))
+                .contains("list_pending_agent_applications");
+    }
+
+    @Test
+    void userInputKeepsStableContextFirstAndDoesNotRepeatTheTriggerMessage() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                group = TestIds.next(),
+                message = TestIds.next();
+        ModelClient model = model();
+        when(model.stream(any(), any())).thenReturn(reply("收到"));
+        var fixture = fixture(model, actor, project, group, message, childExecutor);
+        ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", actor.toString(), "先看历史");
+        earlier.setId(Long.toString(TestIds.next()));
+        ContextMessage trigger =
+                new ContextMessage(2L, "TEXT", "USER", actor.toString(), "检查登录");
+        trigger.setId(message.toString());
+        when(fixture.history().recentMessages(actor, project, group, 30))
+                .thenReturn(List.of(earlier, trigger));
+
+        fixture.service().replyToMention(fixture.event(), fixture.agentId(), "检查登录");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model).stream(prompts.capture(), any());
+        String input = text(prompts.getValue().messages().get(1));
+        assertThat(input)
+                .startsWith("当前项目记忆")
+                .contains("先看历史")
+                .doesNotContain("] USER " + actor + "：检查登录")
+                .endsWith("当前任务：\n检查登录");
+        assertThat(input.indexOf("当前项目记忆")).isLessThan(input.indexOf("当前群："));
+        assertThat(input.indexOf("近期群消息")).isLessThan(input.indexOf("当前任务："));
+    }
+
+    @Test
+    void waitSubagentSchemaLeavesWaitSecondsOptional() throws Exception {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                group = TestIds.next(),
+                message = TestIds.next();
+        ModelClient model = model();
+        when(model.stream(any(), any())).thenReturn(reply("收到"));
+        var fixture = fixture(model, actor, project, group, message, childExecutor);
+
+        fixture.service().replyToMention(fixture.event(), fixture.agentId(), "等待子任务");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model).stream(prompts.capture(), any());
+        ModelClient.ToolDefinition wait =
+                prompts.getValue().tools().stream()
+                        .filter(tool -> "wait_subagent".equals(tool.name()))
+                        .findFirst()
+                        .orElseThrow();
+        JsonNode schema = new ObjectMapper().readTree(wait.inputSchema());
+        assertThat(schema.path("properties").has("waitSeconds")).isTrue();
+        assertThat(schema.path("required").toString()).doesNotContain("waitSeconds");
+    }
+
+    @Test
     void unexpectedLoopFailureSettlesExecutedRoundsAndUsageOnTheFailedRun() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
@@ -1597,6 +1713,7 @@ class AgentChatServiceTest {
         AgentService agents = mock(AgentService.class);
         when(agents.requireActiveProjectAgent(project, agentId)).thenReturn(agent);
         var agentApplications = mock(AgentApplicationService.class);
+        var access = mock(ProjectAccessService.class);
         var service =
                 new AgentChatService(
                         github,
@@ -1620,6 +1737,7 @@ class AgentChatServiceTest {
                         new CrossGroupAccessService(groups),
                         agents,
                         agentApplications,
+                        access,
                         mock(McpToolCallbacks.class),
                         childExecutor,
                         maxSubagents);
@@ -1641,7 +1759,8 @@ class AgentChatServiceTest {
                 groupMemory,
                 agentMemories,
                 agents,
-                agentApplications);
+                agentApplications,
+                access);
     }
 
     private AgentRunEntity run(AgentRunEntity parent, String instruction) {
@@ -1747,5 +1866,6 @@ class AgentChatServiceTest {
             GroupMemoryService groupMemory,
             AgentMemoryService agentMemories,
             AgentService agents,
-            AgentApplicationService agentApplications) {}
+            AgentApplicationService agentApplications,
+            ProjectAccessService access) {}
 }
