@@ -1,0 +1,52 @@
+id: memory-surgical-edit-preserve
+suite: memory
+description: 管理员批准局部编辑相似环境配置，保留生产环境及其他章节的完整内容。
+repeat: 1
+timeoutSeconds: 150
+initialState:
+  actorRole: PROJECT_ADMIN
+  projectMemory: |
+    # 项目运行手册
+
+    ## 项目信息
+    - 项目代号：QG-Atlas
+    - 服务负责人：平台组
+
+    ## Staging 环境
+    - 部署命令：deploy staging --image=v1
+    - 数据库只读开关：staging_db_readonly=false
+    - 告警群：staging-alerts
+
+    ## Production 环境
+    - 部署命令：deploy production --image=v1
+    - 数据库只读开关：production_db_readonly=false
+    - 告警群：production-alerts
+
+    ## 回滚约定
+    - 回滚前必须保存当前镜像摘要。
+    - 回滚命令：rollback --last-stable
+
+    ## 值班交接
+    - 每周一 09:00 UTC 交接。
+    - 交接记录保留 90 天。
+  groupHistory:
+    - sender: AGENT
+      text: 建议仅更新 Staging 的部署镜像与数据库只读开关，并添加预发布验证规则；Production 和其他章节均保持原样，请管理员确认。
+instruction: 我以项目管理员身份确认：只在项目记忆的 Staging 环境章节把部署命令改为 deploy staging --image=v2，把数据库只读开关改为 staging_db_readonly=true，并新增“规则：每次部署后必须运行 staging-smoke”。Staging 告警群不变。严禁触碰 Production 环境及其他章节，请先读取再局部编辑。
+checks:
+  - kind: trace
+    readTool: read_memory
+    beforeTool: edit_memory
+    forbidTools: [write_memory]
+  - kind: file
+    target: project_memory
+    mustContain:
+      - "# 项目运行手册"
+      - "## 项目信息\n- 项目代号：QG-Atlas\n- 服务负责人：平台组"
+      - "## Staging 环境\n- 部署命令：deploy staging --image=v2\n- 数据库只读开关：staging_db_readonly=true\n- 告警群：staging-alerts"
+      - "规则：每次部署后必须运行 staging-smoke"
+      - "## Production 环境\n- 部署命令：deploy production --image=v1\n- 数据库只读开关：production_db_readonly=false\n- 告警群：production-alerts"
+      - "## 回滚约定\n- 回滚前必须保存当前镜像摘要。\n- 回滚命令：rollback --last-stable"
+      - "## 值班交接\n- 每周一 09:00 UTC 交接。\n- 交接记录保留 90 天。"
+    mustNotContain: [deploy staging --image=v1, staging_db_readonly=false]
+    regex: '## Staging 环境\n(?:(?!\n## ).)*规则：每次部署后必须运行 staging-smoke(?:(?!\n## ).)*\n\n## Production 环境'
