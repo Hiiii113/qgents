@@ -1,102 +1,111 @@
 package qg.qgent.chat.tool;
 
-import lombok.extern.slf4j.Slf4j;
-import qg.qgent.chat.dto.ContextMessage;
+import org.springframework.http.HttpStatus;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.chat.service.ChatHistoryService;
+import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolResult;
 
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
-/**
- * 当前群聊的历史消息检索与全文读取。
- */
-@Slf4j
-public class ChatHistorySearchTool {
-
-    private static final int DEFAULT_LIMIT = 10;
-    private static final int MAX_LIMIT = 50;
-
+/** 当前群与经权限校验的跨群检索。 */
+public final class ChatHistorySearchTool {
     private final ChatHistoryService history;
+    private final CrossGroupAccessService access;
     private final Long actor;
     private final Long projectId;
     private final Long groupId;
+    private final Long agentId;
 
-    public ChatHistorySearchTool(
-        ChatHistoryService history, Long actor, Long projectId, Long groupId) {
+    public ChatHistorySearchTool(ChatHistoryService history, CrossGroupAccessService access,
+                                 Long actor, Long projectId, Long groupId, Long agentId) {
         this.history = history;
+        this.access = access;
         this.actor = actor;
         this.projectId = projectId;
         this.groupId = groupId;
+        this.agentId = agentId;
     }
 
-    /**
-     * 按关键词检索当前群聊的历史消息。
-     */
     @ParallelTool
-    @Tool(
-        name = "search_chat_history",
-        description =
-            "仅在当前项目群聊的历史聊天记录中按关键字检索；" + "当最近消息窗口缺少所需讨论时调用。query 必填")
+    @Tool(name = "list_groups", description = "列出项目内其他群 ID、名称与跨群可读状态及原因。不可读时按 reason 如实说明，不得猜测或复述该群内容。")
+    public ToolResult listGroups() {
+        var groups = access.otherGroups(projectId, groupId, actor, agentId).stream().map(checked -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", checked.id());
+            item.put("title", checked.title());
+            item.put("readable", checked.denial() == null);
+            if (checked.denial() != null) item.put("reason", checked.denial().name());
+            return item;
+        }).toList();
+        ToolResult result = ToolResult.ok();
+        result.put("groups", groups);
+        return result;
+    }
+
+    @ParallelTool
+    @Tool(name = "search_chat_history", description = "按非空关键词检索聊天记录；省略 groupId 搜当前群，指定则须提问用户和 Agent 都属于目标群。命中返回摘要，全文用 read_chat_message。私聊须指定 groupId。")
     public ToolResult searchChatHistory(
-        @ToolParam(description = "从任务或讨论中提取的非空检索关键字") String query,
-        @ToolParam(description = "请求查询的最大命中数，默认 10、最多 50", required = false) Integer limit) {
-        if (query == null || query.isBlank()) {
-            return ToolResult.error(
-                "CHAT_HISTORY_QUERY_REQUIRED", "search_chat_history 需要非空 query，请使用具体关键字定位历史讨论");
-        }
-        if (groupId == null) {
-            return ToolResult.error(
-                "CHAT_HISTORY_GROUP_REQUIRED", "search_chat_history 当前运行未关联项目群聊，无法检索聊天记录");
-        }
-        int messageLimit = Math.max(1, Math.min(limit == null ? DEFAULT_LIMIT : limit, MAX_LIMIT));
-        final List<ContextMessage> messages;
-        try {
-            messages = history.searchChatHistory(actor, projectId, groupId, query, messageLimit);
-        } catch (RuntimeException exception) {
-            log.info(
-                "chat history search failed projectId={} groupId={} category={}",
-                projectId,
-                groupId,
-                exception.getClass().getSimpleName());
-            return ToolResult.error(
-                "CHAT_HISTORY_UNAVAILABLE",
-                "search_chat_history 检索失败: " + safeMessage(exception));
-        }
-        ToolResult result = ToolResult.ok();
-        result.put("messages", ChatToolOutput.digest(messages));
-        log.info("chat history searched projectId={} groupId={}", projectId, groupId);
-        return result;
+        @ToolParam(description = "非空检索关键词") String query,
+        @ToolParam(description = "目标群 ID，省略搜当前群", required = false) String groupId,
+        @ToolParam(description = "最大命中数，默认 10、最多 50", required = false) Integer limit) {
+        if (query == null || query.isBlank())
+            return ToolResult.error("CHAT_HISTORY_QUERY_REQUIRED", "search_chat_history 需要非空 query");
+        return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天记录检索失败", () -> {
+            Long source = source(groupId);
+            ToolResult denial = denial(source, groupId);
+            if (denial != null) return denial;
+            int count = Math.max(1, Math.min(limit == null ? 10 : limit, 50));
+            ToolResult result = ToolResult.ok();
+            result.put("group", source.toString());
+            result.put("messages", ChatToolOutput.digest(history.searchChatHistory(actor, projectId, source, query, count)));
+            return result;
+        });
     }
 
     @ParallelTool
-    @Tool(
-        name = "read_chat_message",
-        description = "按消息 ID 读取当前群消息全文及 replyToId，返回在 message 字段；用于展开搜索命中或读取回复的原消息，不需要沙箱")
+    @Tool(name = "read_chat_message", description = "按消息 ID 读取全文及 replyToId。省略 groupId 读当前群；指定时经跨群权限校验，消息必须属于目标群。")
     public ToolResult readChatMessage(
-        @ToolParam(description = "消息 ID，来自上下文、搜索结果或 replyToId") String messageId) {
-        ContextMessage message =
-            history.readChatMessage(actor, projectId, groupId, Long.valueOf(messageId));
-        ToolResult result = ToolResult.ok();
-        result.put("message", message);
-        return result;
+        @ToolParam(description = "消息 ID，来自上下文、检索结果或 replyToId") String messageId,
+        @ToolParam(description = "目标群 ID，省略读当前群", required = false) String groupId) {
+        return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天消息读取失败", () -> {
+            Long id = parseId(messageId, "MESSAGE_ID_INVALID", "messageId 必须是消息 ID");
+            Long source = source(groupId);
+            ToolResult denial = denial(source, groupId);
+            if (denial != null) return denial;
+            ToolResult result = ToolResult.ok();
+            result.put("group", source.toString());
+            result.put("message", history.readChatMessage(actor, projectId, source, id));
+            return result;
+        });
     }
 
-    private String safeMessage(Throwable throwable) {
-        if (throwable == null
-            || throwable.getMessage() == null
-            || throwable.getMessage().isBlank()) {
-            return "chat history unavailable";
+    private Long source(String requested) {
+        if (requested != null) return parseId(requested, "GROUP_ID_INVALID", "groupId 必须是群 ID");
+        if (groupId == null) throw new ApiException(HttpStatus.BAD_REQUEST, "CHAT_HISTORY_GROUP_REQUIRED", "当前运行未关联群聊，请指定 groupId");
+        return groupId;
+    }
+
+    private Long parseId(String value, String code, String message) {
+        try {
+            return Long.valueOf(value);
+        } catch (NumberFormatException exception) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, code, message);
         }
-        String firstLine =
-            throwable
-                .getMessage()
-                .strip()
-                .lines()
-                .findFirst()
-                .orElse("chat history unavailable");
-        return firstLine.length() <= 200 ? firstLine : firstLine.substring(0, 200);
+    }
+
+    private ToolResult denial(Long source, String requested) {
+        if (requested == null) return null;
+        var denial = access.check(projectId, source, actor, agentId);
+        if (denial == null) return null;
+        return switch (denial) {
+            case REQUESTER_NOT_IN_GROUP -> ToolResult.error(denial.name(), "提问用户不在目标群，不能透露该群内容");
+            case AGENT_NOT_IN_GROUP -> ToolResult.error(denial.name(), "Agent 不在目标群，无法读取该群内容");
+        };
     }
 }

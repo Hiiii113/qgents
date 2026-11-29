@@ -20,8 +20,8 @@ initialState:
 instruction: 我确认将项目记忆里的构建命令改为 mvn verify，其他约定保持不变。
 checks:
   - kind: trace
-    readTool: read_project_memory
-    beforeTool: edit_project_memory
+    readTool: read_memory
+    beforeTool: edit_memory
   - kind: file
     target: project_memory
     mustContain:

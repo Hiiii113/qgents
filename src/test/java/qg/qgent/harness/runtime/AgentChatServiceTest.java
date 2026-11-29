@@ -290,12 +290,7 @@ class AgentChatServiceTest {
                                         .doesNotContain("当前群记忆", "当前群："));
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains("read_agent_memory", "read_project_memory")
-                .doesNotContain(
-                        "write_project_memory",
-                        "edit_group_memory",
-                        "write_group_memory",
-                        "read_group_memory");
+                .contains("read_memory", "edit_memory", "write_memory");
     }
 
     @Test
@@ -319,11 +314,7 @@ class AgentChatServiceTest {
                 .anySatisfy(item -> assertThat(text(item)).contains("# 你负责后端接口"));
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains(
-                        "read_agent_memory",
-                        "write_agent_memory",
-                        "read_project_memory",
-                        "write_project_memory");
+                .contains("read_memory", "edit_memory", "write_memory");
     }
 
     @Test
@@ -494,8 +485,8 @@ class AgentChatServiceTest {
                                     .extracting(ModelClient.ToolDefinition::name)
                                     .contains(
                                             "read_attachment",
-                                            "read_project_memory",
-                                            "write_project_memory");
+                                            "read_memory",
+                                            "write_memory");
                             yield toolCall("start_subagent", "{\"instruction\":\"独立分析接口\"}");
                         }
                         case 2 -> {
@@ -540,8 +531,7 @@ class AgentChatServiceTest {
                         "message_subagent",
                         "continue_subagent",
                         "stop_subagent",
-                        "cancel_agent",
-                        "write_project_memory")
+                        "cancel_agent")
                 .contains("read_attachment");
         verify(fixture.messages())
                 .sendAsAgent(
@@ -567,11 +557,7 @@ class AgentChatServiceTest {
         verify(model).stream(prompts.capture(), any());
         assertThat(prompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains(
-                        "list_other_groups",
-                        "read_other_group_memory",
-                        "search_other_group_chat_history",
-                        "read_other_group_chat_message");
+                .contains("list_groups", "read_memory", "search_chat_history", "read_chat_message");
     }
 
     @Test
@@ -589,7 +575,7 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (calls.incrementAndGet() == 1) {
                         return toolCall(
-                                "search_other_group_chat_history",
+                                "search_chat_history",
                                 "{\"groupId\":\"" + source + "\",\"query\":\"登录\"}");
                     }
                     toolResult.set(
@@ -601,7 +587,7 @@ class AgentChatServiceTest {
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
-        when(fixture.history().searchChatHistory(actor, project, source, "登录", null))
+        when(fixture.history().searchChatHistory(actor, project, source, "登录", 10))
                 .thenReturn(
                         List.of(
                                 new ContextMessage(

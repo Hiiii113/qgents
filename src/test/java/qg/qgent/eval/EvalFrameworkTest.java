@@ -62,10 +62,10 @@ class EvalFrameworkTest {
                 .orElseThrow();
 
         AgentRunToolEntity read = new AgentRunToolEntity();
-        read.setTool("read_project_memory");
+        read.setTool("read_memory");
         read.setState("ok");
         AgentRunToolEntity edit = new AgentRunToolEntity();
-        edit.setTool("edit_project_memory");
+        edit.setTool("edit_memory");
         edit.setState("ok");
 
         String updatedMemory =
