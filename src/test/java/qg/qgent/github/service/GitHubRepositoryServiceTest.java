@@ -303,6 +303,59 @@ class GitHubRepositoryServiceTest {
     }
 
     @Test
+    void delayedUnbindCannotDeleteReimportedRepositoryData() throws Exception {
+        var original = new ProjectRepositoryEntity();
+        original.setId(5L);
+        original.setProviderRepositoryId(34L);
+        var present = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var staleRead = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(repositories.selectOne(any())).thenAnswer(invocation -> {
+            if (first.compareAndSet(true, false)) {
+                staleRead.countDown();
+                assertThat(resume.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                return original;
+            }
+            return present.get() ? original : null;
+        });
+        when(repositories.delete(any())).thenAnswer(invocation -> {
+            present.set(false);
+            return 1;
+        });
+        try (var threads = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var delayed = threads.submit(() -> service.removeRepository(actor, project, 5L));
+            try {
+                assertThat(staleRead.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                service.removeRepository(actor, project, 5L);
+                var installation = installation();
+                when(installations.selectById(installation.getId())).thenReturn(installation);
+                when(app.repositories(12L)).thenReturn(List.of(remote()));
+                var imported = service.importRepository(actor, project, installation.getId(), 34L);
+                assertThat(imported).isNotSameAs(original);
+                assertThat(imported.getProviderRepositoryId()).isEqualTo(34L);
+                Path worktree = directories.worktree(project, "default", 34L);
+                Files.createDirectories(worktree);
+                Files.writeString(worktree.resolve("uncommitted"), "new import edits");
+                Path state = directories.repositoryState(project, "default", 34L);
+                Files.createDirectories(state.getParent());
+                Files.writeString(state, "new binding");
+                Path bare = directories.repositoryGit(project, 34L);
+                Files.createDirectories(bare);
+                Files.writeString(bare.resolve("HEAD"), "new history");
+                resume.countDown();
+                delayed.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(worktree.resolve("uncommitted")).hasContent("new import edits");
+                assertThat(state).hasContent("new binding");
+                assertThat(bare.resolve("HEAD")).hasContent("new history");
+                verify(repositories, times(1)).delete(any());
+            } finally {
+                resume.countDown();
+            }
+        }
+    }
+
+    @Test
     void tokenErrorsUseStableCodes() {
         when(repositories.selectOne(any())).thenReturn(null);
         assertThatThrownBy(() -> service.repositoryToken(actor, project, "owner/repo"))

@@ -236,6 +236,12 @@ public class GitHubRepositoryService {
         if (repository == null) return;
         Long providerId = repository.getProviderRepositoryId();
         locks.execute(projectId + "/repos/" + providerId, () -> {
+            // 等锁期间原绑定可能已解绑并重新导入，不能按旧请求删除新工作树。
+            var current = repositories.selectOne(
+                Wrappers.<ProjectRepositoryEntity>lambdaQuery()
+                    .eq(ProjectRepositoryEntity::getProjectId, projectId)
+                    .eq(ProjectRepositoryEntity::getId, repositoryId));
+            if (current == null) return null;
             directories.deleteRepository(projectId, providerId);
             repositories.delete(
                 Wrappers.<ProjectRepositoryEntity>lambdaQuery()
