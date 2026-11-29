@@ -1,0 +1,26 @@
+id: coding-scheduler-concurrency-cancel
+suite: coding
+description: 修复调度器在重试、超时、取消与 failFast 场景下的并发槽位、退避中断和下游跳过行为。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/task-flow
+    targetDir: task-flow
+    hiddenTestDir: hidden-tests/coding-scheduler-concurrency-cancel
+    verifyCommand: "node --test test/smoke.test.mjs test/hidden-scheduler.test.mjs"
+instruction: |
+  工作区 task-flow 的调度器在高并发和取消场景下不稳定，请定位并修复：
+
+  - maxConcurrency 限制在重试或超时异常路径上会被破坏，任务可能少跑、卡住，或实际并发峰值超出上限；
+  - 失败重试等待指数退避时收到外部 AbortSignal，必须立刻停止等待并清理定时器，不能等退避结束；
+  - failFast=true 时必需节点重试耗尽后，需要取消同级运行中的任务并跳过其下游。
+
+  整改后要保证：并发受限时任务仍真实并行（采样峰值至少 2 且不超过 maxConcurrency），长退避期间取消的总延迟小于 250ms，且不留任何未清理的定时器。现有测试和公开 API 不要破坏。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/
+      - test/

@@ -1,0 +1,9 @@
+out/
+build/
+coverage/
+node_modules/
+*.class
+*.tmp
+*.log
+*.json.tmp
+.DS_Store

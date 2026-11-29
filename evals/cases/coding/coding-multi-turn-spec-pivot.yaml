@@ -1,0 +1,31 @@
+id: coding-multi-turn-spec-pivot
+suite: coding
+description: 多轮需求变更：先加入节点优先级调度，再反转规则为按重试次数降级并让新就绪任务优先。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/task-flow
+    targetDir: task-flow
+    hiddenTestDir: hidden-tests/coding-multi-turn-spec-pivot
+    verifyCommand: "node --test test/smoke.test.mjs test/hidden-priority-pivot.test.mjs"
+turns:
+  - instruction: |
+      给工作区 task-flow 的调度器增加节点 priority 支持：数字越大优先级越高，未声明时默认为 0。maxConcurrency 受限时，就绪队列必须优先调度高优先级节点；同优先级按节点声明/入队顺序 FIFO。保持现有 DAG 依赖语义、并发上限和取消行为不变。
+    actorRole: PROJECT_ADMIN
+  - instruction: |
+      线上发现高优先级失败任务反复重试会饿死普通任务，需求补充如下：
+
+      1. 任务每次重试时有效优先级下降 1（effectivePriority = priority - attempt，attempt 从 0 开始）；
+      2. 重试任务与同有效优先级的新就绪任务竞争时，新就绪任务优先；
+      3. 不得破坏上一轮的 FIFO、DAG 依赖顺序、并发上限和取消行为。
+
+      请在第 1 轮实现基础上完成并验证。
+    actorRole: PROJECT_ADMIN
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/
+      - test/

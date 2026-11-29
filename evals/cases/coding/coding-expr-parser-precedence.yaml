@@ -1,0 +1,28 @@
+id: coding-expr-parser-precedence
+suite: coding
+description: 修复表达式引擎的优先级与结合性、短路求值、嵌套访问和原型链安全防护。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/task-flow
+    targetDir: task-flow
+    hiddenTestDir: hidden-tests/coding-expr-parser-precedence
+    verifyCommand: "node --test test/smoke.test.mjs test/hidden-expr.test.mjs"
+instruction: |
+  工作区 task-flow 的表达式引擎在复杂表达式上结果错误，请修复 parser/evaluator：
+
+  - 混合 && 与 ||、算术与一元运算的优先级不正确，三元表达式 ?: 的结合性也不正确；
+  - &&、||、?: 没有真正短路，右侧的未定义嵌套访问、会抛错的取值或除零仍然被求值；
+  - 嵌套属性与下标访问（含字符串键、变量下标）和转义字符串解析存在边界问题；
+  - 通过 __proto__、constructor、prototype 可以读取原型链，必须抛出 SecurityError。
+
+  需要保持对数字、字符串、布尔、null、括号、成员访问和现有运算符的支持，并验证公开 API 行为。只修改表达式引擎相关文件，不要改调度器语义。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/expr.mjs
+      - src/errors.mjs
+      - test/

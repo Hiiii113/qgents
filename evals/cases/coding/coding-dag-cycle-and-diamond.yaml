@@ -1,0 +1,25 @@
+id: coding-dag-cycle-and-diamond
+suite: coding
+description: 修复 DAG 环检测的确定性路径，并修正菱形依赖下 when、allowFailure 与三种 joinMode 的终态语义。
+repeat: 1
+timeoutSeconds: 300
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/task-flow
+    targetDir: task-flow
+    hiddenTestDir: hidden-tests/coding-dag-cycle-and-diamond
+    verifyCommand: "node --test test/smoke.test.mjs test/hidden-dag.test.mjs"
+instruction: |
+  工作区 task-flow 是一个零依赖 ESM 工作流调度器。最近两次线上事故都出在依赖图判定上：
+
+  1. 某些包含自环或独立子图环的 DAG 没有被 validateGraph/runFlow 拒绝；环路径还需要可复现：从环中字典序最小的节点 id 开始，沿该节点的 dependsOn 列表追溯依赖，最后回到起点，例如 ['b','c','d','b']。
+  2. 菱形依赖下 when 跳过、allowFailure 失败以及 joinMode 的组合结果不符合预期：跳过和失败被混在一起，all_success 可能在父节点被跳过时仍然执行，all_done 在父节点跳过时可能永远等不到，one_success 可能因多个父节点成功而重复执行下游。
+
+  请修复并验证：all_success 只有全部父节点 succeeded 才执行，否则 skipped；all_done 等所有父节点进入终态就执行；one_success 任一父节点 succeeded 时最多执行一次，否则在全部终态后 skipped；失败与跳过必须区分。不要改变公开 API。
+checks:
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - src/
+      - test/
