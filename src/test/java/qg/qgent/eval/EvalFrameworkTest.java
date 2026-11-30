@@ -416,4 +416,54 @@ class EvalFrameworkTest {
             .contains("Δ +100.0%")
             .contains("TTFT=320ms");
     }
+
+    @Test
+    void reportsHiddenTestResultEvenWhenAllowedPathsExceededAndSupportsUnlimitedTimeout(
+        @TempDir Path tempDir) throws Exception {
+        EvalCase discountCase =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("coding-discount-rounding"))
+                .findFirst()
+                .orElseThrow();
+
+        Path repoDir = tempDir.resolve("tiny-ledger");
+        String baseSha =
+            LocalCodingRepoMaterializer.materializeRepo(
+                EVALS_DIR.resolve(discountCase.getInitialState().getCodingRepo().getFixtureDir()),
+                repoDir);
+
+        // 修复业务代码使隐藏测试通过，同时故意修改白名单外的 README.md
+        Path calc = repoDir.resolve("src/ledger/PriceCalculator.java");
+        String src = Files.readString(calc);
+        Files.writeString(
+            calc,
+            src.replace(
+                "return cents * (100 - discountPercent) / 100;",
+                "return BigDecimal.valueOf(cents).multiply(BigDecimal.valueOf(100 - discountPercent))"
+                    + ".divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP).longValueExact();"));
+        Files.writeString(repoDir.resolve("README.md"), "extra doc edit\n");
+
+        EvalGrader.GradingResult graded =
+            EvalGrader.grade(
+                discountCase,
+                new EvalGrader.GradingContext(
+                    "fixed",
+                    List.of(),
+                    Map.of(),
+                    Map.of(),
+                    repoDir,
+                    baseSha,
+                    EVALS_DIR,
+                    discountCase.getInitialState().getCodingRepo(),
+                    null));
+
+        assertThat(graded.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(graded.checks().get(0).detail())
+            .contains("改动超出允许范围: README.md")
+            .contains("隐藏测试通过");
+
+        EvalRunner.Options unlimited =
+            new EvalRunner.Options(EVALS_DIR, tempDir, "coding", null, 1, 0, null, null, null);
+        assertThat(EvalRunner.resolveTimeoutSeconds(unlimited, discountCase)).isEqualTo(0);
+    }
 }

@@ -156,10 +156,7 @@ public class EvalRunner {
         AgentLoop.Metrics totalMetrics = AgentLoop.Metrics.ZERO;
         List<AgentRunToolEntity> allTools = new ArrayList<>();
         String finalResponse = "";
-        int timeoutSec =
-            options.timeoutOverride() != null && options.timeoutOverride() > 0
-                ? options.timeoutOverride()
-                : Math.max(10, evalCase.getTimeoutSeconds());
+        int timeoutSec = resolveTimeoutSeconds(options, evalCase);
 
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
@@ -185,18 +182,22 @@ public class EvalRunner {
                 // 单轮前把用户指令写进群历史（非最后一条），让多轮对话里的后续轮次能看到上一轮交互。
                 final Thread worker = Thread.currentThread();
                 ScheduledFuture<?> timeoutTask =
-                    timer.schedule(
-                        () -> {
-                            timedOut.set(true);
-                            worker.interrupt();
-                        },
-                        timeoutSec,
-                        TimeUnit.SECONDS);
+                    timeoutSec > 0
+                        ? timer.schedule(
+                            () -> {
+                                timedOut.set(true);
+                                worker.interrupt();
+                            },
+                            timeoutSec,
+                            TimeUnit.SECONDS)
+                        : null;
                 AgentChatService.Outcome outcome;
                 try {
                     outcome = agentChatService.runTask(task, turn.getInstruction());
                 } finally {
-                    timeoutTask.cancel(false);
+                    if (timeoutTask != null) {
+                        timeoutTask.cancel(false);
+                    }
                 }
                 lastRunId = outcome.runId();
                 lastRunStatus = outcome.status().name();
@@ -205,7 +206,30 @@ public class EvalRunner {
                 totalMetrics = totalMetrics.plus(outcome.metrics());
                 allTools.addAll(agentRunToolMapper.byRunIds(List.of(outcome.runId())));
                 if (timedOut.get()) {
+                    Thread.interrupted();
                     agentRunService.cancelRoot(outcome.runId());
+                    List<String> timeoutEvidence = new ArrayList<>();
+                    timeoutEvidence.add("超过运行时限 " + timeoutSec + "s，已触发取消");
+                    List<EvalReport.CheckResult> timeoutChecks = new ArrayList<>();
+                    if (env.codingRepoDir() != null
+                        && evalCase.getInitialState() != null
+                        && evalCase.getInitialState().getCodingRepo() != null) {
+                        EvalGrader.GradingResult diag =
+                            EvalGrader.grade(
+                                evalCase,
+                                new EvalGrader.GradingContext(
+                                    finalResponse,
+                                    allTools,
+                                    initialContents,
+                                    snapshotMemories(env),
+                                    env.codingRepoDir(),
+                                    env.baseSha(),
+                                    options.evalsDir(),
+                                    evalCase.getInitialState().getCodingRepo(),
+                                    options.judgeModel()));
+                        timeoutChecks.addAll(diag.checks());
+                        timeoutEvidence.addAll(diag.evidence());
+                    }
                     long wallMs = elapsedMs(wallStart);
                     return new EvalReport.AttemptReport(
                         evalCase.getId(),
@@ -231,8 +255,8 @@ public class EvalRunner {
                         modelConfig.estimateCost(modelId, options.profileName(), totalMetrics),
                         currency,
                         finalResponse,
-                        List.of(),
-                        List.of("超过运行时限 " + timeoutSec + "s，已触发取消"));
+                        timeoutChecks,
+                        timeoutEvidence);
                 }
                 if (i + 1 < turns.size()) {
                     appendHistory(env.defaultGroupId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
@@ -478,6 +502,13 @@ public class EvalRunner {
             // 传入的是内联文本而不是文件路径。
         }
         return value;
+    }
+
+    static int resolveTimeoutSeconds(Options options, EvalCase evalCase) {
+        if (options.timeoutOverride() != null) {
+            return options.timeoutOverride() <= 0 ? 0 : options.timeoutOverride();
+        }
+        return evalCase.getTimeoutSeconds() <= 0 ? 0 : Math.max(10, evalCase.getTimeoutSeconds());
     }
 
     private static long elapsedMs(long startNanos) {

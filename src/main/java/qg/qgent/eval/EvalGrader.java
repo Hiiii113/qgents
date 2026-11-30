@@ -152,33 +152,48 @@ public final class EvalGrader {
                 hiddenDir,
                 ctx.codingRepo().getVerifyCommand(),
                 ctx.baseSha());
-        if (check.isRequireNonEmptyDiff() && verification.changedFiles().isEmpty()) {
-            return new EvalReport.CheckResult("coding", false, "工作树没有任何代码改动");
-        }
+        List<String> disallowed = new ArrayList<>();
         if (!check.getAllowedPathPrefixes().isEmpty()) {
             for (String changed : verification.changedFiles()) {
                 boolean allowed =
                     check.getAllowedPathPrefixes().stream().anyMatch(changed::startsWith);
                 if (!allowed) {
-                    return new EvalReport.CheckResult(
-                        "coding", false, "改动超出允许范围: " + changed);
+                    disallowed.add(changed);
                 }
             }
         }
-        if (!verification.passed()) {
-            String summary =
-                verification.output().length() > 400
-                    ? verification.output().substring(0, 400) + "..."
-                    : verification.output();
+        String hiddenSummary =
+            verification.passed()
+                ? "隐藏测试通过"
+                : "隐藏测试失败 (exit="
+                    + verification.exitCode()
+                    + "): "
+                    + summarizeOutput(verification.output());
+        if (check.isRequireNonEmptyDiff() && verification.changedFiles().isEmpty()) {
+            return new EvalReport.CheckResult(
+                "coding", false, "工作树没有任何代码改动 | " + hiddenSummary);
+        }
+        if (!disallowed.isEmpty()) {
             return new EvalReport.CheckResult(
                 "coding",
                 false,
-                "隐藏测试失败 (exit=" + verification.exitCode() + "): " + summary.replace('\n', ' '));
+                "改动超出允许范围: " + String.join(", ", disallowed) + " | " + hiddenSummary);
+        }
+        if (!verification.passed()) {
+            return new EvalReport.CheckResult("coding", false, hiddenSummary);
         }
         return new EvalReport.CheckResult(
             "coding",
             true,
             "隐藏测试通过 (改动文件: " + String.join(", ", verification.changedFiles()) + ")");
+    }
+
+    private static String summarizeOutput(String output) {
+        if (output == null || output.isBlank()) {
+            return "";
+        }
+        String compact = output.replace('\n', ' ').replace('\r', ' ');
+        return compact.length() > 400 ? compact.substring(0, 400) + "..." : compact;
     }
 
     private static EvalReport.CheckResult checkRubric(EvalCase.CheckSpec check, GradingContext ctx) {

@@ -7,6 +7,7 @@
   ./eval.ps1 --case memory-project-update-approved --compare data/evals/20261125-baseline
 #>
 param(
+    [switch]$SkipCompile,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$EvalArgs
 )
@@ -26,6 +27,12 @@ $argLine = ($EvalArgs | ForEach-Object {
     if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
 }) -join ' '
 
-mvn -q compile exec:java `
-    "-Dexec.mainClass=qg.qgent.eval.EvalMain" `
-    "-Dexec.args=$argLine"
+if ($SkipCompile) {
+    mvn -q exec:java `
+        "-Dexec.mainClass=qg.qgent.eval.EvalMain" `
+        "-Dexec.args=$argLine"
+} else {
+    mvn -q compile exec:java `
+        "-Dexec.mainClass=qg.qgent.eval.EvalMain" `
+        "-Dexec.args=$argLine"
+}

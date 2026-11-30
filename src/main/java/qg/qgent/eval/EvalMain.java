@@ -64,7 +64,7 @@ public final class EvalMain {
                         flags.getOrDefault("suite", "all"),
                         flags.get("case"),
                         parseInt(flags.get("repeat")),
-                        parseInt(flags.get("timeout")),
+                        flags.containsKey("no-timeout") ? Integer.valueOf(0) : parseInt(flags.get("timeout")),
                         profileName,
                         flags.containsKey("compare") ? Path.of(flags.get("compare")) : null,
                         effectiveJudge));
@@ -156,7 +156,8 @@ public final class EvalMain {
               --suite <memory|coding|all>  运行指定套件（默认 all）
               --case <case-id>        只运行指定单条用例
               --repeat <n>            覆盖每条用例重复次数
-              --timeout <seconds>     覆盖单次运行时限
+              --timeout <seconds>     覆盖单次运行时限（传 0 表示不限时）
+              --no-timeout            关闭单次运行时限（等价于 --timeout 0）
               --compare <dir>         与历史批次 suite.json 对比输出涨跌
               --evals-dir <dir>       评测配置与用例目录（默认 evals）
               --output <dir>          报告输出根目录（默认 data/evals）
