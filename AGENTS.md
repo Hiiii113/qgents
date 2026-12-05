@@ -34,6 +34,11 @@
 - 已经确认要做但是没讨论清楚的事项记入 `docs/pending.md`（本地文件，不随仓库发布），有序列表列出，实施后同步更新。
 - 提交按标准格式，一次提交只做一件事，可以拆成多次。
 
+## 领域
+
+- `GLOSSARY.md` 是领域用词的唯一来源；写代码、issue 和提示词时照它的说法，概念不在里面先问，不自造同义词。
+- 改动与 `docs/adr/` 的决策冲突时先指出冲突，不静默覆盖。
+
 ## 模块地图
 
 `src/main/java/qg/qgent/` 下按业务分包，每包自带 `controller / service / mapper / entity / dto`，缺哪层说明这层不需要。
@@ -61,5 +66,3 @@
 ## Agent skills
 
 - Issue 与 spec 存为 GitHub issue（`Hiiii113/qgents`），统一用 `gh` 操作 → `docs/agents/issue-tracker.md`
-- 五个默认 triage 标签 → `docs/agents/triage-labels.md`
-- 领域文档（`GLOSSARY.md`、`docs/adr/`）→ `docs/agents/domain.md`
