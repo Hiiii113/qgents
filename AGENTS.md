@@ -18,9 +18,7 @@
 
 ## 测试
 
-- 遵循 TDD 式测试风格，推荐对外部行为做测试，禁止为内部类做测试。
-- 测真实实现，尽量少 mock；不把业务逻辑抄一份进测试。
-- 优先从模块公共入口（HTTP / Service / Tool）测整体可观测行为，不按内部类逐层 mock 切片。
+- 走 TDD：从模块公共入口（HTTP / Service / Tool）测整体可观测行为，不为内部类写测试；用真实实现，少 mock，不把业务逻辑抄进测试。
 - 不写反射扫注解的 `*RouteTest`、只做 `assertNotNull(bean)` 的手动 Spring 装配测试、以及给 Fake 测试替身写的单测。
 - 不在测试中手工 `TableInfoHelper.initTableInfo` 或 mock JDBC（`DataSource`/`Connection`/`PreparedStatement`）；`verify()` 只用于外部副作用边界，不锁死内部调用步骤。
 - 测核心业务逻辑、关键边界条件、历史 Bug 和高风险行为；不为简单代码写测试。
@@ -32,7 +30,7 @@
 - 前端仓库在 `../qgents-frontend`。
 - 项目在 MVP 阶段：不兼容旧实现，不做多余的安全拦截；遇到违背这些规则的旧代码可以直接指出并重构精简。
 - 已经确认要做但是没讨论清楚的事项记入 `docs/pending.md`（本地文件，不随仓库发布），有序列表列出，实施后同步更新。
-- 提交按标准格式，一次提交只做一件事，可以拆成多次。
+- 提交信息用 `<type>(<scope>): <简述>`，type 取 `feat`/`fix`/`refactor`/`docs`/`test`/`chore`，scope 可省；一次提交只做一件事，可以拆成多次，正文写清为什么。
 
 ## 领域
 
