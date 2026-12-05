@@ -109,6 +109,8 @@ Spring Boot 应用 ── MySQL 8.4   业务数据
 src/main/java/qg/qgent/     业务代码，按业务领域分包
 src/main/resources/         配置、建表脚本、日志配置、登录公钥
 src/test/java/              单元测试，其中集成测试默认跳过
+AGENTS.md                   协作规则与模块地图
+GLOSSARY.md                 领域用词
 docs/adr/                   架构决策记录
 sandbox-images/dev-tools/   Agent 命令沙箱镜像（JDK 21、Node 22、Maven、Gradle、Android SDK）
 Dockerfile                  后端运行镜像
