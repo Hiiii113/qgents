@@ -106,7 +106,7 @@ Spring Boot 应用 ── MySQL 8.4   业务数据
 ## 目录结构
 
 ```text
-src/main/java/qg/qgent/     业务代码，16 个领域包
+src/main/java/qg/qgent/     业务代码，按业务领域分包
 src/main/resources/         配置、建表脚本、日志配置、登录公钥
 src/test/java/              单元测试，其中集成测试默认跳过
 docs/adr/                   架构决策记录
@@ -126,6 +126,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 | `workspace` / `sandbox` | Workspace 与仓库 worktree、容器命令执行、编码工具 |
 | `skill` / `memory` | 项目 Skill；项目、群、Agent 三层记忆 |
 | `attachment` / `github` | 附件上传预览、GitHub App 与仓库工具 |
+| `mcp` | MCP 服务配置、凭证与按发起人的连接授权 |
+| `eval` | 评测用例、运行器与报告 |
 | `notification` / `realtime` | 站内通知与推送设备、WebSocket 事件流 |
 | `common` | 统一响应与异常、存储等基础设施 |
 
