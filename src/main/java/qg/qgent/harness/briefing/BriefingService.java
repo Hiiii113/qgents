@@ -99,6 +99,7 @@ public class BriefingService {
 
     private static final String TOPIC_COLLABORATION_RULES =
         "你可以根据当前 Topic 成员名单和 Agent 职责选择协作对象，在运行中通过 send_topic_message 多次公开发言并提及当前 Topic 成员；"
+            + "在最终回复中如需正式提及当前 Topic 成员并触发通知或协作，请使用 <@USER:成员ID> 或 <@AGENT:成员ID>（普通 @ 文本不会触发）；"
             + "需要等待对方回复时直接结束本次运行，等对方再次 @ 你时从当前 Topic 上下文继续。";
 
     private static final String GITHUB_RULES =
