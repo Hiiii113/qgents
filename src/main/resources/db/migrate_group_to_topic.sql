@@ -1,7 +1,10 @@
 -- Run once on the pre-Topic schema, after stopping all application writers and taking a backup.
--- MySQL 8: RENAME COLUMN updates dependent indexes, foreign keys and generated expressions.
+-- Rebuild the generated column because MySQL cannot rename a referenced column.
 ALTER TABLE chat_groups DROP CHECK chk_chat_kind;
+ALTER TABLE chat_groups DROP INDEX uk_chat_default_project, DROP COLUMN default_project_id;
 ALTER TABLE chat_groups RENAME COLUMN default_group TO default_topic;
+ALTER TABLE chat_groups ADD COLUMN default_project_id BIGINT GENERATED ALWAYS AS (IF(default_topic, project_id, NULL)) STORED,
+    ADD UNIQUE KEY uk_chat_default_project (default_project_id);
 ALTER TABLE chat_groups ALTER COLUMN kind SET DEFAULT 'TOPIC';
 UPDATE chat_groups SET kind = 'TOPIC' WHERE kind = 'GROUP';
 ALTER TABLE chat_groups ADD CONSTRAINT chk_chat_kind CHECK (kind IN ('TOPIC', 'DIRECT'));
