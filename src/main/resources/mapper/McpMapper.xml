@@ -8,7 +8,6 @@
             <arg column="project_id" javaType="long"/>
             <arg column="name" javaType="java.lang.String"/>
             <arg column="endpoint" javaType="java.lang.String"/>
-            <arg column="scope" javaType="qg.qgent.mcp.entity.McpServer$Scope"/>
             <arg column="auth_mode" javaType="qg.qgent.mcp.entity.McpServer$AuthMode"/>
             <arg column="enabled" javaType="_boolean"/>
             <arg column="oauth_client" javaType="java.lang.String"/>
@@ -18,7 +17,6 @@
     <resultMap id="mcpCredential" type="qg.qgent.mcp.entity.McpCredential">
         <constructor>
             <idArg column="id" javaType="long"/>
-            <arg column="owner_user_id" javaType="java.lang.Long"/>
             <arg column="access_token" javaType="java.lang.String"/>
             <arg column="refresh_token" javaType="java.lang.String"/>
             <arg column="expires_at" javaType="java.time.Instant"
@@ -38,8 +36,8 @@
     </select>
 
     <insert id="insertServer" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO mcp_servers (project_id, name, endpoint, scope, auth_mode)
-        VALUES (#{projectId}, #{name}, #{endpoint}, #{scope}, #{authMode})
+        INSERT INTO mcp_servers (project_id, name, endpoint, auth_mode)
+        VALUES (#{projectId}, #{name}, #{endpoint}, #{authMode})
     </insert>
 
     <update id="update">
@@ -56,7 +54,7 @@
 
     <select id="credential" resultMap="mcpCredential">
         SELECT * FROM mcp_credentials
-        WHERE server_id = #{serverId} AND owner_slot = COALESCE(#{owner,jdbcType=BIGINT}, 0)
+        WHERE server_id = #{serverId}
         <if test="lock">FOR UPDATE</if>
     </select>
 
@@ -65,8 +63,8 @@
     </select>
 
     <insert id="insertCredential">
-        INSERT INTO mcp_credentials (server_id, owner_user_id)
-        VALUES (#{serverId}, #{owner,jdbcType=BIGINT})
+        INSERT INTO mcp_credentials (server_id)
+        VALUES (#{serverId})
         ON DUPLICATE KEY UPDATE server_id = mcp_credentials.server_id
     </insert>
 
@@ -102,7 +100,6 @@
     <select id="assignedServers" resultMap="mcpServer">
         SELECT s.* FROM mcp_servers s
         JOIN mcp_credentials c ON c.server_id = s.id
-          AND c.owner_slot = CASE WHEN s.scope = 'PERSONAL' THEN #{actor} ELSE 0 END
         JOIN mcp_agent_assignments a ON a.credential_id = c.id AND a.agent_id = #{agentId}
         WHERE s.project_id = #{projectId} AND s.enabled
         ORDER BY s.id
@@ -111,7 +108,7 @@
     <select id="assignedCredential" resultMap="mcpCredential">
         SELECT c.* FROM mcp_credentials c
         JOIN mcp_agent_assignments a ON a.credential_id = c.id AND a.agent_id = #{agentId}
-        WHERE c.server_id = #{serverId} AND c.owner_slot = COALESCE(#{owner,jdbcType=BIGINT}, 0)
+        WHERE c.server_id = #{serverId}
     </select>
 
 </mapper>

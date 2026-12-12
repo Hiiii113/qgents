@@ -9,7 +9,6 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.mcp.entity.McpServer.Scope;
 import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.mcp.service.McpOperations.RunActor;
 import qg.qgent.project.service.ProjectAccessService;
@@ -41,32 +40,12 @@ class McpOperationsTest {
     private final McpOperations operations = new McpOperations(connections, credentials, remote);
 
     @Test
-    void sameAgentUsesEachInitiatorsTokenAndRejectsAnothersDiscoveredTool() {
-        setServer(Scope.PERSONAL, true);
-        setCredential(ALICE, 1L, "alice-token");
-        setCredential(BOB, 2L, "bob-token");
-        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
-        RunActor bob = new RunActor(PROJECT, AGENT, BOB);
-        var aliceTool = operations.discover(alice, SERVICE).version();
-        var bobTool = operations.discover(bob, SERVICE).version();
-        operations.call(alice, SERVICE, aliceTool, "docs.read", Map.of());
-        operations.call(bob, SERVICE, bobTool, "docs.read", Map.of());
-        assertThatThrownBy(() -> operations.call(bob, SERVICE, aliceTool, "docs.read", Map.of()))
-            .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("MCP_CREDENTIAL_CHANGED"));
-        verify(remote).list(ENDPOINT, "alice-token");
-        verify(remote).list(ENDPOINT, "bob-token");
-        verify(remote).call(ENDPOINT, "alice-token", "docs.read", Map.of());
-        verify(remote).call(ENDPOINT, "bob-token", "docs.read", Map.of());
-        verifyNoMoreInteractions(remote);
-    }
-
-    @Test
     void revocationAfterDiscoveryPreventsRemoteCall() {
-        setServer(Scope.PERSONAL, true);
-        setCredential(ALICE, 1L, "alice-token");
+        setServer(true);
+        setCredential(1L, "alice-token");
         RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
         var version = operations.discover(alice, SERVICE).version();
-        when(mapper.assignedCredential(SERVICE, ALICE, AGENT)).thenReturn(Optional.empty());
+        when(mapper.assignedCredential(SERVICE, AGENT)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> operations.call(alice, SERVICE, version, "docs.read", Map.of()))
             .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("MCP_NOT_ASSIGNED"));
         verify(remote).list(ENDPOINT, "alice-token");
@@ -91,9 +70,10 @@ class McpOperationsTest {
 
     @Test
     void sharedTokenIsUsableThroughAssignedAgentButEditableOnlyByAdmin() {
-        setServer(Scope.SHARED, true);
-        setCredential(null, 3L, "shared-token");
-        when(access.requireProjectMember(PROJECT, BOB)).thenReturn("PROJECT_MEMBER");
+        setServer(true);
+        setCredential(3L, "shared-token");
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限"))
+            .when(access).requireProjectAdmin(PROJECT, BOB);
         RunActor bob = new RunActor(PROJECT, AGENT, BOB);
         var version = operations.discover(bob, SERVICE).version();
         operations.call(bob, SERVICE, version, "docs.search", Map.of());
@@ -103,15 +83,27 @@ class McpOperationsTest {
         verify(remote).call(ENDPOINT, "shared-token", "docs.search", Map.of());
     }
 
-    private void setServer(Scope scope, boolean enabled) {
-        var server = new McpServer(SERVICE, PROJECT, "Docs", ENDPOINT.toString(), scope, AuthMode.BEARER, enabled, null);
+    @Test
+    void assignedSharedConnectionIsAvailableToBothMembersAndUnassignedAgentIsDenied() {
+        setServer(true);
+        setCredential(3L, "shared-token");
+        var alice = new RunActor(PROJECT, AGENT, ALICE);
+        var bob = new RunActor(PROJECT, AGENT, BOB);
+        assertThat(operations.discover(alice, SERVICE).tools()).hasSize(1);
+        assertThat(operations.discover(bob, SERVICE).tools()).hasSize(1);
+        assertThatThrownBy(() -> operations.discover(new RunActor(PROJECT, 99L, BOB), SERVICE))
+            .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("MCP_NOT_ASSIGNED"));
+    }
+
+    private void setServer(boolean enabled) {
+        var server = new McpServer(SERVICE, PROJECT, "Docs", ENDPOINT.toString(), AuthMode.BEARER, enabled, null);
         when(mapper.server(PROJECT, SERVICE, false)).thenReturn(Optional.of(server));
         when(mapper.server(PROJECT, SERVICE, true)).thenReturn(Optional.of(server));
     }
 
-    private void setCredential(Long owner, long id, String token) {
-        var credential = new McpCredential(id, owner, cipher.encrypt(token, id), null, null, false, 1);
-        when(mapper.assignedCredential(SERVICE, owner, AGENT)).thenReturn(Optional.of(credential));
+    private void setCredential(long id, String token) {
+        var credential = new McpCredential(id, cipher.encrypt(token, id), null, null, false, 1);
+        when(mapper.assignedCredential(SERVICE, AGENT)).thenReturn(Optional.of(credential));
         when(remote.list(ENDPOINT, token)).thenReturn(List.of(McpSchema.Tool.builder("docs.read", Map.of("type", "object")).build()));
     }
 }

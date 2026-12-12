@@ -7,7 +7,6 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.mcp.entity.McpServer.Scope;
 import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.mcp.service.McpOAuthClient.Client;
 import qg.qgent.mcp.service.McpOAuthClient.Tokens;
@@ -34,7 +33,7 @@ class McpCredentialsTest {
     @Test
     void storesBothRotatedTokensEncryptedAndUsesAlreadyRenewedTokenForConcurrentRequest() throws Exception {
         McpServer server = server();
-        var expired = new McpCredential(ID, 100L, cipher.encrypt("old-access", ID), cipher.encrypt("old-refresh", ID),
+        var expired = new McpCredential(ID, cipher.encrypt("old-access", ID), cipher.encrypt("old-refresh", ID),
             Instant.now().minusSeconds(30), false, 1);
         when(mapper.lockCredential(ID)).thenReturn(Optional.of(expired));
         var expires = Instant.now().plusSeconds(3600);
@@ -50,7 +49,7 @@ class McpCredentialsTest {
         assertThat(cipher.decrypt(access, ID)).isEqualTo("new-access");
         assertThat(cipher.decrypt(refresh, ID)).isEqualTo("new-refresh");
 
-        when(mapper.lockCredential(ID)).thenReturn(Optional.of(new McpCredential(ID, 100L, access, refresh, expires, false, 1)));
+        when(mapper.lockCredential(ID)).thenReturn(Optional.of(new McpCredential(ID, access, refresh, expires, false, 1)));
         assertThat(credentials.refresh(server, expired, "old-access")).isEqualTo("new-access");
         verify(oauth).refresh(client, "old-refresh");
         verifyNoMoreInteractions(oauth);
@@ -58,7 +57,7 @@ class McpCredentialsTest {
 
     @Test
     void invalidGrantMarksOnlyThatCredentialForReauthorization() throws Exception {
-        var expired = new McpCredential(ID, 100L, cipher.encrypt("access", ID), cipher.encrypt("refresh", ID),
+        var expired = new McpCredential(ID, cipher.encrypt("access", ID), cipher.encrypt("refresh", ID),
             Instant.EPOCH, false, 2);
         when(mapper.lockCredential(ID)).thenReturn(Optional.of(expired));
         when(oauth.refresh(client, "refresh")).thenThrow(McpCredentials.reauthorize());
@@ -68,7 +67,7 @@ class McpCredentialsTest {
     }
 
     private McpServer server() throws Exception {
-        return new McpServer(42L, 2L, "Docs", ENDPOINT.toString(), Scope.PERSONAL, AuthMode.OAUTH, true,
+        return new McpServer(42L, 2L, "Docs", ENDPOINT.toString(), AuthMode.OAUTH, true,
             json.writeValueAsString(client));
     }
 }

@@ -61,7 +61,7 @@ public class McpOAuthFlow {
             ? oauth.discover(URI.create(server.endpoint()), redirectUri, publicUri(CLIENT_METADATA))
             : credentials.client(server);
         if (server.oauthClient() == null) mapper.saveOAuthClient(server.id(), encode(client));
-        var credential = connections.ownerCredential(server, actor);
+        var credential = connections.sharedCredential(server);
         String state = randomValue();
         String verifier = randomValue();
         Start attempt = new Start(projectId, serverId, actor, credential.revision(), verifier, redirectUri);

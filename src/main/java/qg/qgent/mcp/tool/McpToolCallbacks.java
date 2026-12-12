@@ -15,7 +15,6 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.mcp.entity.McpServer;
-import qg.qgent.mcp.entity.McpServer.Scope;
 import qg.qgent.mcp.service.McpOperations;
 import qg.qgent.mcp.service.McpOperations.CredentialVersion;
 import qg.qgent.mcp.service.McpOperations.RunActor;
@@ -64,7 +63,7 @@ public class McpToolCallbacks {
     private ToolCallback tool(RunActor run, McpServer server, CredentialVersion version, McpSchema.Tool tool) {
         String name = toolName(server, tool.name());
         String description = label(server) + "。" + (tool.description() == null ? tool.name() : tool.description())
-            + "。同一服务有项目共享和个人连接时，按用户指定的连接使用，意图不清时先询问用户。";
+            + "。";
         String inputSchema = encode(tool.inputSchema());
         return callback(name, description, inputSchema, arguments -> {
             long startNanos = System.nanoTime();
@@ -127,7 +126,7 @@ public class McpToolCallbacks {
     }
 
     private String label(McpServer server) {
-        return (server.scope() == Scope.SHARED ? "项目共享连接" : "个人连接") + "「" + server.name() + "」";
+        return "项目共享连接" + "「" + server.name() + "」";
     }
 
     private void recordMcpCall(String outcome, long durationNanos) {

@@ -150,6 +150,8 @@ Linux 和 macOS 要把 `.env` 的 `SANDBOX_DOCKER_HOST` 改成 `unix:///var/run/
 
 数据库表只在数据卷第一次初始化时创建。之后 `qgents_schema.sql` 新增了表，要么手动补进库，要么 `docker compose down -v` 重建（会清数据）。
 
+旧版 MCP 表升级时，先停止应用并执行 src/main/resources/db/remove_personal_mcp.sql。该脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
+
 ## 配置 GitHub App
 
 不配也能建项目、聊天、用沙箱，只是不能导入仓库、不能推分支。配一次，团队里所有的项目都在同一份授权下工作。
