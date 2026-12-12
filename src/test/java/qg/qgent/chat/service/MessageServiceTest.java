@@ -362,6 +362,7 @@ class MessageServiceTest {
                         projectId,
                         topicId,
                         Long.valueOf(first.getId()),
+                        first.getSequence(),
                         List.of(agent, user));
         verify(publisher).publishEvent(event);
         verifyNoMoreInteractions(publisher);

@@ -228,6 +228,304 @@ class AgentChatServiceTest {
     }
 
     @Test
+    void appendedMentionsDuringToolExecutionWaitForToolsAndConsumeOnceInSequenceOrderWithSenders()
+            throws Exception {
+        Long actor = TestIds.next(),
+                colleagueA = TestIds.next(),
+                colleagueB = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next();
+        CountDownLatch toolStarted = new CountDownLatch(1);
+        CountDownLatch releaseTool = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean toolInterrupted =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger modelCalls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            if (modelCalls.incrementAndGet() == 1) {
+                                return toolCall("search_chat_history", "{\"query\":\"登录\"}");
+                            }
+                            return reply("已按补充要求完成登录接口");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        when(fixture.history().searchChatHistory(actor, project, topic, "登录", 10))
+                .thenAnswer(
+                        invocation -> {
+                            toolStarted.countDown();
+                            await(releaseTool);
+                            toolInterrupted.set(Thread.currentThread().isInterrupted());
+                            return new ChatHistoryService.SearchResult(List.of(), false);
+                        });
+        MessageSentEvent laterSeq =
+                new MessageSentEvent(colleagueB, project, topic, TestIds.next(), 12L, List.of());
+        MessageSentEvent earlierSeq =
+                new MessageSentEvent(colleagueA, project, topic, TestIds.next(), 11L, List.of());
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var running =
+                    executor.submit(
+                            () ->
+                                    fixture.service()
+                                            .replyToMention(
+                                                    fixture.event(), fixture.agentId(), "先实现登录接口"));
+            assertTrue(toolStarted.await(5, TimeUnit.SECONDS));
+
+            // 刻意乱序投递（先 12 后 11），验证按消息 sequenceNo 排序并在工具完成后一次消费。
+            fixture.service().replyToMention(laterSeq, fixture.agentId(), "顺便加审计日志");
+            fixture.service().replyToMention(earlierSeq, fixture.agentId(), "错误码改成 401");
+            // 同一消息重复投递只消费一次。
+            fixture.service().replyToMention(earlierSeq, fixture.agentId(), "错误码改成 401");
+
+            assertThat(modelCalls.get()).isEqualTo(1);
+            releaseTool.countDown();
+            running.get(5, TimeUnit.SECONDS);
+        }
+
+        assertFalse(toolInterrupted.get());
+        assertThat(requests).hasSize(2);
+        verify(fixture.runs(), times(1))
+                .startRoot(any(), any(), any(), any(), any(), any());
+        List<ModelMessage> secondRoundMessages = requests.get(1).messages();
+        List<String> appendedTexts =
+                secondRoundMessages.stream()
+                        .skip(2)
+                        .filter(ModelMessage.UserMessage.class::isInstance)
+                        .map(AgentChatServiceTest::text)
+                        .toList();
+        assertThat(appendedTexts).hasSize(1);
+        String appended = appendedTexts.getFirst();
+        assertThat(appended)
+                .contains("USER " + colleagueA)
+                .contains("错误码改成 401")
+                .contains("USER " + colleagueB)
+                .contains("顺便加审计日志");
+        assertThat(appended.indexOf("错误码改成 401"))
+                .isLessThan(appended.indexOf("顺便加审计日志"));
+        assertThat(appended.indexOf("错误码改成 401"))
+                .isEqualTo(appended.lastIndexOf("错误码改成 401"));
+    }
+
+    @Test
+    void mentionArrivingDuringFinalResponseIsConsumedBeforeFinishing() throws Exception {
+        Long actor = TestIds.next(),
+                colleague = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next();
+        CountDownLatch firstModelStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstModel = new CountDownLatch(1);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            if (calls.incrementAndGet() == 1) {
+                                firstModelStarted.countDown();
+                                await(releaseFirstModel);
+                                return reply("初版完成");
+                            }
+                            return reply("已补充邮箱登录");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        MessageSentEvent followUp =
+                new MessageSentEvent(colleague, project, topic, TestIds.next(), 20L, List.of());
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var running =
+                    executor.submit(
+                            () ->
+                                    fixture.service()
+                                            .replyToMention(
+                                                    fixture.event(), fixture.agentId(), "实现登录"));
+            assertTrue(firstModelStarted.await(5, TimeUnit.SECONDS));
+            fixture.service().replyToMention(followUp, fixture.agentId(), "还要支持邮箱登录");
+            releaseFirstModel.countDown();
+            running.get(5, TimeUnit.SECONDS);
+        }
+
+        assertThat(requests).hasSize(2);
+        verify(fixture.runs(), times(1))
+                .startRoot(any(), any(), any(), any(), any(), any());
+        verify(fixture.messages(), times(1))
+                .sendAsAgent(
+                        eq(fixture.agentId()),
+                        eq(topic),
+                        argThat(req -> "已补充邮箱登录".equals(req.getContent().get("text"))));
+    }
+
+    @Test
+    void mentionArrivingDuringFinishingStartsFreshIndependentRunExactlyOnce() throws Exception {
+        Long actor = TestIds.next(),
+                colleague = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next();
+        CountDownLatch finishingStarted = new CountDownLatch(1);
+        CountDownLatch releaseFinishing = new CountDownLatch(1);
+        AtomicInteger modelCalls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = modelCalls.incrementAndGet();
+                            return reply(n == 1 ? "第一轮完成" : "第二轮完成");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        TopicEntity topicEntity = new TopicEntity();
+        topicEntity.setId(topic);
+        topicEntity.setProjectId(project);
+        topicEntity.setName("登录讨论");
+        when(fixture.groups().requireTopic(project, topic, colleague)).thenReturn(topicEntity);
+        when(fixture.history().recentMessages(colleague, project, topic, 30))
+                .thenReturn(
+                        List.of(
+                                new ContextMessage(
+                                        1L, "TEXT", "AGENT", fixture.agentId().toString(), "第一轮完成")));
+        AtomicInteger rootStarts = new AtomicInteger();
+        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            rootStarts.incrementAndGet();
+                            AgentRunEntity entity = new AgentRunEntity();
+                            entity.setId(TestIds.next());
+                            entity.setProjectId(invocation.getArgument(1));
+                            entity.setAgentId(invocation.getArgument(0));
+                            entity.setTopicId(invocation.getArgument(2));
+                            entity.setTriggerMessageId(invocation.getArgument(3));
+                            entity.setCreatedBy(invocation.getArgument(4));
+                            entity.setStatus(RunStatus.RUNNING);
+                            entity.setRounds(0);
+                            entity.setPromptTokens(0L);
+                            entity.setCachedTokens(0L);
+                            return entity;
+                        });
+        AtomicInteger finishCalls = new AtomicInteger();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            AgentRunEntity run = invocation.getArgument(0);
+                            run.setStatus(invocation.getArgument(1, RunStatus.class));
+                            run.setResult(invocation.getArgument(2));
+                            if (finishCalls.incrementAndGet() == 1) {
+                                finishingStarted.countDown();
+                                await(releaseFinishing);
+                            }
+                            return null;
+                        })
+                .when(fixture.runs())
+                .finishRoot(any(), any(), any(), anyInt());
+
+        Long secondMessageId = TestIds.next();
+        MessageSentEvent duringFinish =
+                new MessageSentEvent(colleague, project, topic, secondMessageId, 25L, List.of());
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first =
+                    executor.submit(
+                            () ->
+                                    fixture.service()
+                                            .replyToMention(
+                                                    fixture.event(), fixture.agentId(), "第一轮任务"));
+            assertTrue(finishingStarted.await(5, TimeUnit.SECONDS));
+            fixture.service().replyToMention(duringFinish, fixture.agentId(), "再加一个退出接口");
+            assertThat(rootStarts.get()).isEqualTo(1);
+            releaseFinishing.countDown();
+            first.get(5, TimeUnit.SECONDS);
+        }
+
+        assertThat(rootStarts.get()).isEqualTo(2);
+        assertThat(modelCalls.get()).isEqualTo(2);
+        verify(fixture.runs())
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, colleague, "再加一个退出接口");
+        verify(fixture.messages(), times(2)).sendAsAgent(eq(fixture.agentId()), eq(topic), any());
+    }
+
+    @Test
+    void mentionAfterCompletionStartsFreshIndependentRunWithUpdatedTopicContext() {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            return reply(calls.incrementAndGet() == 1 ? "接口设计完成" : "已按设计实现");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+
+        fixture.service().replyToMention(fixture.event(), fixture.agentId(), "先设计接口");
+
+        when(fixture.history().recentMessages(actor, project, topic, 30))
+                .thenReturn(
+                        List.of(
+                                new ContextMessage(
+                                        2L, "TEXT", "AGENT", fixture.agentId().toString(), "接口设计完成")));
+        Long secondMessageId = TestIds.next();
+        MessageSentEvent next =
+                new MessageSentEvent(actor, project, topic, secondMessageId, 3L, List.of());
+
+        fixture.service().replyToMention(next, fixture.agentId(), "按刚才的设计实现");
+
+        assertThat(requests).hasSize(2);
+        verify(fixture.runs(), times(2))
+                .startRoot(any(), any(), any(), any(), any(), any());
+        verify(fixture.runs())
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "按刚才的设计实现");
+        String secondPrompt = text(requests.get(1).messages().get(1));
+        assertThat(secondPrompt).contains("接口设计完成").contains("按刚才的设计实现");
+    }
+
+    @Test
+    void queuedMentionSurvivesFailedRunAndStartsNextIndependentRun() throws Exception {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            if (calls.incrementAndGet() == 1) {
+                                firstStarted.countDown();
+                                await(releaseFirst);
+                                throw new IllegalStateException("临时模型异常");
+                            }
+                            return reply("恢复后完成");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        Long secondMessageId = TestIds.next();
+        MessageSentEvent followUp =
+                new MessageSentEvent(actor, project, topic, secondMessageId, 9L, List.of());
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first =
+                    executor.submit(
+                            () ->
+                                    fixture.service()
+                                            .replyToMention(
+                                                    fixture.event(), fixture.agentId(), "第一次任务"));
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+            fixture.service().replyToMention(followUp, fixture.agentId(), "第二次任务");
+            releaseFirst.countDown();
+            first.get(5, TimeUnit.SECONDS);
+        }
+
+        verify(fixture.runs(), times(2))
+                .startRoot(any(), any(), any(), any(), any(), any());
+        verify(fixture.runs())
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "第二次任务");
+        verify(fixture.messages())
+                .sendAsAgent(
+                        eq(fixture.agentId()),
+                        eq(topic),
+                        argThat(req -> "恢复后完成".equals(req.getContent().get("text"))));
+    }
+
+    @Test
     void runTaskExecutesWithoutPostingChatMessageAndReturnsMetrics() {
         Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
         ModelClient model = model();
