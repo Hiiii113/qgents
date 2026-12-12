@@ -53,6 +53,8 @@ import qg.qgent.workspace.tool.WorkspaceTools;
 
 import java.util.*;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Starts the run of one project Agent and coordinates its temporary, one-level child conversations.
@@ -99,6 +101,13 @@ public class AgentChatService {
     private final Executor childExecutor;
     private final int maxSubagents;
     private final HarnessMetrics metrics;
+    private final Map<TopicAgent, MentionOwner> mentionOwners = new ConcurrentHashMap<>();
+
+    private record TopicAgent(Long topicId, Long agentId) {}
+    private static final class MentionOwner {
+        private final ReentrantLock lock = new ReentrantLock(true);
+        private int users;
+    }
 
     public AgentChatService(
         GitHubCapability github,
@@ -212,9 +221,21 @@ public class AgentChatService {
      * Runs one conversation for a committed @Agent message and replies as that same Agent.
      */
     public void replyToMention(MessageSentEvent event, Long agentId, String instruction) {
-        reply(
-            new TaskRun(agentId, event.projectId(), event.topicId(), event.actor(), event.messageId(), false),
-            instruction);
+        TopicAgent key = new TopicAgent(event.topicId(), agentId);
+        MentionOwner owner = mentionOwners.compute(key, (ignored, current) -> {
+            MentionOwner selected = current == null ? new MentionOwner() : current;
+            selected.users++;
+            return selected;
+        });
+        owner.lock.lock();
+        try {
+            reply(
+                new TaskRun(agentId, event.projectId(), event.topicId(), event.actor(), event.messageId(), false),
+                instruction);
+        } finally {
+            owner.lock.unlock();
+            mentionOwners.compute(key, (ignored, current) -> --current.users == 0 ? null : current);
+        }
     }
 
     /**

@@ -147,6 +147,87 @@ class AgentChatServiceTest {
     }
 
     @Test
+    void mentionsForTheSameTopicAndAgentDoNotRunAtTheSameTime() throws Exception {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                await(releaseFirst);
+            } else {
+                secondStarted.countDown();
+            }
+            return reply("完成");
+        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        MessageSentEvent next = new MessageSentEvent(actor, project, topic, TestIds.next(), List.of());
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> fixture.service().replyToMention(fixture.event(), fixture.agentId(), "第一条"));
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+            var second = executor.submit(() -> fixture.service().replyToMention(next, fixture.agentId(), "第二条"));
+            try {
+                assertFalse(secondStarted.await(300, TimeUnit.MILLISECONDS));
+            } finally {
+                releaseFirst.countDown();
+            }
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void differentTopicOrAgentCanRunWhileAnAgentIsBusy() throws Exception {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        Long otherTopic = TestIds.next(), otherAgent = TestIds.next();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch othersStarted = new CountDownLatch(2);
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                await(releaseFirst);
+            } else {
+                othersStarted.countDown();
+            }
+            return reply("完成");
+        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        AgentEntity agent = new AgentEntity();
+        agent.setId(otherAgent);
+        agent.setName("前端 Agent");
+        agent.setStatus(AgentEntity.STATUS_ACTIVE);
+        when(fixture.agents().requireActiveProjectAgent(project, otherAgent)).thenReturn(agent);
+        TopicEntity other = new TopicEntity();
+        other.setId(otherTopic);
+        other.setProjectId(project);
+        other.setName("另一话题");
+        when(fixture.groups().requireTopic(project, otherTopic, actor)).thenReturn(other);
+        when(fixture.history().recentMessages(actor, project, otherTopic, 30)).thenReturn(List.of());
+        MessageSentEvent otherEvent = new MessageSentEvent(actor, project, otherTopic, TestIds.next(), List.of());
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> fixture.service().replyToMention(fixture.event(), fixture.agentId(), "第一条"));
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+            var second = executor.submit(() -> fixture.service().replyToMention(fixture.event(), otherAgent, "第二条"));
+            var third = executor.submit(() -> fixture.service().replyToMention(otherEvent, fixture.agentId(), "第三条"));
+            try {
+                assertTrue(othersStarted.await(5, TimeUnit.SECONDS));
+            } finally {
+                releaseFirst.countDown();
+            }
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            third.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void runTaskExecutesWithoutPostingChatMessageAndReturnsMetrics() {
         Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
         ModelClient model = model();

@@ -2,7 +2,7 @@ package qg.qgent.harness.integration;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Async;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -15,6 +15,8 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.runtime.AgentChatService;
 
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 将已提交的 Agent 提及适配为 Harness 运行；普通聊天和用户提及不调用模型。
@@ -27,12 +29,15 @@ public class MessageSentListener {
     private final AgentChatService agentChatService;
     private final MessageService messageService;
     private final TopicService groupService;
+    private final Executor topicAgentExecutor;
 
     public MessageSentListener(
         MessageMapper messageMapper,
         AgentChatService agentChatService,
         MessageService messageService,
-        TopicService groupService) {
+        TopicService groupService,
+        @Qualifier("topicAgentExecutor") Executor topicAgentExecutor) {
+        this.topicAgentExecutor = topicAgentExecutor;
         this.messageMapper = messageMapper;
         this.agentChatService = agentChatService;
         this.messageService = messageService;
@@ -40,11 +45,10 @@ public class MessageSentListener {
     }
 
     /**
-     * 消息提交后异步执行，不占用发送消息的请求线程。
+     * 消息提交后分发，每个 Agent 的运行独立执行。
      * <p>
      * 每个被 @ 且在当前Topic 内的 Agent 各自启动一轮运行；重复提及同一 Agent 只启动一次。
      */
-    @Async("agentExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onMessageSent(MessageSentEvent event) {
         Long messageId = event.messageId();
@@ -70,12 +74,21 @@ public class MessageSentListener {
             List<Long> groupAgentIds = groupService.groupAgentIds(event.topicId());
             agentIds.stream()
                 .filter(groupAgentIds::contains)
-                .forEach(agentId -> runOne(event, agentId, instruction));
+                .forEach(agentId -> dispatch(event, agentId, instruction));
         } catch (RuntimeException e) {
             log.warn(
                 "message sent post-processing skipped, messageId={}: {}",
                 messageId,
                 e.getMessage());
+        }
+    }
+
+    private void dispatch(MessageSentEvent event, Long agentId, String instruction) {
+        try {
+            topicAgentExecutor.execute(() -> runOne(event, agentId, instruction));
+        } catch (RejectedExecutionException exception) {
+            log.warn("agent executor rejected dispatch; running on caller thread", exception);
+            runOne(event, agentId, instruction);
         }
     }
 

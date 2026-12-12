@@ -19,7 +19,7 @@ class MessageSentListenerTest {
     private final MessageService messageService = mock(MessageService.class);
     private final TopicService groupService = mock(TopicService.class);
     private final MessageSentListener listener =
-            new MessageSentListener(messages, agents, messageService, groupService);
+            new MessageSentListener(messages, agents, messageService, groupService, Runnable::run);
 
     @Test
     void ordinaryMessagesDoNotStartAgents() {
