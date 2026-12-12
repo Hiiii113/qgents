@@ -303,14 +303,28 @@ public class AgentChatService {
         Outcome outcome = runTask(task, instruction, slotKey);
         MessageSendRequest reply = new MessageSendRequest();
         reply.setType("TEXT");
-        reply.setContent(Map.of("text", outcome.text()));
         reply.setReplyToId(task.triggerMessageId());
         reply.setClientMessageId("qgent-reply:" + outcome.runId());
         if (task.direct()) {
+            reply.setContent(Map.of("text", outcome.text()));
             messages.replyInConversation(task.agentId(), task.topicId(), reply);
-        } else {
-            messages.sendAsAgent(task.agentId(), task.topicId(), reply);
+            return;
         }
+        String text = outcome.text();
+        if (outcome.status() == RunStatus.SUCCEEDED && text != null && text.contains("<@")) {
+            TopicReplyMentions.Resolved resolved =
+                TopicReplyMentions.resolve(
+                    text, briefing.topicMembers(task.actorId(), task.projectId(), task.topicId()));
+            reply.setContent(Map.of("text", resolved.text()));
+            if (!resolved.mentions().isEmpty()) {
+                reply.setMentions(resolved.mentions());
+                messages.sendAsAgent(task.agentId(), task.topicId(), task.actorId(), reply);
+                return;
+            }
+        } else {
+            reply.setContent(Map.of("text", text));
+        }
+        messages.sendAsAgent(task.agentId(), task.topicId(), reply);
     }
 
     /**
