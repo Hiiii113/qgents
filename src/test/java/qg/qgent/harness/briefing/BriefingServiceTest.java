@@ -268,7 +268,7 @@ class BriefingServiceTest {
                 .contains("edit_memory(scope=group)", "search_chat_history");
         assertThat(service.systemPrompt(agent, Scope.ROOT, true, true))
                 .doesNotContain("项目记忆更新前", "当前群记忆由后台")
-                .contains("这是一对一私聊", "read_memory(scope=group) 须指定目标 groupId");
+                .contains("这是一对一私聊", "这里没有群记忆");
     }
 
     @Test

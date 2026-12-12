@@ -10,13 +10,11 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import qg.qgent.chat.dto.ContextMessage;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.harness.tool.ToolRegistry;
 
 class ChatHistorySearchToolTest {
     private final ChatHistoryService history = mock(ChatHistoryService.class);
-    private final CrossGroupAccessService access = mock(CrossGroupAccessService.class);
-    private final ChatHistorySearchTool tool = new ChatHistorySearchTool(history, access, 1L, 2L, 3L, 4L);
+    private final ChatHistorySearchTool tool = new ChatHistorySearchTool(history, 1L, 2L, 3L);
 
     @Test
     void returnsTheRequestedNumberOfBoundedDigestsAndForwardsServiceTruncation() {
@@ -24,34 +22,33 @@ class ChatHistorySearchToolTest {
         for (int i = 0; i < 12; i++) messages.add(new ContextMessage((long) i, "TEXT", "USER", "u", "x".repeat(240)));
         when(history.searchChatHistory(1L, 2L, 3L, "登录", 50))
             .thenReturn(new ChatHistoryService.SearchResult(messages, false));
-        var result = tool.searchChatHistory("登录", null, 50);
+        var result = tool.searchChatHistory("登录", 50);
         assertThat(result).containsEntry("ok", true).doesNotContainKey("truncated");
         assertThat((List<?>) result.get("messages")).hasSize(12);
         assertThat((String) ((Map<?, ?>) ((List<?>) result.get("messages")).getFirst()).get("text")).hasSize(203).endsWith("...");
-        verifyNoInteractions(access);
         when(history.searchChatHistory(1L, 2L, 3L, "登录", 10))
             .thenReturn(new ChatHistoryService.SearchResult(messages.subList(0, 10), true));
-        var clipped = tool.searchChatHistory("登录", null, null);
+        var clipped = tool.searchChatHistory("登录", null);
         assertThat((List<?>) clipped.get("messages")).hasSize(10);
         assertThat(clipped).containsEntry("truncated", true);
     }
 
     @Test
     void blankQueryDoesNotQueryService() {
-        assertThat(tool.searchChatHistory(" ", null, null)).containsEntry("errorCode", "CHAT_HISTORY_QUERY_REQUIRED");
-        verifyNoInteractions(history, access);
+        assertThat(tool.searchChatHistory(" ", null)).containsEntry("errorCode", "CHAT_HISTORY_QUERY_REQUIRED");
+        verifyNoInteractions(history);
     }
 
     @Test
     void everySearchQueriesFreshHistoryAndLimitsAreBounded() {
         when(history.searchChatHistory(1L, 2L, 3L, "key", 10))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
-        assertThat(tool.searchChatHistory("key", null, null)).containsEntry("ok", true);
-        assertThat(tool.searchChatHistory("key", null, null)).containsEntry("ok", true);
+        assertThat(tool.searchChatHistory("key", null)).containsEntry("ok", true);
+        assertThat(tool.searchChatHistory("key", null)).containsEntry("ok", true);
         verify(history, times(2)).searchChatHistory(1L, 2L, 3L, "key", 10);
         when(history.searchChatHistory(1L, 2L, 3L, "key", 50))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
-        tool.searchChatHistory("key", null, 500);
+        tool.searchChatHistory("key", 500);
         verify(history).searchChatHistory(1L, 2L, 3L, "key", 50);
     }
 
@@ -64,7 +61,7 @@ class ChatHistorySearchToolTest {
         var json = new ObjectMapper();
         var registry = new ToolRegistry(json);
         registry.register(tool);
-        assertThat(registry.callbacks()).extracting(callback -> callback.name()).containsExactlyInAnyOrder("list_groups", "search_chat_history", "read_chat_message");
+        assertThat(registry.callbacks()).extracting(callback -> callback.name()).containsExactlyInAnyOrder("search_chat_history", "read_chat_message");
         String output = registry.callbacks().stream().filter(callback -> callback.name().equals("read_chat_message")).findFirst().orElseThrow().call("{\"messageId\":\"5\"}");
         var result = json.readTree(output);
         assertThat(result.at("/ok").asBoolean()).isTrue();

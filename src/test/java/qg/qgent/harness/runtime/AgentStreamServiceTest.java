@@ -152,7 +152,7 @@ class AgentStreamServiceTest {
     @CsvSource({
         "run_command,running command…",
         "read_memory,正在查找记忆…", "search_chat_history,正在查找记忆…",
-        "read_chat_message,正在查找记忆…", "list_groups,正在查找记忆…",
+        "read_chat_message,正在查找记忆…",
         "edit_memory,正在更新记忆…", "write_memory,正在更新记忆…",
         "read_file,正在查看文件…", "read_attachment,正在查看文件…", "activate_skill,正在查看文件…",
         "write_file,正在修改文件…", "edit_file,正在修改文件…",
