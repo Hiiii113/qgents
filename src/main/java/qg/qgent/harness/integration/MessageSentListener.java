@@ -71,10 +71,20 @@ public class MessageSentListener {
                 return;
             }
             String instruction = messageService.agentInstruction(message);
+            MessageSentEvent enriched =
+                event.sequenceNo() != null || message.getSequenceNo() == null
+                    ? event
+                    : new MessageSentEvent(
+                        event.actor(),
+                        event.projectId(),
+                        event.topicId(),
+                        event.messageId(),
+                        message.getSequenceNo(),
+                        event.mentions());
             List<Long> groupAgentIds = groupService.groupAgentIds(event.topicId());
             agentIds.stream()
                 .filter(groupAgentIds::contains)
-                .forEach(agentId -> dispatch(event, agentId, instruction));
+                .forEach(agentId -> dispatch(enriched, agentId, instruction));
         } catch (RuntimeException e) {
             log.warn(
                 "message sent post-processing skipped, messageId={}: {}",

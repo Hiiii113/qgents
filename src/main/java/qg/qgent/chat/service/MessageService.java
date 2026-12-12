@@ -374,7 +374,12 @@ public class MessageService {
             // 仅新建用户消息触发提及处理；幂等返回不重复通知或启动 Agent。
             eventPublisher.publishEvent(
                 new MessageSentEvent(
-                    authorUserId, projectId, topicId, message.getId(), mentions));
+                    authorUserId,
+                    projectId,
+                    topicId,
+                    message.getId(),
+                    message.getSequenceNo(),
+                    mentions));
         }
         return views.assemble(List.of(message), projectId).getFirst();
     }

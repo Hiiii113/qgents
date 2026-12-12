@@ -337,6 +337,20 @@ public class AgentLoop {
                         conversation.appendAll(completedWork);
                         continue;
                     }
+                    if (round < maxRounds) {
+                        List<ModelMessage> lateUpdates = updates.tryFinishOrDrain();
+                        if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
+                            return new Result(
+                                false,
+                                "Agent 运行已取消",
+                                round,
+                                snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                        }
+                        if (!lateUpdates.isEmpty()) {
+                            conversation.appendAll(lateUpdates);
+                            continue;
+                        }
+                    }
                     return new Result(
                         true,
                         text,
@@ -622,6 +636,13 @@ public class AgentLoop {
         List<ModelMessage> drain();
 
         List<ModelMessage> awaitNext();
+
+        /**
+         * 准备结束运行时原子检查是否还有并发到达的更新；无更新时可由实现方提交“进入收尾”状态。
+         */
+        default List<ModelMessage> tryFinishOrDrain() {
+            return drain();
+        }
     }
 
     /**

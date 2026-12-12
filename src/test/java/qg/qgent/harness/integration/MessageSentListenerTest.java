@@ -89,6 +89,32 @@ class MessageSentListenerTest {
         verifyNoInteractions(agents);
     }
 
+    @Test
+    void forwardsPersistedSequenceNoToAgentDispatch() {
+        Long agentId = TestIds.next();
+        MessageSentEvent event = event(List.of(mention(agentId)));
+        MessageEntity message = new MessageEntity();
+        message.setSequenceNo(42L);
+        message.setContent("{\"text\":\"补充要求\"}");
+        when(messages.selectById(event.messageId())).thenReturn(message);
+        when(messageService.agentInstruction(message)).thenReturn("补充要求");
+        when(groupService.groupAgentIds(event.topicId())).thenReturn(List.of(agentId));
+
+        listener.onMessageSent(event);
+
+        verify(agents)
+                .replyToMention(
+                        new MessageSentEvent(
+                                event.actor(),
+                                event.projectId(),
+                                event.topicId(),
+                                event.messageId(),
+                                42L,
+                                event.mentions()),
+                        agentId,
+                        "补充要求");
+    }
+
     private Mention mention(Long agentId) {
         Mention mention = new Mention();
         mention.setType("AGENT");

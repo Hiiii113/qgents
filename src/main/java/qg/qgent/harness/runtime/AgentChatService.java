@@ -52,9 +52,11 @@ import qg.qgent.workspace.service.WorkspaceService;
 import qg.qgent.workspace.tool.WorkspaceTools;
 
 import java.util.*;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Starts the run of one project Agent and coordinates its temporary, one-level child conversations.
@@ -101,12 +103,32 @@ public class AgentChatService {
     private final Executor childExecutor;
     private final int maxSubagents;
     private final HarnessMetrics metrics;
-    private final Map<TopicAgent, MentionOwner> mentionOwners = new ConcurrentHashMap<>();
+    private final Map<TopicAgent, MentionSlot> mentionSlots = new ConcurrentHashMap<>();
+    private final AtomicLong mentionArrivalSeq = new AtomicLong();
 
     private record TopicAgent(Long topicId, Long agentId) {}
-    private static final class MentionOwner {
-        private final ReentrantLock lock = new ReentrantLock(true);
-        private int users;
+
+    private enum SlotState {
+        RUNNING,
+        FINISHING
+    }
+
+    private record PendingMention(
+        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder) {
+        private static final Comparator<PendingMention> ORDER =
+            Comparator.comparing(
+                    (PendingMention m) -> m.event().sequenceNo(),
+                    Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparingLong(PendingMention::arrivalOrder);
+    }
+
+    private static final class MentionSlot {
+        private SlotState state = SlotState.RUNNING;
+        private final Set<Long> seenMessageIds = new HashSet<>();
+        private final PriorityQueue<PendingMention> inRunQueue =
+            new PriorityQueue<>(PendingMention.ORDER);
+        private final PriorityQueue<PendingMention> nextRunQueue =
+            new PriorityQueue<>(PendingMention.ORDER);
     }
 
     public AgentChatService(
@@ -222,19 +244,40 @@ public class AgentChatService {
      */
     public void replyToMention(MessageSentEvent event, Long agentId, String instruction) {
         TopicAgent key = new TopicAgent(event.topicId(), agentId);
-        MentionOwner owner = mentionOwners.compute(key, (ignored, current) -> {
-            MentionOwner selected = current == null ? new MentionOwner() : current;
-            selected.users++;
-            return selected;
-        });
-        owner.lock.lock();
-        try {
-            reply(
-                new TaskRun(agentId, event.projectId(), event.topicId(), event.actor(), event.messageId(), false),
-                instruction);
-        } finally {
-            owner.lock.unlock();
-            mentionOwners.compute(key, (ignored, current) -> --current.users == 0 ? null : current);
+        PendingMention incoming =
+            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
+        if (!claimOrEnqueue(key, incoming)) {
+            return;
+        }
+        PendingMention current = incoming;
+        while (current != null) {
+            RuntimeException failure = null;
+            try {
+                reply(
+                    new TaskRun(
+                        current.agentId(),
+                        current.event().projectId(),
+                        current.event().topicId(),
+                        current.event().actor(),
+                        current.event().messageId(),
+                        false),
+                    current.instruction(),
+                    key);
+            } catch (RuntimeException exception) {
+                failure = exception;
+            }
+            beginFinishing(key);
+            PendingMention next = nextRunOrRelease(key);
+            if (failure != null) {
+                if (next == null) throw failure;
+                log.warn(
+                    "topic agent run failed before queued follow-up, topicId={}, agentId={}, messageId={}: {}",
+                    current.event().topicId(),
+                    current.agentId(),
+                    current.event().messageId(),
+                    failure.getMessage());
+            }
+            current = next;
         }
     }
 
@@ -250,11 +293,12 @@ public class AgentChatService {
                 event.actor(),
                 event.messageId(),
                 true),
-            instruction);
+            instruction,
+            null);
     }
 
-    private void reply(TaskRun task, String instruction) {
-        Outcome outcome = runTask(task, instruction);
+    private void reply(TaskRun task, String instruction, TopicAgent slotKey) {
+        Outcome outcome = runTask(task, instruction, slotKey);
         MessageSendRequest reply = new MessageSendRequest();
         reply.setType("TEXT");
         reply.setContent(Map.of("text", outcome.text()));
@@ -271,6 +315,10 @@ public class AgentChatService {
      * 共享运行入口：供聊天适配层与离线评测共用，只负责执行并收尾根运行，不向聊天投递回复消息。
      */
     public Outcome runTask(TaskRun task, String instruction) {
+        return runTask(task, instruction, null);
+    }
+
+    private Outcome runTask(TaskRun task, String instruction, TopicAgent slotKey) {
         // 未启用或不属于本项目的 Agent 不产生运行，也不产生回复。
         AgentEntity agent = agents.requireActiveProjectAgent(task.projectId(), task.agentId());
         boolean projectAdmin = access.isProjectAdmin(task.projectId(), task.actorId());
@@ -332,13 +380,15 @@ public class AgentChatService {
                     List.of(user));
             ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
+            AgentLoop.UpdateSource updateSource =
+                slotKey == null ? children.updates() : combinedUpdates(children.updates(), slotKey);
             AgentLoop.Result result =
                 loop.run(
                     root.getId(),
                     conversation,
                     () -> callbacks(work, execution, tools),
                     work::isCancelled,
-                    children.updates(),
+                    updateSource,
                     sink);
             status = result.success() ? RunStatus.SUCCEEDED : RunStatus.FAILED;
             resultText = result.text();
@@ -356,6 +406,7 @@ public class AgentChatService {
                 root.addMetrics(failure.snapshot().metrics(), loop.modelName());
             }
         } finally {
+            if (slotKey != null) beginFinishing(slotKey);
             RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
             metrics.runFinished(
                 true,
@@ -439,6 +490,144 @@ public class AgentChatService {
                 actor, projectId, topicId, agentId, scope, direct, triggerMessageId)
             + "\n当前任务：\n"
             + instruction;
+    }
+
+    private boolean claimOrEnqueue(TopicAgent key, PendingMention mention) {
+        AtomicBoolean claimed = new AtomicBoolean();
+        mentionSlots.compute(
+            key,
+            (ignored, current) -> {
+                if (current == null) {
+                    MentionSlot slot = new MentionSlot();
+                    if (mention.event().messageId() != null) {
+                        slot.seenMessageIds.add(mention.event().messageId());
+                    }
+                    claimed.set(true);
+                    return slot;
+                }
+                if (mention.event().messageId() != null
+                    && !current.seenMessageIds.add(mention.event().messageId())) {
+                    return current;
+                }
+                if (current.state == SlotState.RUNNING) {
+                    current.inRunQueue.add(mention);
+                } else {
+                    current.nextRunQueue.add(mention);
+                }
+                return current;
+            });
+        return claimed.get();
+    }
+
+    private AgentLoop.UpdateSource combinedUpdates(
+        AgentLoop.UpdateSource childUpdates, TopicAgent slotKey) {
+        return new AgentLoop.UpdateSource() {
+            @Override
+            public List<ModelMessage> drain() {
+                List<ModelMessage> combined = new ArrayList<>(childUpdates.drain());
+                combined.addAll(drainInRunMentions(slotKey));
+                return combined;
+            }
+
+            @Override
+            public List<ModelMessage> awaitNext() {
+                return childUpdates.awaitNext();
+            }
+
+            @Override
+            public List<ModelMessage> tryFinishOrDrain() {
+                List<ModelMessage> childMessages = childUpdates.drain();
+                if (!childMessages.isEmpty()) {
+                    List<ModelMessage> combined = new ArrayList<>(childMessages);
+                    combined.addAll(drainInRunMentions(slotKey));
+                    return combined;
+                }
+                return tryFinishOrDrainMentions(slotKey);
+            }
+        };
+    }
+
+    private List<ModelMessage> drainInRunMentions(TopicAgent key) {
+        List<PendingMention> drained = new ArrayList<>();
+        mentionSlots.computeIfPresent(
+            key,
+            (ignored, slot) -> {
+                while (!slot.inRunQueue.isEmpty()) {
+                    drained.add(slot.inRunQueue.poll());
+                }
+                return slot;
+            });
+        return formatAppendedMentions(drained);
+    }
+
+    private List<ModelMessage> tryFinishOrDrainMentions(TopicAgent key) {
+        List<PendingMention> drained = new ArrayList<>();
+        mentionSlots.computeIfPresent(
+            key,
+            (ignored, slot) -> {
+                if (slot.state != SlotState.RUNNING) return slot;
+                if (!slot.inRunQueue.isEmpty()) {
+                    while (!slot.inRunQueue.isEmpty()) {
+                        drained.add(slot.inRunQueue.poll());
+                    }
+                    return slot;
+                }
+                slot.state = SlotState.FINISHING;
+                return slot;
+            });
+        return formatAppendedMentions(drained);
+    }
+
+    private void beginFinishing(TopicAgent key) {
+        mentionSlots.computeIfPresent(
+            key,
+            (ignored, slot) -> {
+                if (slot.state == SlotState.RUNNING) {
+                    slot.state = SlotState.FINISHING;
+                    while (!slot.inRunQueue.isEmpty()) {
+                        slot.nextRunQueue.add(slot.inRunQueue.poll());
+                    }
+                }
+                return slot;
+            });
+    }
+
+    private PendingMention nextRunOrRelease(TopicAgent key) {
+        AtomicReference<PendingMention> next = new AtomicReference<>();
+        mentionSlots.computeIfPresent(
+            key,
+            (ignored, slot) -> {
+                if (slot.nextRunQueue.isEmpty()) {
+                    return null;
+                }
+                PendingMention first = slot.nextRunQueue.poll();
+                while (!slot.nextRunQueue.isEmpty()) {
+                    slot.inRunQueue.add(slot.nextRunQueue.poll());
+                }
+                slot.state = SlotState.RUNNING;
+                next.set(first);
+                return slot;
+            });
+        return next.get();
+    }
+
+    private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {
+        if (mentions.isEmpty()) return List.of();
+        StringBuilder text = new StringBuilder("运行期间收到新的 @ 提及消息（按发送顺序）：\n");
+        for (PendingMention mention : mentions) {
+            if (mention.event().sequenceNo() != null) {
+                text.append('[').append(mention.event().sequenceNo()).append("] ");
+            }
+            text.append(mentionSenderLabel(mention.event()))
+                .append('：')
+                .append(mention.instruction())
+                .append('\n');
+        }
+        return List.of(new ModelMessage.UserMessage(text.toString()));
+    }
+
+    private String mentionSenderLabel(MessageSentEvent event) {
+        return event.actor() == null ? "USER" : "USER " + event.actor();
     }
 
     private String answer(AgentRunEntity root) {
