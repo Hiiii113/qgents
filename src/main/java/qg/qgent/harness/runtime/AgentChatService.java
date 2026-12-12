@@ -18,7 +18,6 @@ import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.event.DirectMessageSentEvent;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.tool.ChatHistorySearchTool;
 import qg.qgent.github.tool.GitHubCapability;
@@ -93,7 +92,6 @@ public class AgentChatService {
     private final ProjectMemoryService memories;
     private final GroupMemoryService groupMemory;
     private final AgentMemoryService agentMemories;
-    private final CrossGroupAccessService crossGroup;
     private final AgentService agents;
     private final AgentApplicationService agentApplications;
     private final ProjectAccessService access;
@@ -121,7 +119,6 @@ public class AgentChatService {
         ProjectMemoryService memories,
         GroupMemoryService groupMemory,
         AgentMemoryService agentMemories,
-        CrossGroupAccessService crossGroup,
         AgentService agents,
         AgentApplicationService agentApplications,
         ProjectAccessService access,
@@ -147,7 +144,6 @@ public class AgentChatService {
             memories,
             groupMemory,
             agentMemories,
-            crossGroup,
             agents,
             agentApplications,
             access,
@@ -177,7 +173,6 @@ public class AgentChatService {
         ProjectMemoryService memories,
         GroupMemoryService groupMemory,
         AgentMemoryService agentMemories,
-        CrossGroupAccessService crossGroup,
         AgentService agents,
         AgentApplicationService agentApplications,
         ProjectAccessService access,
@@ -204,7 +199,6 @@ public class AgentChatService {
         this.memories = memories;
         this.groupMemory = groupMemory;
         this.agentMemories = agentMemories;
-        this.crossGroup = crossGroup;
         this.agents = agents;
         this.agentApplications = agentApplications;
         this.access = access;
@@ -481,11 +475,9 @@ public class AgentChatService {
             this.history =
                 new ChatHistorySearchTool(
                     AgentChatService.this.history,
-                    AgentChatService.this.crossGroup,
                     work.actorId,
                     work.projectId,
-                    work.groupId,
-                    work.agentId);
+                    work.groupId);
             this.attachmentTools =
                 new ReadAttachmentTool(
                     AgentChatService.this.attachments,
@@ -493,7 +485,7 @@ public class AgentChatService {
                     work.projectId,
                     execution.conversation::stageImage);
             this.memory = new MemoryTools(
-                memories, groupMemory, agentMemories, crossGroup,
+                memories, groupMemory, agentMemories,
                 work.actorId, work.projectId, work.direct ? null : work.groupId,
                 work.agentId, canDelegate && !work.direct);
             // 申请只装配给主 Agent：子 Agent 不能替用户提交申请；审批工具再按真实发送者的管理员身份过滤。

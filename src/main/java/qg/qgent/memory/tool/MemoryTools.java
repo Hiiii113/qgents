@@ -2,7 +2,6 @@ package qg.qgent.memory.tool;
 
 import org.springframework.http.HttpStatus;
 import qg.qgent.common.web.ApiException;
-import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
@@ -17,7 +16,6 @@ public final class MemoryTools {
     private final ProjectMemoryService projects;
     private final GroupMemoryService groups;
     private final AgentMemoryService agents;
-    private final CrossGroupAccessService access;
     private final Long actor;
     private final Long projectId;
     private final Long groupId;
@@ -25,13 +23,12 @@ public final class MemoryTools {
     private final boolean projectWritable;
 
     public MemoryTools(ProjectMemoryService projects, GroupMemoryService groups,
-                       AgentMemoryService agents, CrossGroupAccessService access,
+                       AgentMemoryService agents,
                        Long actor, Long projectId, Long groupId, Long agentId,
                        boolean projectWritable) {
         this.projects = projects;
         this.groups = groups;
         this.agents = agents;
-        this.access = access;
         this.actor = actor;
         this.projectId = projectId;
         this.groupId = groupId;
@@ -40,14 +37,11 @@ public final class MemoryTools {
     }
 
     @ParallelTool
-    @Tool(name = "read_memory", description = "读取最新记忆全文。scope 为 project、group 或 agent。group 省略 groupId 读当前群，指定时须提问用户和 Agent 都属于目标群；私聊须显式指定目标群。修改前先读取，保留无关内容。")
+    @Tool(name = "read_memory", description = "读取最新记忆全文。scope 为 project、group 或 agent。group 读取当前群；私聊没有群记忆。修改前先读取，保留无关内容。")
     public ToolResult readMemory(
-        @ToolParam(description = "project | group | agent") String scope,
-        @ToolParam(description = "仅 scope=group 可指定目标群 ID", required = false) String groupId) {
+        @ToolParam(description = "project | group | agent") String scope) {
         return ToolErrors.call("MEMORY_UNAVAILABLE", "记忆读取失败", () -> {
             requireScope(scope);
-            if (groupId != null && !"group".equals(scope))
-                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "仅 scope=group 支持 groupId");
             ToolResult result = ToolResult.ok();
             switch (scope) {
                 case "project" -> {
@@ -57,11 +51,8 @@ public final class MemoryTools {
                 }
                 case "agent" -> result.put("content", agents.view(projectId, agentId));
                 case "group" -> {
-                    Long source = sourceGroup(groupId);
-                    if (groupId != null) {
-                        var denial = access.check(projectId, source, actor, agentId);
-                        if (denial != null) return ToolResult.error(denial.name(), "无法读取目标群：" + denial.name());
-                    } else groups.requireMember(actor, projectId, source);
+                    Long source = currentGroup();
+                    groups.requireMember(actor, projectId, source);
                     var memory = groups.readWithRevision(projectId, source);
                     result.put("group", source.toString());
                     result.put("content", memory.content());
@@ -121,17 +112,8 @@ public final class MemoryTools {
         });
     }
 
-    private Long sourceGroup(String requested) {
-        if (requested == null) return currentGroup();
-        try {
-            return Long.valueOf(requested);
-        } catch (NumberFormatException exception) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "GROUP_ID_INVALID", "groupId 必须是群 ID");
-        }
-    }
-
     private Long currentGroup() {
-        if (groupId == null) throw new ApiException(HttpStatus.BAD_REQUEST, "MEMORY_GROUP_REQUIRED", "私聊没有当前群；读取群记忆须指定 groupId，不能写群记忆");
+        if (groupId == null) throw new ApiException(HttpStatus.BAD_REQUEST, "MEMORY_GROUP_REQUIRED", "私聊没有当前群，不能读取或写入群记忆");
         return groupId;
     }
 

@@ -63,12 +63,6 @@ public class BriefingService {
     private static final String CHAT_HISTORY_RULES =
         "需要记忆之外的早期细节时用 search_chat_history 检索历史消息。";
 
-    private static final String CROSS_GROUP_RULES =
-        "用户询问其他群进展时先用 list_groups 确认哪些群可读取，再用 read_memory(scope=group, groupId=目标群)、"
-            + "search_chat_history(groupId=目标群) 按其记忆和历史作答，必要时用 read_chat_message(groupId=目标群) 读取全文；"
-            + "工具返回 REQUESTER_NOT_IN_GROUP 时说明提问的用户不在那个群聊、不能透露其中的内容；返回 AGENT_NOT_IN_GROUP 时说明你不在那个群、读不到它的消息；"
-            + "两种情况都不要猜测或复述其他群的内容，也不要换说法绕过限制。";
-
     private static final String PROJECT_MEMORY_READ_RULES =
         "项目长期记忆是所有项目成员共享的 memory.md；上下文中的是启动时快照，可能已过时。"
             + "只记录用户确认且长期有用的项目约定、决策和偏好，不把临时任务进展、推测或可轻易从代码查到的细节当作长期记忆。"
@@ -119,7 +113,7 @@ public class BriefingService {
         "这是一对一私聊，对话只有你和对方能看到。"
             + "私聊内容只在用户明确要求时才写入你的私有记忆；不要在这里更新项目记忆或群记忆，"
             + "用户要记项目约定时说明到项目群里由管理员确认。"
-            + "这里没有群记忆；需要其他群的进展时先用 list_groups 确认可读取的群；read_memory(scope=group) 须指定目标 groupId。";
+            + "这里没有群记忆。";
 
     private final GroupService groups;
     private final ChatHistoryService history;
@@ -154,7 +148,6 @@ public class BriefingService {
             .append(ATTACHMENT_AND_SKILL_RULES)
             .append(WORKSPACE_RULES)
             .append(CHAT_HISTORY_RULES)
-            .append(CROSS_GROUP_RULES)
             .append(PROJECT_MEMORY_READ_RULES);
         if (root && !direct) prompt.append(PROJECT_MEMORY_WRITE_RULES);
         prompt.append(AGENT_MEMORY_RULES);

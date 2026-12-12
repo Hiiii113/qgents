@@ -32,7 +32,7 @@ public class ChatGroupEntity {
     private LocalDateTime updatedAt;
 
     /**
-     * 私聊会话与群聊共用 chat_groups/messages 行，群专属能力（成员邀请、群记忆、跨群来源）据此排除。
+     * 私聊会话与群聊共用 chat_groups/messages 行，群专属能力（成员邀请、群记忆）据此排除。
      */
     public boolean isDirect() {
         return KIND_DIRECT.equals(kind);

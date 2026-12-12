@@ -226,17 +226,6 @@ public class GroupService {
     }
 
     /**
-     * Agent 在本项目里的群；它可能在提问题的人不在的群里。私聊不是群，不会出现在跨群候选里。
-     */
-    public List<ChatGroupEntity> groupsOfAgent(Long projectId, Long agentId) {
-        return groupAgentMapper.selectGroupIds(agentId).stream()
-            .map(groupMapper::selectById)
-            .filter(group -> group != null && group.getProjectId().equals(projectId))
-            .filter(group -> !group.isDirect())
-            .toList();
-    }
-
-    /**
      * 会话参与者校验：群聊和私聊共用同一条 chat_groups 行与 group_users 成员关系。
      * 项目管理员没有越过参与者的入口。
      */
@@ -250,7 +239,7 @@ public class GroupService {
     }
 
     /**
-     * 群专属能力（成员、资料、群记忆、跨群来源）的入口：私聊会话在这里按不存在处理。
+     * 群专属能力（成员、资料、群记忆）的入口：私聊会话在这里按不存在处理。
      */
     public ChatGroupEntity requireChatGroup(Long projectId, Long groupId, Long actor) {
         ChatGroupEntity group = requireGroupMember(projectId, groupId, actor);

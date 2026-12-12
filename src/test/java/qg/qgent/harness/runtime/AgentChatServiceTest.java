@@ -46,7 +46,6 @@ import qg.qgent.chat.entity.ChatGroupEntity;
 import qg.qgent.chat.event.DirectMessageSentEvent;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.CrossGroupAccessService;
 import qg.qgent.chat.service.GroupService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.common.web.ApiException;
@@ -559,11 +558,11 @@ class AgentChatServiceTest {
         verify(model).stream(prompts.capture(), any());
         assertThat(prompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
-                .contains("list_groups", "read_memory", "search_chat_history", "read_chat_message");
+                .contains("read_memory", "search_chat_history", "read_chat_message");
     }
 
     @Test
-    void answersWithAnotherGroupsHistoryWhenTheAskingUserAndAgentAreBothMembers() {
+    void searchesOnlyCurrentHistoryEvenWhenGivenAnotherGroup() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -585,26 +584,24 @@ class AgentChatServiceTest {
                                     .responses()
                                     .getFirst()
                                     .responseData());
-                    return reply("后端群昨天完成登录联调");
+                    return reply("当前群没有相关消息");
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
-        when(fixture.history().searchChatHistory(actor, project, source, "登录", 10))
+        when(fixture.history().searchChatHistory(actor, project, group, "登录", 10))
                 .thenReturn(
                         new ChatHistoryService.SearchResult(
-                                List.of(
-                                        new ContextMessage(
-                                                1L, "TEXT", "USER", actor.toString(), "昨天完成登录联调")),
+                                List.of(),
                                 false));
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "后端群最近怎么样？");
 
-        assertThat(toolResult.get()).contains("昨天完成登录联调");
+        assertThat(toolResult.get()).contains("\"messages\":[]").doesNotContain("昨天完成登录联调");
         verify(fixture.messages())
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(group),
-                        argThat(request -> "后端群昨天完成登录联调".equals(request.getContent().get("text"))));
+                        argThat(request -> "当前群没有相关消息".equals(request.getContent().get("text"))));
     }
 
     @Test
@@ -1734,7 +1731,6 @@ class AgentChatServiceTest {
                         memories,
                         groupMemory,
                         agentMemories,
-                        new CrossGroupAccessService(groups),
                         agents,
                         agentApplications,
                         access,
