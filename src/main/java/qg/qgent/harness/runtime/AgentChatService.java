@@ -20,6 +20,7 @@ import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.tool.ChatHistorySearchTool;
+import qg.qgent.chat.tool.TopicMessageTool;
 import qg.qgent.github.tool.GitHubCapability;
 import qg.qgent.github.tool.GitHubTools;
 import qg.qgent.harness.briefing.BriefingService;
@@ -260,7 +261,8 @@ public class AgentChatService {
                         current.event().topicId(),
                         current.event().actor(),
                         current.event().messageId(),
-                        false),
+                        false,
+                        current.event().isAgentSender()),
                     current.instruction(),
                     key);
             } catch (RuntimeException exception) {
@@ -321,7 +323,8 @@ public class AgentChatService {
     private Outcome runTask(TaskRun task, String instruction, TopicAgent slotKey) {
         // 未启用或不属于本项目的 Agent 不产生运行，也不产生回复。
         AgentEntity agent = agents.requireActiveProjectAgent(task.projectId(), task.agentId());
-        boolean projectAdmin = access.isProjectAdmin(task.projectId(), task.actorId());
+        boolean projectAdmin =
+            !task.triggeredByAgent() && access.isProjectAdmin(task.projectId(), task.actorId());
         AgentRunEntity root =
             runService.startRoot(
                 task.agentId(),
@@ -454,7 +457,18 @@ public class AgentChatService {
         Long topicId,
         Long actorId,
         Long triggerMessageId,
-        boolean direct) {}
+        boolean direct,
+        boolean triggeredByAgent) {
+        public TaskRun(
+            Long agentId,
+            Long projectId,
+            Long topicId,
+            Long actorId,
+            Long triggerMessageId,
+            boolean direct) {
+            this(agentId, projectId, topicId, actorId, triggerMessageId, direct, false);
+        }
+    }
 
     public record Outcome(
         Long runId, RunStatus status, String text, int rounds, AgentLoop.Metrics metrics) {}
@@ -627,7 +641,11 @@ public class AgentChatService {
     }
 
     private String mentionSenderLabel(MessageSentEvent event) {
-        return event.actor() == null ? "USER" : "USER " + event.actor();
+        if (event.isAgentSender()) {
+            return event.senderId() == null ? "AGENT" : "AGENT " + event.senderId();
+        }
+        Long userId = event.senderId() != null ? event.senderId() : event.actor();
+        return userId == null ? "USER" : "USER " + userId;
     }
 
     private String answer(AgentRunEntity root) {
@@ -704,6 +722,15 @@ public class AgentChatService {
                     ? new AgentApplicationTools(
                     agentApplications, work.actorId, work.projectId)
                     : null;
+            TopicMessageTool topicMessageTool =
+                canDelegate && !work.direct
+                    ? new TopicMessageTool(
+                        messages,
+                        () -> briefing.topicMembers(work.actorId, work.projectId, work.topicId),
+                        work.actorId,
+                        work.topicId,
+                        work.agentId)
+                    : null;
             this.session =
                 new WorkspaceSession(work, execution, workspaces, sessions, runService);
             this.githubTools = github.tools(work.actorId, work.projectId, session);
@@ -727,6 +754,7 @@ public class AgentChatService {
                 githubTools,
                 codingTools);
             if (applicationTools != null) registry.register(applicationTools);
+            if (topicMessageTool != null) registry.register(topicMessageTool);
             List<ToolCallback> available = new ArrayList<>(registry.callbacks());
             if (!work.projectAdmin)
                 available.removeIf(

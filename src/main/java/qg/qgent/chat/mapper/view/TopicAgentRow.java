@@ -10,4 +10,5 @@ public class TopicAgentRow {
     private Long agentId;
     private String name;
     private String avatarUrl;
+    private String description;
 }

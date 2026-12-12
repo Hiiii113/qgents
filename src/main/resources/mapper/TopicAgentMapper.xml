@@ -7,7 +7,7 @@
     </insert>
 
     <select id="selectAgents" resultType="qg.qgent.chat.mapper.view.TopicAgentRow">
-        SELECT a.id AS agent_id, a.name, a.avatar_url
+        SELECT a.id AS agent_id, a.name, a.avatar_url, a.description
         FROM topic_agents ga
         JOIN agents a ON a.id = ga.agent_id
         WHERE ga.topic_id = #{topicId}

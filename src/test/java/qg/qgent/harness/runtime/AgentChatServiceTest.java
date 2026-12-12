@@ -42,6 +42,7 @@ import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
 import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.chat.dto.ContextMessage;
+import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.event.DirectMessageSentEvent;
 import qg.qgent.chat.event.MessageSentEvent;
@@ -523,6 +524,234 @@ class AgentChatServiceTest {
                         eq(fixture.agentId()),
                         eq(topic),
                         argThat(req -> "恢复后完成".equals(req.getContent().get("text"))));
+    }
+
+    @Test
+    void rootAgentCanSendMultipleTopicMessagesWithValidatedDeduplicatedMentions() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next(),
+                otherAgent = TestIds.next(),
+                outsideAgent = TestIds.next();
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            int n = calls.incrementAndGet();
+                            if (n == 1) {
+                                return toolCall(
+                                        "send_topic_message",
+                                        """
+                                        {"text":"登录接口已就绪","mentions":[
+                                          {"type":"AGENT","id":"%d"},
+                                          {"type":"AGENT","id":"%d"},
+                                          {"type":"USER","id":"%d"}
+                                        ]}
+                                        """
+                                                .formatted(otherAgent, otherAgent, actor));
+                            }
+                            if (n == 2) {
+                                return toolCall(
+                                        "send_topic_message",
+                                        """
+                                        {"text":"尝试提及非成员","mentions":[{"type":"AGENT","id":"%d"}]}
+                                        """
+                                                .formatted(outsideAgent));
+                            }
+                            if (n == 3) {
+                                return toolCall(
+                                        "send_topic_message",
+                                        """
+                                        {"text":"补充说明：无需回复"}
+                                        """);
+                            }
+                            return reply("全部完成");
+                        });
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        when(fixture.groups().members(actor, project, topic))
+                .thenReturn(
+                        List.of(
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        actor.toString(), "产品经理", null, null, "USER", null),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        fixture.agentId().toString(), "后端 Agent", null, null, "AGENT", "后端"),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        otherAgent.toString(), "前端 Agent", null, null, "AGENT", "前端")));
+        List<MessageSendRequest> sentToolMessages = new CopyOnWriteArrayList<>();
+        when(fixture.messages().sendAsAgent(eq(fixture.agentId()), eq(topic), eq(actor), any()))
+                .thenAnswer(
+                        invocation -> {
+                            MessageSendRequest req = invocation.getArgument(3);
+                            sentToolMessages.add(req);
+                            var res = new qg.qgent.chat.dto.MessageResponse();
+                            res.setId(String.valueOf(TestIds.next()));
+                            res.setTopicId(topic.toString());
+                            res.setSequence((long) sentToolMessages.size());
+                            return res;
+                        });
+
+        fixture.service().replyToMention(fixture.event(), fixture.agentId(), "开始开发登录");
+
+        assertThat(sentToolMessages).hasSize(2);
+        assertThat(sentToolMessages.get(0).getContent()).containsEntry("text", "登录接口已就绪");
+        assertThat(sentToolMessages.get(0).getMentions())
+                .extracting(m -> m.getType() + ":" + m.getId())
+                .containsExactly("AGENT:" + otherAgent, "USER:" + actor);
+        assertThat(sentToolMessages.get(1).getContent()).containsEntry("text", "补充说明：无需回复");
+        assertThat(sentToolMessages.get(1).getMentions()).isEmpty();
+        // 第二次调用尝试提及非成员，工具应返回错误给模型且不发消息
+        ModelMessage.ToolResponseMessage secondToolResponse =
+                (ModelMessage.ToolResponseMessage) requests.get(2).messages().getLast();
+        assertThat(secondToolResponse.responses().getFirst().responseData())
+                .contains("MENTION_NOT_IN_TOPIC");
+    }
+
+    @Test
+    void agentToAgentHandoffsRunAsIndependentRootsWithoutAdminPrivilegesOverTwentyRounds()
+            throws Exception {
+        Long adminUser = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next();
+        Long frontendAgent = TestIds.next();
+        AtomicInteger handoffCount = new AtomicInteger();
+        int targetHandoffs = 22;
+        CountDownLatch finishedAll = new CountDownLatch(1);
+        List<ModelClient.Request> frontendRequests = new CopyOnWriteArrayList<>();
+        ModelClient model = model();
+        var fixture = fixture(model, adminUser, project, topic, TestIds.next(), childExecutor);
+        Long backendAgent = fixture.agentId();
+        when(fixture.access().isProjectAdmin(project, adminUser)).thenReturn(true);
+        AgentEntity fe = new AgentEntity();
+        fe.setId(frontendAgent);
+        fe.setProjectId(project);
+        fe.setName("前端 Agent");
+        fe.setDescription("负责前端联调");
+        fe.setStatus(AgentEntity.STATUS_ACTIVE);
+        when(fixture.agents().requireActiveProjectAgent(project, frontendAgent)).thenReturn(fe);
+        when(fixture.groups().members(adminUser, project, topic))
+                .thenReturn(
+                        List.of(
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        adminUser.toString(), "管理员", null, null, "USER", null),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        backendAgent.toString(), "后端 Agent", null, null, "AGENT", "负责后端"),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "负责前端")));
+        when(fixture.groups().groupAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
+        List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
+        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            AgentRunEntity entity = new AgentRunEntity();
+                            entity.setId(TestIds.next());
+                            entity.setAgentId(invocation.getArgument(0));
+                            entity.setProjectId(invocation.getArgument(1));
+                            entity.setTopicId(invocation.getArgument(2));
+                            entity.setTriggerMessageId(invocation.getArgument(3));
+                            entity.setCreatedBy(invocation.getArgument(4));
+                            entity.setStatus(RunStatus.RUNNING);
+                            entity.setRounds(0);
+                            entity.setPromptTokens(0L);
+                            entity.setCachedTokens(0L);
+                            startedRoots.add(entity);
+                            return entity;
+                        });
+
+        Map<Long, qg.qgent.chat.entity.MessageEntity> stored = new ConcurrentHashMap<>();
+        java.util.concurrent.atomic.AtomicLong seq = new java.util.concurrent.atomic.AtomicLong(1);
+        qg.qgent.chat.mapper.MessageMapper messageMapper = mock(qg.qgent.chat.mapper.MessageMapper.class);
+        when(messageMapper.selectById(anyLong())).thenAnswer(inv -> stored.get(inv.getArgument(0)));
+        when(fixture.messages().agentInstruction(any()))
+                .thenAnswer(inv -> {
+                    qg.qgent.chat.entity.MessageEntity m = inv.getArgument(0);
+                    return new ObjectMapper().readTree(m.getContent()).get("text").asText();
+                });
+
+        try (ExecutorService dispatchExecutor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var listener =
+                    new qg.qgent.harness.integration.MessageSentListener(
+                            messageMapper,
+                            fixture.service(),
+                            fixture.messages(),
+                            fixture.groups(),
+                            dispatchExecutor);
+            when(fixture.messages().sendAsAgent(anyLong(), eq(topic), eq(adminUser), any()))
+                    .thenAnswer(
+                            invocation -> {
+                                Long senderAgentId = invocation.getArgument(0);
+                                MessageSendRequest req = invocation.getArgument(3);
+                                Long msgId = TestIds.next();
+                                long msgSeq = seq.incrementAndGet();
+                                qg.qgent.chat.entity.MessageEntity entity =
+                                        new qg.qgent.chat.entity.MessageEntity();
+                                entity.setId(msgId);
+                                entity.setTopicId(topic);
+                                entity.setSequenceNo(msgSeq);
+                                entity.setSenderType("AGENT");
+                                entity.setSenderAgentId(senderAgentId);
+                                entity.setContent(new ObjectMapper().writeValueAsString(req.getContent()));
+                                stored.put(msgId, entity);
+                                if (req.getMentions() != null && !req.getMentions().isEmpty()) {
+                                    listener.onMessageSent(
+                                            new MessageSentEvent(
+                                                    adminUser,
+                                                    project,
+                                                    topic,
+                                                    msgId,
+                                                    msgSeq,
+                                                    "AGENT",
+                                                    senderAgentId,
+                                                    req.getMentions()));
+                                }
+                                var res = new qg.qgent.chat.dto.MessageResponse();
+                                res.setId(msgId.toString());
+                                res.setTopicId(topic.toString());
+                                res.setSequence(msgSeq);
+                                return res;
+                            });
+
+            when(model.stream(any(), any()))
+                    .thenAnswer(
+                            invocation -> {
+                                ModelClient.Request req = invocation.getArgument(0);
+                                boolean isFrontend = text(req.messages().getFirst()).contains("前端 Agent");
+                                if (isFrontend) frontendRequests.add(req);
+                                boolean alreadySentTool =
+                                        req.messages().stream()
+                                                .anyMatch(ModelMessage.ToolResponseMessage.class::isInstance);
+                                if (alreadySentTool) {
+                                    return reply("已交接");
+                                }
+                                int step = handoffCount.incrementAndGet();
+                                if (step > targetHandoffs) {
+                                    finishedAll.countDown();
+                                    return reply("全部交接完成");
+                                }
+                                Long target = isFrontend ? backendAgent : frontendAgent;
+                                return toolCall(
+                                        "send_topic_message",
+                                        """
+                                        {"text":"第 %d 次交接","mentions":[{"type":"AGENT","id":"%d"}]}
+                                        """
+                                                .formatted(step, target));
+                            });
+
+            fixture.service().replyToMention(fixture.event(), backendAgent, "开始联调");
+            assertTrue(finishedAll.await(15, TimeUnit.SECONDS));
+        }
+
+        // 超过 20 次交接无人工上限；每次都是独立根运行（parentRunId 为空）
+        assertThat(handoffCount.get()).isGreaterThan(20);
+        assertThat(startedRoots).hasSizeGreaterThan(20);
+        assertThat(startedRoots).allSatisfy(run -> assertThat(run.getParentRunId()).isNull());
+        // 由 Agent 提及触发的前端 Agent 即使初始发起人是管理员，也不获得管理员审批工具
+        assertThat(frontendRequests).isNotEmpty();
+        assertThat(frontendRequests.getFirst().tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .doesNotContain("approve_agent_application", "reject_agent_application");
     }
 
     @Test

@@ -49,6 +49,20 @@ public class MessageViews {
         return responses;
     }
 
+    public String agentDisplayName(Long agentId) {
+        if (agentId == null) {
+            return "Agent";
+        }
+        try {
+            AgentEntity agent = agents.selectById(agentId);
+            return agent == null || agent.getName() == null || agent.getName().isBlank()
+                ? "Agent"
+                : agent.getName();
+        } catch (RuntimeException e) {
+            return "Agent";
+        }
+    }
+
     private String senderName(
         MessageEntity row, Map<Long, String> names, Map<Long, String> agentNames) {
         if (row.getSenderAgentId() != null) {

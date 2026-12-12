@@ -80,10 +80,13 @@ public class MessageSentListener {
                         event.topicId(),
                         event.messageId(),
                         message.getSequenceNo(),
+                        event.senderType(),
+                        event.senderId(),
                         event.mentions());
             List<Long> groupAgentIds = groupService.groupAgentIds(event.topicId());
             agentIds.stream()
                 .filter(groupAgentIds::contains)
+                .filter(agentId -> !event.isAgentSender() || !agentId.equals(event.senderId()))
                 .forEach(agentId -> dispatch(enriched, agentId, instruction));
         } catch (RuntimeException e) {
             log.warn(

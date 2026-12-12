@@ -106,7 +106,7 @@ public class MessageService {
                 groupService.requireActiveTopicAgent(projectId, topicId, mention.getId());
             }
         }
-        return doSend(group, actor, null, body);
+        return doSend(group, actor, null, actor, body);
     }
 
     /**
@@ -115,7 +115,7 @@ public class MessageService {
     @Transactional
     public MessageResponse sendInConversation(
         Long actor, TopicEntity conversation, MessageSendRequest body) {
-        return doSend(lockTopicById(conversation.getId()), actor, null, body);
+        return doSend(lockTopicById(conversation.getId()), actor, null, actor, body);
     }
 
     /**
@@ -135,7 +135,7 @@ public class MessageService {
                 "AGENT_NOT_IN_CONVERSATION",
                 "Agent 不是这条私聊的参与者");
         }
-        return doSend(conversation, null, agentId, body);
+        return doSend(conversation, null, agentId, null, body);
     }
 
     /**
@@ -155,17 +155,21 @@ public class MessageService {
             return;
         }
         try {
+            Long excludedUserId = event.isAgentSender() ? null : event.senderId();
             List<Long> users =
                 mentions.stream()
                     .filter(m -> "USER".equals(m.getType()))
-                    .filter(m -> m.getId() != null && !m.getId().equals(event.actor()))
+                    .filter(m -> m.getId() != null && !m.getId().equals(excludedUserId))
                     .map(Mention::getId)
                     .distinct()
                     .toList();
             if (users.isEmpty()) {
                 return;
             }
-            String senderName = senderDisplayName(event.actor());
+            String senderName =
+                event.isAgentSender()
+                    ? views.agentDisplayName(event.senderId())
+                    : senderDisplayName(event.senderId() != null ? event.senderId() : event.actor());
             String title = "有人在Topic中提到了你";
             String description =
                 senderName
@@ -271,12 +275,23 @@ public class MessageService {
      */
     @Transactional
     public MessageResponse sendAsAgent(Long agentId, Long topicId, MessageSendRequest body) {
+        return sendAsAgent(agentId, topicId, null, body);
+    }
+
+    @Transactional
+    public MessageResponse sendAsAgent(
+        Long agentId, Long topicId, Long initiatingActorId, MessageSendRequest body) {
         TopicEntity group = lockTopicById(topicId);
         if (group == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
         groupService.requireTopicAgent(topicId, agentId);
-        return doSend(group, null, agentId, body);
+        for (Mention mention : mentions(body)) {
+            if ("AGENT".equals(mention.getType())) {
+                groupService.requireActiveTopicAgent(group.getProjectId(), topicId, mention.getId());
+            }
+        }
+        return doSend(group, null, agentId, initiatingActorId, body);
     }
 
     private TopicEntity lockTopicById(Long topicId) {
@@ -287,7 +302,11 @@ public class MessageService {
     }
 
     private MessageResponse doSend(
-        TopicEntity group, Long authorUserId, Long senderAgentId, MessageSendRequest body) {
+        TopicEntity group,
+        Long authorUserId,
+        Long senderAgentId,
+        Long initiatingActorId,
+        MessageSendRequest body) {
         Long projectId = group.getProjectId();
         Long topicId = group.getId();
         String type = normalizeType(body.getType());
@@ -370,15 +389,23 @@ public class MessageService {
                     new DirectMessageSentEvent(
                         authorUserId, projectId, topicId, message.getId(), agentId));
             }
-        } else if (authorUserId != null && !mentions.isEmpty()) {
-            // 仅新建用户消息触发提及处理；幂等返回不重复通知或启动 Agent。
+        } else if (!mentions.isEmpty() && (authorUserId != null || senderAgentId != null)) {
+            // 新建人类消息或 Agent 消息携带有效提及时统一发布事件；幂等返回不重复通知或启动 Agent。
+            Long effectiveActor =
+                authorUserId != null
+                    ? authorUserId
+                    : (initiatingActorId != null ? initiatingActorId : group.getCreatedBy());
+            String senderType = authorUserId != null ? "USER" : "AGENT";
+            Long senderId = authorUserId != null ? authorUserId : senderAgentId;
             eventPublisher.publishEvent(
                 new MessageSentEvent(
-                    authorUserId,
+                    effectiveActor,
                     projectId,
                     topicId,
                     message.getId(),
                     message.getSequenceNo(),
+                    senderType,
+                    senderId,
                     mentions));
         }
         return views.assemble(List.of(message), projectId).getFirst();
