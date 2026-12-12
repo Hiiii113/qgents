@@ -24,7 +24,6 @@ import org.junit.jupiter.api.Test;
 import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.mcp.entity.McpServer.Scope;
 import qg.qgent.support.MapperTestSupport;
 
 /**
@@ -35,13 +34,12 @@ class McpMapperTest {
     @Test
     void constructsServerRecordFromQueryColumns() throws Exception {
         var resultSet = resultSet(
-            "id", "project_id", "name", "endpoint", "scope", "auth_mode", "enabled", "oauth_client");
+            "id", "project_id", "name", "endpoint", "auth_mode", "enabled", "oauth_client");
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getLong("id")).thenReturn(7L);
         when(resultSet.getLong("project_id")).thenReturn(11L);
         when(resultSet.getString("name")).thenReturn("Docs");
         when(resultSet.getString("endpoint")).thenReturn("https://example.com/mcp");
-        when(resultSet.getString("scope")).thenReturn("PERSONAL");
         when(resultSet.getString("auth_mode")).thenReturn("OAUTH");
         when(resultSet.getBoolean("enabled")).thenReturn(true);
         when(resultSet.getString("oauth_client")).thenReturn("{\"clientId\":\"x\"}");
@@ -51,18 +49,17 @@ class McpMapperTest {
 
             assertThat(server)
                 .contains(new McpServer(7L, 11L, "Docs", "https://example.com/mcp",
-                    Scope.PERSONAL, AuthMode.OAUTH, true, "{\"clientId\":\"x\"}"));
+                    AuthMode.OAUTH, true, "{\"clientId\":\"x\"}"));
         }
     }
 
     @Test
     void constructsCredentialRecordWithUtcExpiry() throws Exception {
         var resultSet = resultSet(
-            "id", "owner_user_id", "access_token", "refresh_token",
+            "id", "access_token", "refresh_token",
             "expires_at", "reauth_required", "revision");
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getLong("id")).thenReturn(21L);
-        when(resultSet.getLong("owner_user_id")).thenReturn(100L);
         when(resultSet.getString("access_token")).thenReturn("access");
         when(resultSet.getString("refresh_token")).thenReturn("refresh");
         when(resultSet.getObject("expires_at", LocalDateTime.class))
@@ -75,7 +72,7 @@ class McpMapperTest {
                 session.getMapper(McpMapper.class).lockCredential(21L).orElseThrow();
 
             assertThat(credential)
-                .isEqualTo(new McpCredential(21L, 100L, "access", "refresh",
+                .isEqualTo(new McpCredential(21L, "access", "refresh",
                     Instant.parse("2030-01-01T00:00:00Z"), false, 3L));
         }
     }
@@ -90,8 +87,8 @@ class McpMapperTest {
         assertThat(statement.getKeyGenerator())
             .isInstanceOf(org.apache.ibatis.executor.keygen.Jdbc3KeyGenerator.class);
         assertThat(statement.getBoundSql(new McpMapper.McpServerDraft(
-            11L, "Docs", "https://example.com/mcp", "SHARED", "BEARER")).getSql())
-            .contains("INSERT INTO mcp_servers", "VALUES (?, ?, ?, ?, ?)");
+            11L, "Docs", "https://example.com/mcp", "BEARER")).getSql())
+            .contains("INSERT INTO mcp_servers", "VALUES (?, ?, ?, ?)");
     }
 
     @Test
@@ -118,7 +115,7 @@ class McpMapperTest {
 
         try (SqlSession session = factory.openSession()) {
             long id = session.getMapper(McpMapper.class).create(
-                11L, "Docs", "https://example.com/mcp", Scope.SHARED, AuthMode.BEARER);
+                11L, "Docs", "https://example.com/mcp", AuthMode.BEARER);
 
             assertThat(id).isEqualTo(55L);
         }
