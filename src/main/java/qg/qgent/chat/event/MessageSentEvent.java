@@ -13,9 +13,25 @@ public record MessageSentEvent(
     Long topicId,
     Long messageId,
     Long sequenceNo,
+    String senderType,
+    Long senderId,
     List<Mention> mentions) {
     public MessageSentEvent(
         Long actor, Long projectId, Long topicId, Long messageId, List<Mention> mentions) {
-        this(actor, projectId, topicId, messageId, null, mentions);
+        this(actor, projectId, topicId, messageId, null, "USER", actor, mentions);
+    }
+
+    public MessageSentEvent(
+        Long actor,
+        Long projectId,
+        Long topicId,
+        Long messageId,
+        Long sequenceNo,
+        List<Mention> mentions) {
+        this(actor, projectId, topicId, messageId, sequenceNo, "USER", actor, mentions);
+    }
+
+    public boolean isAgentSender() {
+        return "AGENT".equals(senderType);
     }
 }

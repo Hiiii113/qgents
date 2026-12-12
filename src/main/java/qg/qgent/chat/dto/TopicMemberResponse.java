@@ -32,4 +32,13 @@ public class TopicMemberResponse {
     // 成员类型：USER / AGENT。
     @Schema(description = "成员类型：USER / AGENT")
     private String memberType;
+
+    // Agent 职责描述；仅 AGENT 成员返回，USER 为 null。
+    @Schema(description = "Agent 职责描述（仅 AGENT；USER 为 null）")
+    private String description;
+
+    public TopicMemberResponse(
+        String id, String displayName, String avatarUrl, String email, String memberType) {
+        this(id, displayName, avatarUrl, email, memberType, null);
+    }
 }

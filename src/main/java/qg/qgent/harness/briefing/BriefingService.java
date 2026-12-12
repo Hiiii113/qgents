@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
+import qg.qgent.chat.dto.TopicMemberResponse;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.TopicService;
@@ -96,6 +97,10 @@ public class BriefingService {
     private static final String DELIVERY_RULES =
         "只通过当前聊天组织成果，准确说明进展、需要的信息、实际修改和验证结果。";
 
+    private static final String TOPIC_COLLABORATION_RULES =
+        "你可以根据当前 Topic 成员名单和 Agent 职责选择协作对象，在运行中通过 send_topic_message 多次公开发言并提及当前 Topic 成员；"
+            + "需要等待对方回复时直接结束本次运行，等对方再次 @ 你时从当前 Topic 上下文继续。";
+
     private static final String GITHUB_RULES =
         "github_list_repositories 仅列出本项目已导入仓库，list_workspaces 同时列出各工作区已准备的 repositories；远端只读查询不需要沙箱。"
             + "只操作本项目已导入仓库；仓库名不确定时先查列表或询问用户，不要猜测。"
@@ -155,6 +160,7 @@ public class BriefingService {
         if (!direct) prompt.append(TOPIC_MEMORY_RULES);
         if (root && projectAdmin) prompt.append(APPROVAL_RULES);
         if (root) prompt.append(DELEGATION_RULES);
+        if (root && !direct) prompt.append(TOPIC_COLLABORATION_RULES);
         return prompt.append(DELIVERY_RULES)
             .append(GITHUB_RULES)
             .append(TOOL_CALL_RULES)
@@ -235,6 +241,10 @@ public class BriefingService {
         }
     }
 
+    public List<TopicMemberResponse> topicMembers(Long actor, Long projectId, Long topicId) {
+        return groups.members(actor, projectId, topicId);
+    }
+
     private void appendTopicHeader(
         StringBuilder briefing, Long actor, Long projectId, Long topicId) {
         TopicEntity group = groups.requireTopic(projectId, topicId, actor);
@@ -243,6 +253,24 @@ public class BriefingService {
             .append("（Topic ID ")
             .append(topicId)
             .append("）\n");
+        List<TopicMemberResponse> members = groups.members(actor, projectId, topicId);
+        if (members != null && !members.isEmpty()) {
+            briefing.append("当前 Topic 成员：\n");
+            for (TopicMemberResponse member : members) {
+                briefing.append("- ")
+                    .append(member.getMemberType())
+                    .append(' ')
+                    .append(member.getId())
+                    .append('：')
+                    .append(member.getDisplayName());
+                if ("AGENT".equals(member.getMemberType())
+                    && member.getDescription() != null
+                    && !member.getDescription().isBlank()) {
+                    briefing.append("（职责：").append(member.getDescription().trim()).append('）');
+                }
+                briefing.append('\n');
+            }
+        }
     }
 
     private void appendDirectHeader(StringBuilder briefing, Long conversationId) {

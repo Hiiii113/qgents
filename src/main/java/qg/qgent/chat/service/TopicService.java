@@ -220,7 +220,8 @@ public class TopicService {
                     agent.getName(),
                     agent.getAvatarUrl(),
                     null,
-                    "AGENT"))
+                    "AGENT",
+                    agent.getDescription()))
             .forEach(members::add);
         return members;
     }

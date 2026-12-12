@@ -668,6 +668,103 @@ class MessageServiceTest {
                         error -> assertThat(error.code()).isEqualTo("INVALID_PAGE_LIMIT"));
     }
 
+    @Test
+    void agentMessageWithMentionsValidatesAgentsPublishesEventAndNotifiesUsersAsAgent() {
+        Long projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                initiatingUserId = TestIds.next(),
+                senderAgentId = TestIds.next(),
+                targetAgentId = TestIds.next();
+        TopicEntity topic = new TopicEntity();
+        topic.setId(topicId);
+        topic.setProjectId(projectId);
+        topic.setName("登录联调");
+        topic.setCreatedBy(initiatingUserId);
+        TopicMapper groupMapper = mock(TopicMapper.class);
+        when(groupMapper.selectOne(any())).thenReturn(topic);
+        MessageMapper messages = mock(MessageMapper.class);
+        when(messages.nextSequence(topicId)).thenReturn(5L, 6L);
+        doAnswer(invocation -> {
+                    MessageEntity entity = invocation.getArgument(0);
+                    entity.setId(TestIds.next());
+                    return 1;
+                })
+                .when(messages)
+                .insert(any(MessageEntity.class));
+        TopicService groupService = mock(TopicService.class);
+        UserMapper users = mock(UserMapper.class);
+        AgentMapper agentMapper = mock(AgentMapper.class);
+        qg.qgent.agent.entity.AgentEntity backend = new qg.qgent.agent.entity.AgentEntity();
+        backend.setId(senderAgentId);
+        backend.setName("后端 Agent");
+        when(agentMapper.selectBatchIds(any())).thenReturn(List.of(backend));
+        when(agentMapper.selectById(senderAgentId)).thenReturn(backend);
+        NotificationService notifications = mock(NotificationService.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        MessageViews views =
+                new MessageViews(users, agentMapper, mock(AttachmentService.class), new ObjectMapper());
+        MessageService service =
+                new MessageService(
+                        messages,
+                        groupMapper,
+                        mock(DirectConversationMapper.class),
+                        users,
+                        groupService,
+                        new ObjectMapper(),
+                        mock(EventService.class),
+                        notifications,
+                        views,
+                        publisher);
+
+        Mention userMention = new Mention();
+        userMention.setType("USER");
+        userMention.setId(initiatingUserId);
+        Mention agentMention = new Mention();
+        agentMention.setType("AGENT");
+        agentMention.setId(targetAgentId);
+        MessageSendRequest withMentions = new MessageSendRequest();
+        withMentions.setType("TEXT");
+        withMentions.setContent(Map.of("text", "接口已就绪，请联调"));
+        withMentions.setMentions(List.of(userMention, agentMention));
+
+        MessageResponse sent =
+                service.sendAsAgent(senderAgentId, topicId, initiatingUserId, withMentions);
+
+        assertThat(sent.getSenderType()).isEqualTo("AGENT");
+        assertThat(sent.getSenderId()).isEqualTo(senderAgentId.toString());
+        verify(groupService).requireActiveTopicAgent(projectId, topicId, targetAgentId);
+        MessageSentEvent expectedEvent =
+                new MessageSentEvent(
+                        initiatingUserId,
+                        projectId,
+                        topicId,
+                        Long.valueOf(sent.getId()),
+                        5L,
+                        "AGENT",
+                        senderAgentId,
+                        List.of(userMention, agentMention));
+        verify(publisher).publishEvent(expectedEvent);
+
+        service.notifyMentionedUsersAfterCommit(expectedEvent, "登录联调", "接口已就绪，请联调");
+        verify(notifications)
+                .notify(
+                        initiatingUserId,
+                        projectId,
+                        topicId,
+                        "MESSAGE_MENTION",
+                        "有人在Topic中提到了你",
+                        "后端 Agent 在 Topic「登录联调」中提到了你：接口已就绪，请联调",
+                        sent.getId());
+        verify(users, never()).selectById(senderAgentId);
+
+        // 无提及的 Agent 主动发言不发布提及事件
+        MessageSendRequest plain = new MessageSendRequest();
+        plain.setType("TEXT");
+        plain.setContent(Map.of("text", "普通同步"));
+        service.sendAsAgent(senderAgentId, topicId, initiatingUserId, plain);
+        verifyNoMoreInteractions(publisher);
+    }
+
     private MessageEntity message(Long topicId, long sequence, String text) {
         MessageEntity entity = new MessageEntity();
         entity.setId(TestIds.next());

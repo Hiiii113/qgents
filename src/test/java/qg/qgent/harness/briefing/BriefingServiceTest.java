@@ -106,6 +106,36 @@ class BriefingServiceTest {
     }
 
     @Test
+    void rootBriefingIncludesTopicMembersAndAgentResponsibilities() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next(),
+                userId = TestIds.next(),
+                frontendAgentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(groups.members(actor, projectId, topicId))
+                .thenReturn(
+                        List.of(
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        userId.toString(), "产品经理", null, null, "USER", null),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        agentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口与数据库"),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        frontendAgentId.toString(), "前端 Agent", null, null, "AGENT", "负责登录页面与联调")));
+
+        String rootBriefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
+        String childBriefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
+
+        assertThat(rootBriefing)
+                .contains("当前 Topic 成员：")
+                .contains("USER " + userId + "：产品经理")
+                .contains("AGENT " + agentId + "：后端 Agent（职责：负责登录接口与数据库）")
+                .contains("AGENT " + frontendAgentId + "：前端 Agent（职责：负责登录页面与联调）");
+        assertThat(childBriefing).doesNotContain("当前 Topic 成员：");
+    }
+
+    @Test
     void systemPromptCarriesTheAgentsOwnIdentityOnlyInTheRootScope() {
         AgentEntity agent = new AgentEntity();
         agent.setName("评审助手");
