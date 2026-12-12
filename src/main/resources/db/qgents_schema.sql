@@ -93,12 +93,12 @@ CREATE TABLE IF NOT EXISTS
 CREATE TABLE IF NOT EXISTS agents (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '项目内 Agent ID，自增且各项目互不复用',
     project_id BIGINT NOT NULL COMMENT '所属项目ID',
-    name VARCHAR(120) NOT NULL COMMENT 'Agent 名称，在群成员与消息发送者中展示',
+    name VARCHAR(120) NOT NULL COMMENT 'Agent 名称，在 Topic 成员与消息发送者中展示',
     description TEXT NULL COMMENT 'Agent 职责描述；默认 Agent 为空',
     system_prompt MEDIUMTEXT NULL COMMENT 'Agent 自有系统提示词，追加在内置提示词之后',
     avatar_url TEXT NULL COMMENT 'Agent 头像URL，可为空',
     default_agent TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否项目默认 Agent；每项目唯一',
-    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态枚举：PENDING/ACTIVE/DISABLED/REJECTED；只有 ACTIVE 可邀请入群、发起私聊和运行',
+    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态枚举：PENDING/ACTIVE/DISABLED/REJECTED；只有 ACTIVE 可邀请加入 Topic、发起私聊和运行',
     proposed_by BIGINT NULL COMMENT '提出申请的真实用户ID；默认 Agent 为空',
     approved_by BIGINT NULL COMMENT '审批的管理员用户ID',
     approved_at DATETIME(6) NULL COMMENT '审批完成时间（UTC）',
@@ -154,45 +154,45 @@ CREATE TABLE IF NOT EXISTS mcp_agent_assignments (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目共享和个人 MCP 连接的 Agent 分配';
 
 CREATE TABLE IF NOT EXISTS
-    chat_groups (
-        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '项目群聊ID',
+    topics (
+        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '项目 Topic ID',
         project_id BIGINT NOT NULL COMMENT '所属项目ID',
         created_by BIGINT NOT NULL COMMENT '创建用户ID',
-        default_group TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否为项目自动创建的默认群',
-        kind VARCHAR(16) NOT NULL DEFAULT 'GROUP' COMMENT '会话类型枚举：GROUP 群聊 / DIRECT 私聊',
-        name VARCHAR(255) NOT NULL COMMENT '群聊名称',
+        default_topic TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否为项目自动创建的默认 Topic',
+        kind VARCHAR(16) NOT NULL DEFAULT 'TOPIC' COMMENT '会话类型枚举：TOPIC 话题 / DIRECT 私聊',
+        name VARCHAR(255) NOT NULL COMMENT 'Topic 名称',
         last_message_at DATETIME (6) NULL COMMENT '最近消息时间（UTC）',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
         updated_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
         KEY idx_chat_project (project_id),
-        default_project_id BIGINT GENERATED ALWAYS AS (IF(default_group, project_id, NULL)) STORED,
+        default_project_id BIGINT GENERATED ALWAYS AS (IF(default_topic, project_id, NULL)) STORED,
         UNIQUE KEY uk_chat_default_project (default_project_id),
         KEY idx_rg_creator (created_by),
         CONSTRAINT fk_rg_project FOREIGN KEY (project_id) REFERENCES projects (id),
         CONSTRAINT fk_rg_creator FOREIGN KEY (created_by) REFERENCES users (id),
-        CONSTRAINT chk_chat_kind CHECK (kind IN ('GROUP', 'DIRECT'))
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目需求讨论与协作上下文群与私聊会话';
+        CONSTRAINT chk_chat_kind CHECK (kind IN ('TOPIC', 'DIRECT'))
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目需求讨论与协作上下文 Topic 与私聊会话';
 
-CREATE TABLE IF NOT EXISTS group_users (
-    group_id BIGINT NOT NULL,
+CREATE TABLE IF NOT EXISTS topic_users (
+    topic_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
-    PRIMARY KEY (group_id, user_id),
-    CONSTRAINT fk_gu_group FOREIGN KEY (group_id) REFERENCES chat_groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (topic_id, user_id),
+    CONSTRAINT fk_gu_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
     CONSTRAINT fk_gu_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '新建群聊的用户成员';
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '新建 Topic 的用户成员';
 
-CREATE TABLE IF NOT EXISTS group_agents (
-    group_id BIGINT NOT NULL,
+CREATE TABLE IF NOT EXISTS topic_agents (
+    topic_id BIGINT NOT NULL,
     agent_id BIGINT NOT NULL,
-    PRIMARY KEY (group_id, agent_id),
-    CONSTRAINT fk_ga_group FOREIGN KEY (group_id) REFERENCES chat_groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (topic_id, agent_id),
+    CONSTRAINT fk_ga_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
     CONSTRAINT fk_ga_agent FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '群聊的 Agent 成员；邀请即加入';
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Topic 的 Agent 成员；邀请即加入';
 
--- 私聊会话：复用 chat_groups/messages 的行（group_id 即会话 ID），参与者固定为两位。
+-- 私聊会话：复用 topics/messages 的行（topic_id 即会话 ID），参与者固定为两位。
 -- 参与者按类型（USER 在前）与 ID 升序规范化存储，唯一键保证同一项目同一对端只有一条会话。
 CREATE TABLE IF NOT EXISTS direct_conversations (
-    group_id BIGINT NOT NULL PRIMARY KEY COMMENT '私聊会话ID，等于 chat_groups.id',
+    topic_id BIGINT NOT NULL PRIMARY KEY COMMENT '私聊会话ID，等于 topics.id',
     project_id BIGINT NOT NULL COMMENT '所属项目ID',
     participant_a_type VARCHAR(16) NOT NULL COMMENT '参与者A类型，固定为 USER',
     participant_a_id BIGINT NOT NULL COMMENT '参与者A ID（用户）',
@@ -202,7 +202,7 @@ CREATE TABLE IF NOT EXISTS direct_conversations (
     UNIQUE KEY uk_direct_pair (project_id, participant_a_type, participant_a_id, participant_b_type, participant_b_id),
     KEY idx_direct_a (participant_a_id),
     KEY idx_direct_b (participant_b_id),
-    CONSTRAINT fk_direct_group FOREIGN KEY (group_id) REFERENCES chat_groups (id) ON DELETE CASCADE,
+    CONSTRAINT fk_direct_topic FOREIGN KEY (topic_id) REFERENCES topics (id) ON DELETE CASCADE,
     CONSTRAINT fk_direct_project FOREIGN KEY (project_id) REFERENCES projects (id),
     CONSTRAINT chk_direct_pair CHECK (
         participant_a_type = 'USER'
@@ -214,8 +214,8 @@ CREATE TABLE IF NOT EXISTS direct_conversations (
 CREATE TABLE IF NOT EXISTS
     messages (
         id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '消息ID',
-        group_id BIGINT NOT NULL COMMENT '所属项目群聊ID',
-        sequence_no BIGINT UNSIGNED NOT NULL COMMENT '群内单调递增消息序号',
+        topic_id BIGINT NOT NULL COMMENT '所属项目 Topic ID',
+        sequence_no BIGINT UNSIGNED NOT NULL COMMENT 'Topic 内单调递增消息序号',
         sender_type VARCHAR(16) NOT NULL COMMENT '发送方 USER/AGENT/SYSTEM',
         author_user_id BIGINT NULL COMMENT '用户作者ID；Agent/系统消息时为空',
         sender_agent_id BIGINT NULL COMMENT '发送 Agent ID；AGENT 消息必填，其余为空',
@@ -225,12 +225,12 @@ CREATE TABLE IF NOT EXISTS
         mentions JSON NULL COMMENT '提及对象JSON数组，元素含type(USER/AGENT)和id',
         reply_to_message_id BIGINT NULL COMMENT '回复或引用的原消息ID',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '发送时间（UTC）',
-        UNIQUE KEY uk_msg_seq (group_id, sequence_no),
-        UNIQUE KEY uk_msg_client (group_id, client_message_id),
+        UNIQUE KEY uk_msg_seq (topic_id, sequence_no),
+        UNIQUE KEY uk_msg_client (topic_id, client_message_id),
         KEY idx_msg_user (author_user_id),
         KEY idx_msg_agent (sender_agent_id),
         KEY idx_msg_reply (reply_to_message_id),
-        CONSTRAINT fk_msg_group FOREIGN KEY (group_id) REFERENCES chat_groups (id),
+        CONSTRAINT fk_msg_topic FOREIGN KEY (topic_id) REFERENCES topics (id),
         CONSTRAINT fk_msg_user FOREIGN KEY (author_user_id) REFERENCES users (id),
         CONSTRAINT fk_msg_agent FOREIGN KEY (sender_agent_id) REFERENCES agents (id),
         CONSTRAINT fk_msg_reply FOREIGN KEY (reply_to_message_id) REFERENCES messages (id),
@@ -248,7 +248,7 @@ CREATE TABLE IF NOT EXISTS
                  OR (sender_type = 'AGENT' AND author_user_id IS NULL AND sender_agent_id IS NOT NULL))
             )
         )
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目群聊有序消息，提及在MVP内以JSON保存';
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目 Topic 有序消息，提及在MVP内以JSON保存';
 
 CREATE TABLE IF NOT EXISTS
     attachments (
@@ -298,7 +298,7 @@ CREATE TABLE IF NOT EXISTS
 CREATE TABLE IF NOT EXISTS agent_runs (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     project_id BIGINT NOT NULL,
-    group_id BIGINT NOT NULL,
+    topic_id BIGINT NOT NULL,
     agent_id BIGINT NOT NULL COMMENT '执行该轮运行的项目内 Agent',
     trigger_message_id BIGINT NULL,
     parent_run_id BIGINT NULL,
@@ -321,7 +321,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     model_name VARCHAR(128) NULL COMMENT '实际使用的模型 ID',
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     finished_at DATETIME(6) NULL,
-    KEY idx_agent_run_group (group_id, created_at),
+    KEY idx_agent_run_topic (topic_id, created_at),
     KEY idx_agent_run_parent (parent_run_id),
     KEY idx_agent_run_message (trigger_message_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent loop 根运行及 subagent 运行';
@@ -358,7 +358,7 @@ CREATE TABLE IF NOT EXISTS
         id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '通知ID',
         recipient_user_id BIGINT NOT NULL COMMENT '接收通知的用户ID',
         project_id BIGINT NULL COMMENT '关联项目ID；系统级通知为空',
-        group_id BIGINT NULL COMMENT '关联项目群聊ID；非群通知为空',
+        topic_id BIGINT NULL COMMENT '关联项目 Topic ID；非 Topic 通知为空',
         kind VARCHAR(64) NOT NULL COMMENT '通知类型：MESSAGE_MENTION/INVITED/TEAM_JOINED/PROJECT_ADDED',
         title VARCHAR(255) NOT NULL COMMENT '一行通知标题',
         description TEXT NULL COMMENT '通知描述正文',
@@ -368,26 +368,26 @@ CREATE TABLE IF NOT EXISTS
         read_at DATETIME (6) NULL COMMENT '已读时间（UTC），未读为空',
         KEY idx_notif_user (recipient_user_id, is_read, created_at),
         KEY idx_notif_project (project_id),
-        KEY idx_notif_group (group_id),
+        KEY idx_notif_topic (topic_id),
         CONSTRAINT fk_notif_user FOREIGN KEY (recipient_user_id) REFERENCES users (id) ON DELETE CASCADE,
         CONSTRAINT fk_notif_project FOREIGN KEY (project_id) REFERENCES projects (id),
-        CONSTRAINT fk_notif_group FOREIGN KEY (group_id) REFERENCES chat_groups (id)
+        CONSTRAINT fk_notif_topic FOREIGN KEY (topic_id) REFERENCES topics (id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户通知中心';
 
 CREATE TABLE IF NOT EXISTS
-    group_read_state (
+    topic_read_state (
         user_id BIGINT NOT NULL COMMENT '用户ID',
-        group_id BIGINT NOT NULL COMMENT '项目群聊ID',
-        last_read_sequence_no BIGINT UNSIGNED NULL COMMENT '已读游标（群内消息序号，NULL 视为 0）',
+        topic_id BIGINT NOT NULL COMMENT '项目 Topic ID',
+        last_read_sequence_no BIGINT UNSIGNED NULL COMMENT '已读游标（Topic 内消息序号，NULL 视为 0）',
         updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
-        PRIMARY KEY (user_id, group_id),
-        KEY idx_grs_group (group_id),
-        CONSTRAINT fk_grs_group FOREIGN KEY (group_id) REFERENCES chat_groups (id)
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '群成员已读游标（未读数=最新sequence-游标，排除本人）';
+        PRIMARY KEY (user_id, topic_id),
+        KEY idx_grs_topic (topic_id),
+        CONSTRAINT fk_grs_topic FOREIGN KEY (topic_id) REFERENCES topics (id)
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Topic 成员已读游标（未读数=最新sequence-游标，排除本人）';
 
 -- 已存在的库不会重建表（README 第 2 步：数据卷初始化过的库不会重跑本脚本）；从上一个版本升级时手工执行：
 -- 1. 先执行本文件中新增的建表语句（CREATE TABLE IF NOT EXISTS，已存在则跳过）：
---    agents、group_agents、agent_run_tools。
+--    agents、topic_agents、agent_run_tools。
 -- 2. 再补已有表上新增的列、索引与约束；重复执行会报 Duplicate column/key，跳过即可：
 -- ALTER TABLE messages
 --     ADD COLUMN sender_agent_id BIGINT NULL COMMENT '发送 Agent ID；AGENT 消息必填，其余为空' AFTER author_user_id,
@@ -403,13 +403,13 @@ CREATE TABLE IF NOT EXISTS
 -- -- 旧 agent_runs 行没有 Agent 身份，加列前先清空（MVP 不保留执行历史）：
 -- DELETE FROM agent_runs;
 -- ALTER TABLE agent_runs
---     ADD COLUMN agent_id BIGINT NOT NULL COMMENT '执行该轮运行的项目内 Agent' AFTER group_id;
+--     ADD COLUMN agent_id BIGINT NOT NULL COMMENT '执行该轮运行的项目内 Agent' AFTER topic_id;
 -- -- 运行失败分类：不改 status，仅补充失败来源（成功与取消为空）：
 -- ALTER TABLE agent_runs
 --     ADD COLUMN failure_code VARCHAR(32) NULL COMMENT '失败分类：UPSTREAM_RATE_LIMITED/UPSTREAM_SERVER_ERROR/UPSTREAM_TIMEOUT/AGENT_FAILURE；成功与取消为空' AFTER status;
--- -- 群不再有单独的启用开关，Agent 以群成员的身份存在：
--- ALTER TABLE chat_groups DROP COLUMN qgent_enabled;
--- -- 项目记忆改成管理员在默认群确认后由 Agent 直接写入，旧候选表不再使用：
+-- -- Topic 不再有单独的启用开关，Agent 以 Topic 成员的身份存在：
+-- ALTER TABLE topics DROP COLUMN qgent_enabled;
+-- -- 项目记忆改成管理员在默认 Topic 确认后由 Agent 直接写入，旧候选表不再使用：
 -- DROP TABLE IF EXISTS project_memory_proposals;
 -- -- 项目 Agent 审批改为按申请 ID 进行，不再把申请绑定到 Agent 公布消息：
 -- ALTER TABLE agents DROP INDEX uk_agent_announced_message, DROP COLUMN announced_message_id;
@@ -417,21 +417,21 @@ CREATE TABLE IF NOT EXISTS
 -- ALTER TABLE agents
 --     DROP CHECK chk_agent_status,
 --     ADD CONSTRAINT chk_agent_status CHECK (status IN ('PENDING', 'ACTIVE', 'DISABLED', 'REJECTED'));
--- -- 私聊复用 chat_groups 行，新增会话类型列（direct_conversations 由上方建表语句创建）：
--- ALTER TABLE chat_groups
---     ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'GROUP' COMMENT '会话类型枚举：GROUP 群聊 / DIRECT 私聊' AFTER default_group,
---     ADD CONSTRAINT chk_chat_kind CHECK (kind IN ('GROUP', 'DIRECT'));
+-- -- 私聊复用 topics 行，新增会话类型列（direct_conversations 由上方建表语句创建）：
+-- ALTER TABLE topics
+--     ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'TOPIC' COMMENT '会话类型枚举：TOPIC 话题 / DIRECT 私聊' AFTER default_topic,
+--     ADD CONSTRAINT chk_chat_kind CHECK (kind IN ('TOPIC', 'DIRECT'));
 
 -- 全新整库初始化时上方 users 建表已含该列，此处仅服务已存在的库；已存在该列的库自动跳过。
 CREATE TABLE IF NOT EXISTS
-    user_group_preference (
+    user_topic_preference (
         user_id BIGINT NOT NULL COMMENT '用户ID',
-        group_id BIGINT NOT NULL COMMENT '项目群聊ID',
+        topic_id BIGINT NOT NULL COMMENT '项目 Topic ID',
         pinned TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否置顶（0/1）',
         updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
-        PRIMARY KEY (user_id, group_id),
-        KEY idx_ugp_group (group_id)
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户×群置顶偏好（跨设备同步）';
+        PRIMARY KEY (user_id, topic_id),
+        KEY idx_ugp_topic (topic_id)
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户×Topic 置顶偏好（跨设备同步）';
 
 -- 团队 App 连接和项目仓库导入；不绑定 Workspace。
 CREATE TABLE IF NOT EXISTS github_installations (

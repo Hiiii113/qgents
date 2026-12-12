@@ -24,8 +24,8 @@ public class NotificationEntity {
     // 关联项目 ID，点击跳转用；系统级通知为空。
     private Long projectId;
 
-    // 关联项目群聊 ID；非群来源的通知为空。
-    private Long groupId;
+    // 关联项目Topic ID；非群来源的通知为空。
+    private Long topicId;
 
     // 通知类型：MESSAGE_MENTION/INVITED/TEAM_JOINED/PROJECT_ADDED。
     private String kind;
