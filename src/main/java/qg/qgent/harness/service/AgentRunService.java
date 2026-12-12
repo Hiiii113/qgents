@@ -56,7 +56,7 @@ public class AgentRunService {
     }
 
     /**
-     * 一次根运行由一条已提交的用户消息触发；群聊与私聊共用同一条记录，group_id 就是会话 ID。
+     * 一次根运行由一条已提交的用户消息触发；Topic与私聊共用同一条记录，topic_id 就是会话 ID。
      */
     public AgentRunEntity startRoot(
         Long agentId,
@@ -67,7 +67,7 @@ public class AgentRunService {
         String instruction) {
         AgentRunEntity run = new AgentRunEntity();
         run.setProjectId(projectId);
-        run.setGroupId(conversationId);
+        run.setTopicId(conversationId);
         run.setAgentId(agentId);
         run.setTriggerMessageId(triggerMessageId);
         run.setCreatedBy(actor);
@@ -83,7 +83,7 @@ public class AgentRunService {
     public AgentRunEntity startChild(AgentRunEntity root, String instruction, Long workspaceId) {
         AgentRunEntity run = new AgentRunEntity();
         run.setProjectId(root.getProjectId());
-        run.setGroupId(root.getGroupId());
+        run.setTopicId(root.getTopicId());
         run.setAgentId(root.getAgentId());
         run.setTriggerMessageId(root.getTriggerMessageId());
         run.setParentRunId(root.getId());
@@ -238,15 +238,15 @@ public class AgentRunService {
         return cancelled;
     }
 
-    public int cancel(Long actor, Long projectId, Long groupId, Long messageId) {
-        var message = messages.getParticipantMessage(actor, projectId, groupId, messageId);
+    public int cancel(Long actor, Long projectId, Long topicId, Long messageId) {
+        var message = messages.getParticipantMessage(actor, projectId, topicId, messageId);
         if (!actor.toString().equals(message.getSenderId()))
             access.requireProjectAdmin(projectId, actor);
         List<AgentRunEntity> activeRoots =
             runs.selectList(
                 Wrappers.<AgentRunEntity>lambdaQuery()
                     .eq(AgentRunEntity::getProjectId, projectId)
-                    .eq(AgentRunEntity::getGroupId, groupId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
                     .eq(AgentRunEntity::getTriggerMessageId, messageId)
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
@@ -256,7 +256,7 @@ public class AgentRunService {
                 Wrappers.<AgentRunEntity>lambdaUpdate()
                     .set(AgentRunEntity::getStatus, RunStatus.CANCELLING)
                     .eq(AgentRunEntity::getProjectId, projectId)
-                    .eq(AgentRunEntity::getGroupId, groupId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
                     .eq(AgentRunEntity::getTriggerMessageId, messageId)
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));

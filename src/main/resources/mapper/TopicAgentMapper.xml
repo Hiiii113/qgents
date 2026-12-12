@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.chat.mapper.TopicAgentMapper">
+
+    <insert id="insertAgent">
+        INSERT IGNORE INTO topic_agents (topic_id, agent_id) VALUES (#{topicId}, #{agentId})
+    </insert>
+
+    <select id="selectAgents" resultType="qg.qgent.chat.mapper.view.TopicAgentRow">
+        SELECT a.id AS agent_id, a.name, a.avatar_url
+        FROM topic_agents ga
+        JOIN agents a ON a.id = ga.agent_id
+        WHERE ga.topic_id = #{topicId}
+        ORDER BY a.name
+    </select>
+
+    <select id="selectAgentIds" resultType="long">
+        SELECT agent_id FROM topic_agents WHERE topic_id = #{topicId}
+    </select>
+
+    <select id="selectTopicIds" resultType="long">
+        SELECT topic_id FROM topic_agents WHERE agent_id = #{agentId}
+    </select>
+
+    <select id="countAgents" resultType="java.lang.Long">
+        SELECT COUNT(*) FROM topic_agents WHERE topic_id = #{topicId}
+    </select>
+
+</mapper>

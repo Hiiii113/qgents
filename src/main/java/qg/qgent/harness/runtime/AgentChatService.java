@@ -36,7 +36,7 @@ import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.GroupMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.tool.MemoryTools;
 import qg.qgent.project.service.ProjectAccessService;
@@ -90,7 +90,7 @@ public class AgentChatService {
     private final SandboxFiles files;
     private final AttachmentService attachments;
     private final ProjectMemoryService memories;
-    private final GroupMemoryService groupMemory;
+    private final TopicMemoryService groupMemory;
     private final AgentMemoryService agentMemories;
     private final AgentService agents;
     private final AgentApplicationService agentApplications;
@@ -117,7 +117,7 @@ public class AgentChatService {
         SandboxFiles files,
         AttachmentService attachments,
         ProjectMemoryService memories,
-        GroupMemoryService groupMemory,
+        TopicMemoryService groupMemory,
         AgentMemoryService agentMemories,
         AgentService agents,
         AgentApplicationService agentApplications,
@@ -171,7 +171,7 @@ public class AgentChatService {
         SandboxFiles files,
         AttachmentService attachments,
         ProjectMemoryService memories,
-        GroupMemoryService groupMemory,
+        TopicMemoryService groupMemory,
         AgentMemoryService agentMemories,
         AgentService agents,
         AgentApplicationService agentApplications,
@@ -213,7 +213,7 @@ public class AgentChatService {
      */
     public void replyToMention(MessageSentEvent event, Long agentId, String instruction) {
         reply(
-            new TaskRun(agentId, event.projectId(), event.groupId(), event.actor(), event.messageId(), false),
+            new TaskRun(agentId, event.projectId(), event.topicId(), event.actor(), event.messageId(), false),
             instruction);
     }
 
@@ -240,9 +240,9 @@ public class AgentChatService {
         reply.setReplyToId(task.triggerMessageId());
         reply.setClientMessageId("qgent-reply:" + outcome.runId());
         if (task.direct()) {
-            messages.replyInConversation(task.agentId(), task.groupId(), reply);
+            messages.replyInConversation(task.agentId(), task.topicId(), reply);
         } else {
-            messages.sendAsAgent(task.agentId(), task.groupId(), reply);
+            messages.sendAsAgent(task.agentId(), task.topicId(), reply);
         }
     }
 
@@ -257,7 +257,7 @@ public class AgentChatService {
             runService.startRoot(
                 task.agentId(),
                 task.projectId(),
-                task.groupId(),
+                task.topicId(),
                 task.triggerMessageId(),
                 task.actorId(),
                 instruction);
@@ -266,7 +266,7 @@ public class AgentChatService {
             new WorkContext(
                 task.actorId(),
                 task.projectId(),
-                task.groupId(),
+                task.topicId(),
                 task.agentId(),
                 agent,
                 root.getId(),
@@ -298,7 +298,7 @@ public class AgentChatService {
                 userInput(
                     task.actorId(),
                     task.projectId(),
-                    task.groupId(),
+                    task.topicId(),
                     task.agentId(),
                     Scope.ROOT,
                     instruction,
@@ -379,7 +379,7 @@ public class AgentChatService {
     public record TaskRun(
         Long agentId,
         Long projectId,
-        Long groupId,
+        Long topicId,
         Long actorId,
         Long triggerMessageId,
         boolean direct) {}
@@ -408,14 +408,14 @@ public class AgentChatService {
     private String userInput(
         Long actor,
         Long projectId,
-        Long groupId,
+        Long topicId,
         Long agentId,
         Scope scope,
         String instruction,
         boolean direct,
         Long triggerMessageId) {
         return briefing.context(
-                actor, projectId, groupId, agentId, scope, direct, triggerMessageId)
+                actor, projectId, topicId, agentId, scope, direct, triggerMessageId)
             + "\n当前任务：\n"
             + instruction;
     }
@@ -477,7 +477,7 @@ public class AgentChatService {
                     AgentChatService.this.history,
                     work.actorId,
                     work.projectId,
-                    work.groupId);
+                    work.topicId);
             this.attachmentTools =
                 new ReadAttachmentTool(
                     AgentChatService.this.attachments,
@@ -486,7 +486,7 @@ public class AgentChatService {
                     execution.conversation::stageImage);
             this.memory = new MemoryTools(
                 memories, groupMemory, agentMemories,
-                work.actorId, work.projectId, work.direct ? null : work.groupId,
+                work.actorId, work.projectId, work.direct ? null : work.topicId,
                 work.agentId, canDelegate && !work.direct);
             // 申请只装配给主 Agent：子 Agent 不能替用户提交申请；审批工具再按真实发送者的管理员身份过滤。
             this.applicationTools =
@@ -559,7 +559,7 @@ public class AgentChatService {
                                 userInput(
                                     work.actorId,
                                     work.projectId,
-                                    work.groupId,
+                                    work.topicId,
                                     work.agentId,
                                     Scope.CHILD,
                                     text,
@@ -602,7 +602,7 @@ public class AgentChatService {
                 runService.cancel(
                     work.actorId,
                     work.projectId,
-                    work.groupId,
+                    work.topicId,
                     requiredId(messageId));
             ToolResult result = ToolResult.ok();
             result.put("cancelledRuns", cancelled);

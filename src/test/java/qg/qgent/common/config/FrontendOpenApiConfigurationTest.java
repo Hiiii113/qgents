@@ -14,13 +14,13 @@ import org.junit.jupiter.api.Test;
 class FrontendOpenApiConfigurationTest {
 
     @Test
-    void keepsOnlyPublicPathsAndGroupsThemWithoutInventingSummaries() {
+    void keepsOnlyPublicPathsAndTopicsThemWithoutInventingSummaries() {
         OpenAPI openApi =
                 new OpenAPI()
                         .paths(
                                 new Paths()
                                         .addPathItem(
-                                                "/api/v1/projects/{projectId}/groups/{groupId}/messages",
+                                                "/api/v1/projects/{projectId}/topics/{topicId}/messages",
                                                 new PathItem().post(new Operation()))
                                         .addPathItem(
                                                 "/api/v1/teams/{teamId}",
@@ -33,12 +33,12 @@ class FrontendOpenApiConfigurationTest {
 
         assertEquals(
                 List.of(
-                        "/api/v1/projects/{projectId}/groups/{groupId}/messages",
+                        "/api/v1/projects/{projectId}/topics/{topicId}/messages",
                         "/api/v1/teams/{teamId}"),
                 List.copyOf(openApi.getPaths().keySet()));
         Operation sendMessage =
                 openApi.getPaths()
-                        .get("/api/v1/projects/{projectId}/groups/{groupId}/messages")
+                        .get("/api/v1/projects/{projectId}/topics/{topicId}/messages")
                         .getPost();
         assertEquals(List.of("群组与消息"), sendMessage.getTags());
         assertNull(sendMessage.getSummary());

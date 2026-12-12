@@ -8,7 +8,7 @@ import qg.qgent.chat.dto.Mention;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.runtime.AgentChatService;
 import qg.qgent.support.TestIds;
@@ -17,7 +17,7 @@ class MessageSentListenerTest {
     private final MessageMapper messages = mock(MessageMapper.class);
     private final AgentChatService agents = mock(AgentChatService.class);
     private final MessageService messageService = mock(MessageService.class);
-    private final GroupService groupService = mock(GroupService.class);
+    private final TopicService groupService = mock(TopicService.class);
     private final MessageSentListener listener =
             new MessageSentListener(messages, agents, messageService, groupService);
 
@@ -37,7 +37,7 @@ class MessageSentListenerTest {
     }
 
     @Test
-    void eachMentionedGroupAgentRunsOnceForDuplicateMentions() {
+    void eachMentionedTopicAgentRunsOnceForDuplicateMentions() {
         Long firstAgent = TestIds.next(), secondAgent = TestIds.next();
         Mention first = mention(firstAgent);
         MessageSentEvent event = event(List.of(first, first, mention(secondAgent)));
@@ -45,7 +45,7 @@ class MessageSentListenerTest {
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
         when(messageService.agentInstruction(message)).thenReturn("你好");
-        when(groupService.groupAgentIds(event.groupId()))
+        when(groupService.groupAgentIds(event.topicId()))
                 .thenReturn(List.of(firstAgent, secondAgent));
 
         listener.onMessageSent(event);
@@ -63,7 +63,7 @@ class MessageSentListenerTest {
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
         when(messageService.agentInstruction(message)).thenReturn("你好");
-        when(groupService.groupAgentIds(event.groupId()))
+        when(groupService.groupAgentIds(event.topicId()))
                 .thenReturn(List.of(failingAgent, otherAgent));
         doThrow(new IllegalStateException("沙箱不可用"))
                 .when(agents)
@@ -76,13 +76,13 @@ class MessageSentListenerTest {
     }
 
     @Test
-    void agentOutsideTheGroupDoesNotRun() {
+    void agentOutsideTheTopicDoesNotRun() {
         Long groupAgent = TestIds.next(), foreignAgent = TestIds.next();
         MessageSentEvent event = event(List.of(mention(foreignAgent)));
         MessageEntity message = new MessageEntity();
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
-        when(groupService.groupAgentIds(event.groupId())).thenReturn(List.of(groupAgent));
+        when(groupService.groupAgentIds(event.topicId())).thenReturn(List.of(groupAgent));
 
         listener.onMessageSent(event);
 

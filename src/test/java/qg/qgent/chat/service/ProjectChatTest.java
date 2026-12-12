@@ -10,12 +10,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentService;
-import qg.qgent.chat.dto.GroupCreateRequest;
-import qg.qgent.chat.dto.GroupInviteRequest;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.dto.TopicCreateRequest;
+import qg.qgent.chat.dto.TopicInviteRequest;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.event.*;
 import qg.qgent.chat.mapper.*;
-import qg.qgent.chat.mapper.view.GroupAgentRow;
+import qg.qgent.chat.mapper.view.TopicAgentRow;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.event.ProjectCreatedEvent;
 import qg.qgent.project.mapper.*;
@@ -25,30 +25,30 @@ import qg.qgent.support.TestIds;
 import qg.qgent.user.mapper.*;
 
 class ProjectChatTest {
-    private final ChatGroupMapper groups = mock(ChatGroupMapper.class);
+    private final TopicMapper groups = mock(TopicMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
-    private final GroupUserMapper users = mock(GroupUserMapper.class);
-    private final GroupAgentMapper groupAgents = mock(GroupAgentMapper.class);
+    private final TopicUserMapper users = mock(TopicUserMapper.class);
+    private final TopicAgentMapper groupAgents = mock(TopicAgentMapper.class);
     private final AgentService agents = mock(AgentService.class);
     private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
-    private final GroupService service =
-            new GroupService(
+    private final TopicService service =
+            new TopicService(
                     groups,
                     projectMembers,
                     users,
                     mock(MessageMapper.class),
-                    mock(GroupReadStateMapper.class),
-                    mock(UserGroupPreferenceMapper.class),
+                    mock(TopicReadStateMapper.class),
+                    mock(UserTopicPreferenceMapper.class),
                     access,
                     mock(EventService.class),
                     groupAgents,
                     agents);
 
     @org.junit.jupiter.api.BeforeEach
-    void assignGeneratedGroupIds() {
-        when(groups.insert(any(ChatGroupEntity.class)))
+    void assignGeneratedTopicIds() {
+        when(groups.insert(any(TopicEntity.class)))
                 .thenAnswer(call -> {
-                    call.getArgument(0, ChatGroupEntity.class).setId(TestIds.next());
+                    call.getArgument(0, TopicEntity.class).setId(TestIds.next());
                     return 1;
                 });
     }
@@ -62,8 +62,8 @@ class ProjectChatTest {
         agent.setId(agentId);
         agent.setProjectId(projectId);
         when(agents.defaultAgent(projectId)).thenReturn(agent);
-        ChatGroupEntity[] stored = new ChatGroupEntity[1];
-        when(groups.insert(any(ChatGroupEntity.class)))
+        TopicEntity[] stored = new TopicEntity[1];
+        when(groups.insert(any(TopicEntity.class)))
                 .thenAnswer(call -> {
                     stored[0] = call.getArgument(0);
                     stored[0].setId(TestIds.next());
@@ -72,40 +72,40 @@ class ProjectChatTest {
         when(groups.selectById(any())).thenAnswer(call -> stored[0]);
         service.onProjectCreated(new ProjectCreatedEvent(projectId, "项目", actor));
         when(groups.selectOne(any())).thenReturn(stored[0]);
-        assertThat(service.ensureProjectGroup(projectId, actor, "项目").getId())
+        assertThat(service.ensureProjectTopic(projectId, actor, "项目").getId())
                 .isEqualTo(stored[0].getId().toString());
-        verify(groups).insert(any(ChatGroupEntity.class));
+        verify(groups).insert(any(TopicEntity.class));
         verify(groupAgents).insertAgent(stored[0].getId(), agentId);
         assertThat(stored[0].getProjectId()).isEqualTo(projectId);
     }
 
     @Test
-    void projectMemberCanAccessChatWithoutSeparateGroupMembership() {
-        Long projectId = TestIds.next(), groupId = TestIds.next(), actor = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    void projectMemberCanAccessChatWithoutSeparateTopicMembership() {
+        Long projectId = TestIds.next(), topicId = TestIds.next(), actor = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        when(groups.selectById(groupId)).thenReturn(group);
-        service.requireGroupMember(projectId, groupId, actor);
+        when(groups.selectById(topicId)).thenReturn(group);
+        service.requireTopicMember(projectId, topicId, actor);
         verify(access).requireProjectMember(projectId, actor);
     }
 
     @Test
     void membersListAgentsByTheirRealIdentity() {
-        Long projectId = TestIds.next(), groupId = TestIds.next(), actor = TestIds.next();
+        Long projectId = TestIds.next(), topicId = TestIds.next(), actor = TestIds.next();
         Long agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        group.setDefaultGroup(true);
-        when(groups.selectById(groupId)).thenReturn(group);
-        GroupAgentRow agent = new GroupAgentRow();
+        group.setDefaultTopic(true);
+        when(groups.selectById(topicId)).thenReturn(group);
+        TopicAgentRow agent = new TopicAgentRow();
         agent.setAgentId(agentId);
         agent.setName("项目助手");
         agent.setAvatarUrl("https://cdn.example.com/agent.png");
-        when(groupAgents.selectAgents(groupId)).thenReturn(List.of(agent));
+        when(groupAgents.selectAgents(topicId)).thenReturn(List.of(agent));
 
-        var members = service.members(actor, projectId, groupId);
+        var members = service.members(actor, projectId, topicId);
 
         assertThat(members)
                 .anySatisfy(member -> {
@@ -118,17 +118,17 @@ class ProjectChatTest {
     }
 
     @Test
-    void newGroupIncludesCreatorAndSelectedUsersAndAgents() {
+    void newTopicIncludesCreatorAndSelectedUsersAndAgents() {
         Long projectId = TestIds.next(), actor = TestIds.next(), teammate = TestIds.next();
         Long agentId = TestIds.next();
-        GroupCreateRequest body = new GroupCreateRequest();
+        TopicCreateRequest body = new TopicCreateRequest();
         body.setTitle("  方案讨论  ");
         body.setUserIds(List.of(teammate));
         body.setAgentIds(List.of(agentId));
         var response = service.create(actor, projectId, body);
-        ArgumentCaptor<ChatGroupEntity> saved = ArgumentCaptor.forClass(ChatGroupEntity.class);
+        ArgumentCaptor<TopicEntity> saved = ArgumentCaptor.forClass(TopicEntity.class);
         verify(groups).insert(saved.capture());
-        assertThat(saved.getValue().getDefaultGroup()).isFalse();
+        assertThat(saved.getValue().getDefaultTopic()).isFalse();
         assertThat(response.getTitle()).isEqualTo("方案讨论");
         assertThat(
                         new com.fasterxml.jackson.databind.ObjectMapper()
@@ -143,73 +143,73 @@ class ProjectChatTest {
     }
 
     @Test
-    void newGroupRequiresInvitedMembershipAndIsHiddenFromOthers() {
-        Long projectId = TestIds.next(), groupId = TestIds.next(), actor = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    void newTopicRequiresInvitedMembershipAndIsHiddenFromOthers() {
+        Long projectId = TestIds.next(), topicId = TestIds.next(), actor = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        group.setDefaultGroup(false);
-        when(groups.selectById(groupId)).thenReturn(group);
+        group.setDefaultTopic(false);
+        when(groups.selectById(topicId)).thenReturn(group);
         when(groups.listByProject(projectId)).thenReturn(List.of(group));
-        when(users.selectUserIds(groupId)).thenReturn(List.of(TestIds.next()));
-        assertThatThrownBy(() -> service.requireGroupMember(projectId, groupId, actor))
+        when(users.selectUserIds(topicId)).thenReturn(List.of(TestIds.next()));
+        assertThatThrownBy(() -> service.requireTopicMember(projectId, topicId, actor))
                 .isInstanceOf(ApiException.class);
         assertThat(service.list(actor, projectId)).isEmpty();
-        when(users.selectUserIds(groupId)).thenReturn(List.of(actor));
-        service.requireGroupMember(projectId, groupId, actor);
+        when(users.selectUserIds(topicId)).thenReturn(List.of(actor));
+        service.requireTopicMember(projectId, topicId, actor);
     }
 
     @Test
-    void inviteAddsMembersToExistingGroupWithoutChangingItsIdentity() {
+    void inviteAddsMembersToExistingTopicWithoutChangingItsIdentity() {
         Long projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 actor = TestIds.next(),
                 teammate = TestIds.next();
         Long agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        group.setDefaultGroup(false);
-        when(groups.selectById(groupId)).thenReturn(group);
-        when(users.selectUserIds(groupId)).thenReturn(List.of(actor));
-        GroupInviteRequest body = new GroupInviteRequest();
+        group.setDefaultTopic(false);
+        when(groups.selectById(topicId)).thenReturn(group);
+        when(users.selectUserIds(topicId)).thenReturn(List.of(actor));
+        TopicInviteRequest body = new TopicInviteRequest();
         body.setUserIds(List.of(teammate));
         body.setAgentIds(List.of(agentId));
-        service.invite(actor, projectId, groupId, body);
-        verify(users).insertUser(groupId, teammate);
-        verify(groupAgents).insertAgent(groupId, agentId);
+        service.invite(actor, projectId, topicId, body);
+        verify(users).insertUser(topicId, teammate);
+        verify(groupAgents).insertAgent(topicId, agentId);
         verify(agents).requireProjectAgents(projectId, List.of(agentId));
-        verify(groups, never()).insert(any(ChatGroupEntity.class));
+        verify(groups, never()).insert(any(TopicEntity.class));
     }
 
     @Test
-    void rejectsAgentFromAnotherProjectBeforeSavingGroup() {
+    void rejectsAgentFromAnotherProjectBeforeSavingTopic() {
         Long projectId = TestIds.next(), actor = TestIds.next(), foreignAgentId = TestIds.next();
         doThrow(
                         new ApiException(
                                 org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
-                                "INVALID_GROUP_AGENT",
+                                "INVALID_TOPIC_AGENT",
                                 "只能邀请本项目内的 Agent"))
                 .when(agents)
                 .requireProjectAgents(projectId, List.of(foreignAgentId));
-        GroupCreateRequest body = new GroupCreateRequest();
+        TopicCreateRequest body = new TopicCreateRequest();
         body.setTitle("讨论");
         body.setAgentIds(List.of(foreignAgentId));
         assertThatThrownBy(() -> service.create(actor, projectId, body))
                 .isInstanceOf(ApiException.class);
-        verify(groups, never()).insert(any(ChatGroupEntity.class));
+        verify(groups, never()).insert(any(TopicEntity.class));
         verify(groupAgents, never()).insertAgent(any(), any());
     }
 
     @Test
-    void groupAgentRepliesOnlyForAgentsInThatGroup() {
-        Long groupId = TestIds.next(), agentId = TestIds.next();
-        when(groupAgents.selectAgentIds(groupId)).thenReturn(List.of(agentId));
-        service.requireGroupAgent(groupId, agentId);
+    void groupAgentRepliesOnlyForAgentsInThatTopic() {
+        Long topicId = TestIds.next(), agentId = TestIds.next();
+        when(groupAgents.selectAgentIds(topicId)).thenReturn(List.of(agentId));
+        service.requireTopicAgent(topicId, agentId);
 
-        assertThatThrownBy(() -> service.requireGroupAgent(groupId, TestIds.next()))
+        assertThatThrownBy(() -> service.requireTopicAgent(topicId, TestIds.next()))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_GROUP"));
+                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_TOPIC"));
     }
 }

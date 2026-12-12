@@ -6,7 +6,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.chat.service.MessageService;
 
@@ -18,7 +18,7 @@ import qg.qgent.chat.service.MessageService;
 @RequiredArgsConstructor
 public class UserMentionListener {
     private final MessageMapper messages;
-    private final ChatGroupMapper groups;
+    private final TopicMapper groups;
     private final MessageService service;
 
     @Async("agentExecutor")
@@ -28,10 +28,10 @@ public class UserMentionListener {
             || event.mentions().stream().noneMatch(m -> "USER".equals(m.getType()))) return;
         try {
             var message = messages.selectById(event.messageId());
-            var group = groups.selectById(event.groupId());
+            var group = groups.selectById(event.topicId());
             service.notifyMentionedUsersAfterCommit(
                 event,
-                group == null ? "群聊" : group.getName(),
+                group == null ? "Topic" : group.getName(),
                 service.extractTextPreview(message));
         } catch (RuntimeException exception) {
             log.warn(

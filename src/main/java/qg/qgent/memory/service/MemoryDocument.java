@@ -116,7 +116,7 @@ public class MemoryDocument {
     }
 
     /**
-     * 正文哈希；后台发现用它判断群记忆是否变化。
+     * 正文哈希；后台发现用它判断Topic 记忆是否变化。
      */
     public String version(String content) {
         try {

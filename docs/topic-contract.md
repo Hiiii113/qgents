@@ -22,3 +22,9 @@
 - Topic 记忆路径由 `groups/<groupId>/memory.md` 改为 `topics/<topicId>/memory.md`；项目记忆和 Agent 私有记忆路径不变。私聊没有 Topic 记忆。
 - 默认 Topic 的成员、受限 Topic 的受邀成员、各自的消息和访问范围保持原有语义；私聊收到用户消息仍直接触发 Agent。新数据库不需要旧表或旧字段兼容。
 - 消费方完成迁移后，从消息发送公共入口验证默认和受限 Topic 的成员、消息及访问范围，并回归私聊；单独迁移数据模型时不能证明端到端行为。
+
+### 升级已有 Group 数据
+
+停止应用和后台任务并备份数据库及项目目录后，在已有数据库上执行 `src/main/resources/db/migrate_group_to_topic.sql` 一次。脚本保留会话 ID、成员、消息、已读、通知、运行和私聊关联；`GROUP` 转为 `TOPIC`，`DIRECT` 保持不变。它针对迁移前的 MySQL 8 表结构，DDL 自动提交，不可重复运行；失败时从备份恢复后重试。
+
+将每个项目目录下的 `groups` 目录完整移动为同级 `topics`，保留其中以会话 ID 命名的子目录及 `memory.md`、`memory-meta.json` 等文件。确认目标目录不存在或逐项核对冲突后再移动，勿覆盖已有数据。项目记忆和 Agent 私有记忆不移动。数据库和文件均迁移完成后再启动应用。

@@ -42,7 +42,7 @@ public class AgentApplicationService {
     }
 
     /**
-     * 提交自定义 Agent 申请，保存为待审批记录，此时还不能邀请入群或运行。
+     * 提交自定义 Agent 申请，保存为待审批记录，此时还不能邀请加入 Topic或运行。
      */
     @Transactional
     public AgentEntity apply(Long actor, Long projectId, AgentApplicationRequest request) {
@@ -107,8 +107,8 @@ public class AgentApplicationService {
     }
 
     /**
-     * 管理员停用已启用的自定义 Agent；默认 Agent 是项目群聊的保底成员，不能停用。
-     * 只改状态，群成员、MCP 绑定和历史消息都保留。
+     * 管理员停用已启用的自定义 Agent；默认 Agent 是项目Topic的保底成员，不能停用。
+     * 只改状态，Topic 成员、MCP 绑定和历史消息都保留。
      */
     @Transactional
     public AgentEntity disable(Long actor, Long projectId, Long agentId) {
@@ -128,7 +128,7 @@ public class AgentApplicationService {
     }
 
     /**
-     * 管理员重新启用已停用的自定义 Agent；原有的群成员与 MCP 绑定立即恢复可用。
+     * 管理员重新启用已停用的自定义 Agent；原有的Topic 成员与 MCP 绑定立即恢复可用。
      */
     @Transactional
     public AgentEntity enable(Long actor, Long projectId, Long agentId) {

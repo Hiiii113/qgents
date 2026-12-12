@@ -13,7 +13,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class DirectConversationResponse {
 
-    @Schema(description = "会话 ID；消息与实时事件里的 groupId 就是它")
+    @Schema(description = "会话 ID；消息与实时事件里的 topicId 就是它")
     private String id;
 
     @Schema(description = "所属项目 ID")
@@ -23,7 +23,7 @@ public class DirectConversationResponse {
     private DirectPeer peer;
 
     @Schema(description = "最新消息摘要；从未发言为空")
-    private GroupLatestMessage lastMessage;
+    private TopicLatestMessage lastMessage;
 
     @Schema(description = "最近消息时间（ISO8601 UTC）；从未发言为空")
     private String lastMessageAt;

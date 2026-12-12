@@ -10,7 +10,7 @@ import qg.qgent.chat.dto.Mention;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.runtime.AgentChatService;
 
@@ -26,13 +26,13 @@ public class MessageSentListener {
     private final MessageMapper messageMapper;
     private final AgentChatService agentChatService;
     private final MessageService messageService;
-    private final GroupService groupService;
+    private final TopicService groupService;
 
     public MessageSentListener(
         MessageMapper messageMapper,
         AgentChatService agentChatService,
         MessageService messageService,
-        GroupService groupService) {
+        TopicService groupService) {
         this.messageMapper = messageMapper;
         this.agentChatService = agentChatService;
         this.messageService = messageService;
@@ -42,7 +42,7 @@ public class MessageSentListener {
     /**
      * 消息提交后异步执行，不占用发送消息的请求线程。
      * <p>
-     * 每个被 @ 且在当前群内的 Agent 各自启动一轮运行；重复提及同一 Agent 只启动一次。
+     * 每个被 @ 且在当前Topic 内的 Agent 各自启动一轮运行；重复提及同一 Agent 只启动一次。
      */
     @Async("agentExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -67,7 +67,7 @@ public class MessageSentListener {
                 return;
             }
             String instruction = messageService.agentInstruction(message);
-            List<Long> groupAgentIds = groupService.groupAgentIds(event.groupId());
+            List<Long> groupAgentIds = groupService.groupAgentIds(event.topicId());
             agentIds.stream()
                 .filter(groupAgentIds::contains)
                 .forEach(agentId -> runOne(event, agentId, instruction));
@@ -87,8 +87,8 @@ public class MessageSentListener {
             agentChatService.replyToMention(event, agentId, instruction);
         } catch (RuntimeException e) {
             log.warn(
-                "agent run skipped, groupId={}, agentId={}: {}",
-                event.groupId(),
+                "agent run skipped, topicId={}, agentId={}: {}",
+                event.topicId(),
                 agentId,
                 e.getMessage());
         }

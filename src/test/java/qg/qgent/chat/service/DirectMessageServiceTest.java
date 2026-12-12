@@ -21,14 +21,14 @@ import qg.qgent.agent.service.AgentService;
 import qg.qgent.chat.dto.DirectConversationCreateRequest;
 import qg.qgent.chat.dto.DirectConversationResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.DirectConversationEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
-import qg.qgent.chat.mapper.GroupUserMapper;
+import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.mapper.view.GroupLatestMessageRow;
-import qg.qgent.chat.mapper.view.GroupUnreadRow;
+import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
+import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
@@ -43,11 +43,11 @@ import qg.qgent.user.mapper.UserMapper;
 class DirectMessageServiceTest {
 
     private final DirectConversationMapper conversations = mock(DirectConversationMapper.class);
-    private final ChatGroupMapper groups = mock(ChatGroupMapper.class);
-    private final GroupUserMapper groupUsers = mock(GroupUserMapper.class);
+    private final TopicMapper groups = mock(TopicMapper.class);
+    private final TopicUserMapper groupUsers = mock(TopicUserMapper.class);
     private final MessageMapper messages = mock(MessageMapper.class);
     private final MessageService messageService = mock(MessageService.class);
-    private final GroupService groupService = mock(GroupService.class);
+    private final TopicService groupService = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
     private final ProjectMapper projects = mock(ProjectMapper.class);
@@ -76,8 +76,8 @@ class DirectMessageServiceTest {
 
     @BeforeEach
     void emptyUnreadAndLatest() {
-        when(messages.selectLatestByGroupIds(any())).thenReturn(List.of());
-        when(messages.countUnreadByGroupIds(any(), any())).thenReturn(List.of());
+        when(messages.selectLatestByTopicIds(any())).thenReturn(List.of());
+        when(messages.countUnreadByTopicIds(any(), any())).thenReturn(List.of());
     }
 
     @Test
@@ -134,7 +134,7 @@ class DirectMessageServiceTest {
                         DirectConversationEntity.TYPE_AGENT,
                         agentId);
         when(conversations.selectById(conversationId)).thenReturn(row);
-        when(groups.selectById(conversationId)).thenReturn(directGroup(conversationId, projectId));
+        when(groups.selectById(conversationId)).thenReturn(directTopic(conversationId, projectId));
         when(agents.requireActiveProjectAgent(projectId, agentId))
                 .thenThrow(
                         new ApiException(
@@ -170,7 +170,7 @@ class DirectMessageServiceTest {
                         Math.max(actor, peer));
         when(conversations.selectOne(any())).thenReturn(existing);
         when(conversations.selectById(conversationId)).thenReturn(existing);
-        when(groups.selectById(conversationId)).thenReturn(directGroup(conversationId, projectId));
+        when(groups.selectById(conversationId)).thenReturn(directTopic(conversationId, projectId));
         when(projectMembers.selectByProjectAndUser(projectId, peer))
                 .thenReturn(mock(qg.qgent.project.entity.ProjectMemberEntity.class));
         when(users.selectBatchIds(any()))
@@ -181,22 +181,22 @@ class DirectMessageServiceTest {
 
         assertThat(response.getId()).isEqualTo(conversationId.toString());
         assertThat(response.getPeer().id()).isEqualTo(Long.toString(Math.max(actor, peer)));
-        verify(groups, never()).insert(any(ChatGroupEntity.class));
+        verify(groups, never()).insert(any(TopicEntity.class));
         verify(conversations, never()).insert(any(DirectConversationEntity.class));
         verify(projects).selectByIdForUpdate(projectId);
     }
 
     @Test
-    void userAgentConversationRegistersOnlyTheUserAsGroupMember() {
+    void userAgentConversationRegistersOnlyTheUserAsTopicMember() {
         Long agentId = TestIds.next();
-        AtomicReference<ChatGroupEntity> storedGroup = new AtomicReference<>();
+        AtomicReference<TopicEntity> storedTopic = new AtomicReference<>();
         AtomicReference<DirectConversationEntity> storedConversation = new AtomicReference<>();
-        when(groups.insert(any(ChatGroupEntity.class)))
+        when(groups.insert(any(TopicEntity.class)))
                 .thenAnswer(
                         call -> {
-                            ChatGroupEntity group = call.getArgument(0);
+                            TopicEntity group = call.getArgument(0);
                             group.setId(conversationId);
-                            storedGroup.set(group);
+                            storedTopic.set(group);
                             return 1;
                         });
         when(conversations.insert(any(DirectConversationEntity.class)))
@@ -207,7 +207,7 @@ class DirectMessageServiceTest {
                         });
         when(conversations.selectOne(any())).thenReturn(null);
         when(conversations.selectById(any())).thenAnswer(call -> storedConversation.get());
-        when(groups.selectById(any())).thenAnswer(call -> storedGroup.get());
+        when(groups.selectById(any())).thenAnswer(call -> storedTopic.get());
         when(agents.requireActiveProjectAgent(projectId, agentId)).thenReturn(activeAgent(agentId));
         when(agentRows.selectBatchIds(any()))
                 .thenReturn(List.of(activeAgent(agentId)));
@@ -215,8 +215,8 @@ class DirectMessageServiceTest {
         DirectConversationResponse response =
                 service.create(actor, projectId, request("AGENT", agentId));
 
-        assertThat(storedGroup.get().getKind()).isEqualTo(ChatGroupEntity.KIND_DIRECT);
-        assertThat(storedGroup.get().getDefaultGroup()).isFalse();
+        assertThat(storedTopic.get().getKind()).isEqualTo(TopicEntity.KIND_DIRECT);
+        assertThat(storedTopic.get().getDefaultTopic()).isFalse();
         assertThat(storedConversation.get().getParticipantAType())
                 .isEqualTo(DirectConversationEntity.TYPE_USER);
         assertThat(storedConversation.get().getParticipantAId()).isEqualTo(actor);
@@ -233,14 +233,14 @@ class DirectMessageServiceTest {
     void anAgentWhoseIdCollidesWithTheUsersIdIsStillAValidPeer() {
         // users 与 agents 各自 AUTO_INCREMENT，第一个用户和默认 Agent 常常都是 1。
         Long sharedId = 1L;
-        AtomicReference<ChatGroupEntity> storedGroup = new AtomicReference<>();
+        AtomicReference<TopicEntity> storedTopic = new AtomicReference<>();
         AtomicReference<DirectConversationEntity> storedConversation = new AtomicReference<>();
-        when(groups.insert(any(ChatGroupEntity.class)))
+        when(groups.insert(any(TopicEntity.class)))
                 .thenAnswer(
                         call -> {
-                            ChatGroupEntity group = call.getArgument(0);
+                            TopicEntity group = call.getArgument(0);
                             group.setId(conversationId);
-                            storedGroup.set(group);
+                            storedTopic.set(group);
                             return 1;
                         });
         when(conversations.insert(any(DirectConversationEntity.class)))
@@ -251,7 +251,7 @@ class DirectMessageServiceTest {
                         });
         when(conversations.selectOne(any())).thenReturn(null);
         when(conversations.selectById(any())).thenAnswer(call -> storedConversation.get());
-        when(groups.selectById(any())).thenAnswer(call -> storedGroup.get());
+        when(groups.selectById(any())).thenAnswer(call -> storedTopic.get());
         when(agents.requireActiveProjectAgent(projectId, sharedId))
                 .thenReturn(activeAgent(sharedId));
         when(agentRows.selectBatchIds(any())).thenReturn(List.of(activeAgent(sharedId)));
@@ -273,10 +273,10 @@ class DirectMessageServiceTest {
     void userUserConversationStoresThePairInCanonicalOrder() {
         Long peer = actor + 10;
         AtomicReference<DirectConversationEntity> stored = new AtomicReference<>();
-        when(groups.insert(any(ChatGroupEntity.class)))
+        when(groups.insert(any(TopicEntity.class)))
                 .thenAnswer(
                         call -> {
-                            call.getArgument(0, ChatGroupEntity.class).setId(conversationId);
+                            call.getArgument(0, TopicEntity.class).setId(conversationId);
                             return 1;
                         });
         when(conversations.insert(any(DirectConversationEntity.class)))
@@ -287,7 +287,7 @@ class DirectMessageServiceTest {
                         });
         when(conversations.selectOne(any())).thenReturn(null);
         when(conversations.selectById(any())).thenAnswer(call -> stored.get());
-        when(groups.selectById(any())).thenReturn(directGroup(conversationId, projectId));
+        when(groups.selectById(any())).thenReturn(directTopic(conversationId, projectId));
         when(projectMembers.selectByProjectAndUser(projectId, peer))
                 .thenReturn(mock(qg.qgent.project.entity.ProjectMemberEntity.class));
         when(users.selectBatchIds(any())).thenReturn(List.of(user(peer, "小王")));
@@ -313,7 +313,7 @@ class DirectMessageServiceTest {
         assertThat(withSelf.code()).isEqualTo("DIRECT_PEER_INVALID");
         assertThat(withOutsider.code()).isEqualTo("DIRECT_PEER_INVALID");
         assertThat(withOutsider.status()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
-        verify(groups, never()).insert(any(ChatGroupEntity.class));
+        verify(groups, never()).insert(any(TopicEntity.class));
         verify(projects, never()).selectByIdForUpdate(any());
     }
 
@@ -340,24 +340,24 @@ class DirectMessageServiceTest {
                         actor);
         when(conversations.listForUser(projectId, actor))
                 .thenReturn(List.of(withUser, withAgent));
-        ChatGroupEntity older = directGroup(otherProjectConversation, projectId);
+        TopicEntity older = directTopic(otherProjectConversation, projectId);
         older.setCreatedAt(LocalDateTime.now().minusDays(2));
-        ChatGroupEntity newer = directGroup(conversationId, projectId);
+        TopicEntity newer = directTopic(conversationId, projectId);
         newer.setCreatedAt(LocalDateTime.now().minusDays(1));
         newer.setLastMessageAt(LocalDateTime.now());
         when(groups.selectBatchIds(any())).thenReturn(List.of(older, newer));
         when(agentRows.selectBatchIds(any())).thenReturn(List.of(activeAgent(peerAgent)));
         when(users.selectBatchIds(any())).thenReturn(List.of(user(peerUser, "小王")));
-        GroupLatestMessageRow latest = new GroupLatestMessageRow();
-        latest.setGroupId(conversationId);
+        TopicLatestMessageRow latest = new TopicLatestMessageRow();
+        latest.setTopicId(conversationId);
         latest.setSenderName("评审助手");
         latest.setText("已改完");
         latest.setMessageType("TEXT");
-        when(messages.selectLatestByGroupIds(any())).thenReturn(List.of(latest));
-        GroupUnreadRow unread = new GroupUnreadRow();
-        unread.setGroupId(conversationId);
+        when(messages.selectLatestByTopicIds(any())).thenReturn(List.of(latest));
+        TopicUnreadRow unread = new TopicUnreadRow();
+        unread.setTopicId(conversationId);
         unread.setUnread(2L);
-        when(messages.countUnreadByGroupIds(any(), any())).thenReturn(List.of(unread));
+        when(messages.countUnreadByTopicIds(any(), any())).thenReturn(List.of(unread));
 
         List<DirectConversationResponse> found = service.list(actor, projectId);
 
@@ -385,9 +385,9 @@ class DirectMessageServiceTest {
     }
 
     private DirectConversationEntity conversation(
-        Long groupId, Long project, String aType, Long aId, String bType, Long bId) {
+        Long topicId, Long project, String aType, Long aId, String bType, Long bId) {
         DirectConversationEntity conversation = new DirectConversationEntity();
-        conversation.setGroupId(groupId);
+        conversation.setTopicId(topicId);
         conversation.setProjectId(project);
         conversation.setParticipantAType(aType);
         conversation.setParticipantAId(aId);
@@ -397,12 +397,12 @@ class DirectMessageServiceTest {
         return conversation;
     }
 
-    private ChatGroupEntity directGroup(Long groupId, Long project) {
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    private TopicEntity directTopic(Long topicId, Long project) {
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(project);
-        group.setKind(ChatGroupEntity.KIND_DIRECT);
-        group.setDefaultGroup(false);
+        group.setKind(TopicEntity.KIND_DIRECT);
+        group.setDefaultTopic(false);
         group.setName("私聊");
         group.setCreatedAt(LocalDateTime.now());
         return group;

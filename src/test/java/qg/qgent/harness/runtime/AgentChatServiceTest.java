@@ -42,11 +42,11 @@ import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
 import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.chat.dto.ContextMessage;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.event.DirectMessageSentEvent;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.github.service.GitHubRepositoryService;
@@ -60,10 +60,10 @@ import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.mcp.tool.McpToolCallbacks;
-import qg.qgent.memory.dto.GroupMemoryResponse;
+import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.GroupMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
@@ -214,19 +214,19 @@ class AgentChatServiceTest {
                     .thenThrow(new IllegalStateException("模型不可用"));
             Long failedActor = TestIds.next(),
                     failedProject = TestIds.next(),
-                    failedGroup = TestIds.next();
+                    failedTopic = TestIds.next();
             var failed =
                     fixture(
                             failingModel,
                             failedActor,
                             failedProject,
-                            failedGroup,
+                            failedTopic,
                             null,
                             childExecutor);
             failed.service()
                     .runTask(
                             new AgentChatService.TaskRun(
-                                    failed.agentId(), failedProject, failedGroup, failedActor, null, false),
+                                    failed.agentId(), failedProject, failedTopic, failedActor, null, false),
                             "没有用量");
 
             List<String> finalized =
@@ -259,7 +259,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void directMessageRunRepliesIntoTheConversationWithoutGroupMemoryOrSharedMemoryWrites() {
+    void directMessageRunRepliesIntoTheConversationWithoutTopicMemoryOrSharedMemoryWrites() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 conversation = TestIds.next(),
@@ -288,7 +288,7 @@ class AgentChatServiceTest {
                         item ->
                                 assertThat(text(item))
                                         .contains("当前私聊")
-                                        .doesNotContain("当前群记忆", "当前群："));
+                                        .doesNotContain("当前Topic 记忆", "当前 Topic："));
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .contains("read_memory", "edit_memory", "write_memory");
@@ -523,7 +523,7 @@ class AgentChatServiceTest {
         assertThat(childInput.get())
                 .contains(
                         "published-skill", "适用于测试任务", "activate_skill", "# 项目约定", "# 群约定", "# 你的分工")
-                .doesNotContain("root-only 群名", "近期群消息");
+                .doesNotContain("root-only 群名", "近期Topic 消息");
         assertThat(childToolNames.get())
                 .doesNotContain(
                         "start_subagent",
@@ -542,7 +542,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void otherGroupsAreReadThroughToolsBoundToTheCurrentRun() {
+    void otherTopicsAreReadThroughToolsBoundToTheCurrentRun() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -562,7 +562,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void searchesOnlyCurrentHistoryEvenWhenGivenAnotherGroup() {
+    void searchesOnlyCurrentHistoryEvenWhenGivenAnotherTopic() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -577,14 +577,14 @@ class AgentChatServiceTest {
                     if (calls.incrementAndGet() == 1) {
                         return toolCall(
                                 "search_chat_history",
-                                "{\"groupId\":\"" + source + "\",\"query\":\"登录\"}");
+                                "{\"topicId\":\"" + source + "\",\"query\":\"登录\"}");
                     }
                     toolResult.set(
                             ((ModelMessage.ToolResponseMessage) request.messages().getLast())
                                     .responses()
                                     .getFirst()
                                     .responseData());
-                    return reply("当前群没有相关消息");
+                    return reply("当前 Topic没有相关消息");
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
@@ -601,7 +601,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(group),
-                        argThat(request -> "当前群没有相关消息".equals(request.getContent().get("text"))));
+                        argThat(request -> "当前 Topic没有相关消息".equals(request.getContent().get("text"))));
     }
 
     @Test
@@ -1462,14 +1462,14 @@ class AgentChatServiceTest {
         when(adminModel.stream(any(), any())).thenReturn(reply("已审批"));
         Long adminActor = TestIds.next(),
                 adminProject = TestIds.next(),
-                adminGroup = TestIds.next(),
+                adminTopic = TestIds.next(),
                 adminMessage = TestIds.next();
         var admin =
                 fixture(
                         adminModel,
                         adminActor,
                         adminProject,
-                        adminGroup,
+                        adminTopic,
                         adminMessage,
                         childExecutor);
         when(admin.access().isProjectAdmin(adminProject, adminActor)).thenReturn(true);
@@ -1517,8 +1517,8 @@ class AgentChatServiceTest {
                 .contains("先看历史")
                 .doesNotContain("] USER " + actor + "：检查登录")
                 .endsWith("当前任务：\n检查登录");
-        assertThat(input.indexOf("当前项目记忆")).isLessThan(input.indexOf("当前群："));
-        assertThat(input.indexOf("近期群消息")).isLessThan(input.indexOf("当前任务："));
+        assertThat(input.indexOf("当前项目记忆")).isLessThan(input.indexOf("当前 Topic："));
+        assertThat(input.indexOf("近期Topic 消息")).isLessThan(input.indexOf("当前任务："));
     }
 
     @Test
@@ -1622,22 +1622,22 @@ class AgentChatServiceTest {
         SkillService skills = mock(SkillService.class);
         ChatHistoryService history = mock(ChatHistoryService.class);
         AttachmentService attachments = mock(AttachmentService.class);
-        GroupService groups = mock(GroupService.class);
+        TopicService groups = mock(TopicService.class);
         Long agentId = TestIds.next();
         when(skills.publishedCatalog(actor, project))
                 .thenReturn(
                         List.of(new ContextSkill(TestIds.next(), "published-skill", "适用于测试任务")));
-        ChatGroupEntity groupEntity = new ChatGroupEntity();
+        TopicEntity groupEntity = new TopicEntity();
         groupEntity.setId(group);
         groupEntity.setProjectId(project);
         groupEntity.setName("root-only 群名");
-        when(groups.requireChatGroup(project, group, actor)).thenReturn(groupEntity);
+        when(groups.requireTopic(project, group, actor)).thenReturn(groupEntity);
         when(history.recentMessages(actor, project, group, 30)).thenReturn(List.of());
         AgentRunEntity root = new AgentRunEntity();
         root.setId(TestIds.next());
         root.setProjectId(project);
         root.setAgentId(agentId);
-        root.setGroupId(group);
+        root.setTopicId(group);
         root.setTriggerMessageId(message);
         root.setCreatedBy(actor);
         root.setStatus(RunStatus.RUNNING);
@@ -1685,15 +1685,15 @@ class AgentChatServiceTest {
         when(memories.get(any(), any()))
                 .thenReturn(
                         new ProjectMemoryResponse("1", "# 项目约定", java.time.LocalDateTime.now()));
-        var groupMemory = mock(GroupMemoryService.class);
+        var groupMemory = mock(TopicMemoryService.class);
         when(groupMemory.read(any(), any()))
-                .thenReturn(new GroupMemoryResponse("1", "2", "# 群约定", null));
+                .thenReturn(new TopicMemoryResponse("1", "2", "# 群约定", null));
         Long replyMessageId = TestIds.next();
         when(messages.sendAsAgent(anyLong(), anyLong(), any()))
                 .thenAnswer(invocation -> {
                     var reply = new qg.qgent.chat.dto.MessageResponse();
                     reply.setId(replyMessageId.toString());
-                    reply.setGroupId(group.toString());
+                    reply.setTopicId(group.toString());
                     return reply;
                 });
         var agentMemories = mock(AgentMemoryService.class);
@@ -1763,7 +1763,7 @@ class AgentChatServiceTest {
         AgentRunEntity child = new AgentRunEntity();
         child.setId(TestIds.next());
         child.setProjectId(parent.getProjectId());
-        child.setGroupId(parent.getGroupId());
+        child.setTopicId(parent.getTopicId());
         child.setTriggerMessageId(parent.getTriggerMessageId());
         child.setParentRunId(parent.getId());
         child.setCreatedBy(parent.getCreatedBy());
@@ -1857,9 +1857,9 @@ class AgentChatServiceTest {
             SandboxSessionManager sessions,
             AttachmentService attachments,
             Long replyMessageId,
-            GroupService groups,
+            TopicService groups,
             ChatHistoryService history,
-            GroupMemoryService groupMemory,
+            TopicMemoryService groupMemory,
             AgentMemoryService agentMemories,
             AgentService agents,
             AgentApplicationService agentApplications,

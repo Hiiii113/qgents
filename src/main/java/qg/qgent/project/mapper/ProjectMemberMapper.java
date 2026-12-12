@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
-import qg.qgent.chat.mapper.view.GroupMemberRow;
+import qg.qgent.chat.mapper.view.TopicMemberRow;
 import qg.qgent.project.entity.ProjectMemberEntity;
 
 import java.util.List;
@@ -38,9 +38,9 @@ public interface ProjectMemberMapper extends BaseMapper<ProjectMemberEntity> {
     }
 
     /**
-     * 查询项目成员列表（含昵称、头像、邮箱），按加入时间排序（默认群聊成员来自项目成员）。
+     * 查询项目成员列表（含昵称、头像、邮箱），按加入时间排序（默认Topic成员来自项目成员）。
      */
-    List<GroupMemberRow> selectMembers(@Param("projectId") Long projectId);
+    List<TopicMemberRow> selectMembers(@Param("projectId") Long projectId);
 
     /**
      * 统计项目成员数（用作群详情 memberCount）。

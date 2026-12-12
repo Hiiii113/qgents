@@ -20,7 +20,7 @@ import java.util.List;
 
 /**
  * 私聊接口：会话列表、发起会话、消息收发与已读。
- * 私聊记录只有会话双方可读，项目管理员没有越权入口；消息结构与群聊一致，groupId 即会话 ID。
+ * 私聊记录只有会话双方可读，项目管理员没有越权入口；消息结构与Topic一致，topicId 即会话 ID。
  */
 @RestController
 @RequestMapping("/api/v1")

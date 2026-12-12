@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Harness 核心业务指标：Agent 运行、模型调用与工具执行。
  * <p>
- * 所有 Tag 严格限制为低基数枚举，不放入 projectId、groupId、runId 等高基数标识。
+ * 所有 Tag 严格限制为低基数枚举，不放入 projectId、topicId、runId 等高基数标识。
  */
 @Component
 public class HarnessMetrics {

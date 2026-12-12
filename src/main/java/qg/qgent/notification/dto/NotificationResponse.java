@@ -34,8 +34,8 @@ public class NotificationResponse {
     @Schema(description = "所属项目 ID")
     private String projectId;
 
-    @Schema(description = "来源项目群聊 ID")
-    private String groupId;
+    @Schema(description = "来源项目Topic ID")
+    private String topicId;
 
     @Schema(description = "关联资源 ID，用于定位消息、邀请或成员")
     private String resourceId;

@@ -19,8 +19,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
-import qg.qgent.chat.entity.ChatGroupEntity;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.entity.TopicEntity;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.dto.AgentRunSnapshot;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
@@ -36,13 +36,13 @@ import tools.jackson.databind.json.JsonMapper;
 class AgentStreamServiceTest {
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
     private final AgentRunToolMapper toolRuns = mock(AgentRunToolMapper.class);
-    private final GroupService groups = mock(GroupService.class);
+    private final TopicService groups = mock(TopicService.class);
     private final RealtimeHub realtime = mock(RealtimeHub.class);
     private final AgentStreamService service = new AgentStreamService(runs, toolRuns, groups, realtime);
     private final List<AgentRunToolEntity> toolRows = new CopyOnWriteArrayList<>();
 
     {
-        when(groups.requireGroupMember(any(), any(), any())).thenReturn(new ChatGroupEntity());
+        when(groups.requireTopicMember(any(), any(), any())).thenReturn(new TopicEntity());
         when(toolRuns.insert(any(AgentRunToolEntity.class)))
                 .thenAnswer(invocation -> {
                     AgentRunToolEntity row = invocation.getArgument(0);
@@ -65,10 +65,10 @@ class AgentStreamServiceTest {
     }
 
     @Test
-    void broadcastsOnlyActivityAndTextToTheGroupMembers() {
+    void broadcastsOnlyActivityAndTextToTheTopicMembers() {
         AgentRunEntity run = run();
         Long member = TestIds.next();
-        when(groups.memberUserIds(run.getGroupId())).thenReturn(Set.of(member));
+        when(groups.memberUserIds(run.getTopicId())).thenReturn(Set.of(member));
         RunStreamSink sink = service.sink(run);
         sink.roundStarted();
         sink.delta("正在检查仓库结构。");
@@ -88,7 +88,7 @@ class AgentStreamServiceTest {
         assertThat(frames).allSatisfy(frame -> {
             assertThat(frame.scope()).isEqualTo("project");
             assertThat(frame.projectId()).isEqualTo(run.getProjectId().toString());
-            assertThat(frame.groupId()).isEqualTo(run.getGroupId().toString());
+            assertThat(frame.topicId()).isEqualTo(run.getTopicId().toString());
             assertThat(frame.resourceId()).isEqualTo(run.getId().toString());
             assertThat(frame.payload()).doesNotContainKeys(
                     "toolCallId", "tool", "tools", "input", "output", "phase", "arguments");
@@ -225,7 +225,7 @@ class AgentStreamServiceTest {
         AgentRunEntity uncached = run();
         uncached.setStatus(RunStatus.SUCCEEDED);
         when(runs.selectList(any())).thenReturn(List.of(cached, uncached));
-        assertThat(service.recentRuns(cached.getProjectId(), cached.getGroupId(), TestIds.next(), 20))
+        assertThat(service.recentRuns(cached.getProjectId(), cached.getTopicId(), TestIds.next(), 20))
                 .extracting(AgentRunSnapshot::getPromptTokens, AgentRunSnapshot::getCachedTokens,
                         AgentRunSnapshot::getCacheHitRate)
                 .containsExactly(org.assertj.core.groups.Tuple.tuple(200L, 150L, 0.75),
@@ -355,7 +355,7 @@ class AgentStreamServiceTest {
     @Test
     void memberLookupFailureKeepsTheRunAndPublishesNoAudience() {
         AgentRunEntity run = run();
-        when(groups.memberUserIds(run.getGroupId()))
+        when(groups.memberUserIds(run.getTopicId()))
                 .thenThrow(new IllegalStateException("group removed"));
         RunStreamSink sink = service.sink(run);
         sink.delta("a");
@@ -368,7 +368,7 @@ class AgentStreamServiceTest {
 
     private AgentRunSnapshot recent(AgentRunEntity run) {
         when(runs.selectList(any())).thenReturn(List.of(run));
-        return service.recentRuns(run.getProjectId(), run.getGroupId(), TestIds.next(), 20).getFirst();
+        return service.recentRuns(run.getProjectId(), run.getTopicId(), TestIds.next(), 20).getFirst();
     }
 
     private List<RealtimeFrame> frames() {
@@ -386,7 +386,7 @@ class AgentStreamServiceTest {
     private AgentRunEntity childOf(AgentRunEntity root) {
         AgentRunEntity child = run();
         child.setProjectId(root.getProjectId());
-        child.setGroupId(root.getGroupId());
+        child.setTopicId(root.getTopicId());
         child.setAgentId(root.getAgentId());
         child.setTriggerMessageId(root.getTriggerMessageId());
         child.setParentRunId(root.getId());
@@ -397,7 +397,7 @@ class AgentStreamServiceTest {
         AgentRunEntity run = new AgentRunEntity();
         run.setId(TestIds.next());
         run.setProjectId(TestIds.next());
-        run.setGroupId(TestIds.next());
+        run.setTopicId(TestIds.next());
         run.setAgentId(TestIds.next());
         run.setTriggerMessageId(TestIds.next());
         run.setStatus(RunStatus.RUNNING);

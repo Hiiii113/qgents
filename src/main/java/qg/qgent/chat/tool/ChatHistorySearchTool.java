@@ -15,13 +15,13 @@ public final class ChatHistorySearchTool {
     private final ChatHistoryService history;
     private final Long actor;
     private final Long projectId;
-    private final Long groupId;
+    private final Long topicId;
 
-    public ChatHistorySearchTool(ChatHistoryService history, Long actor, Long projectId, Long groupId) {
+    public ChatHistorySearchTool(ChatHistoryService history, Long actor, Long projectId, Long topicId) {
         this.history = history;
         this.actor = actor;
         this.projectId = projectId;
-        this.groupId = groupId;
+        this.topicId = topicId;
     }
 
     @ParallelTool
@@ -32,12 +32,12 @@ public final class ChatHistorySearchTool {
         if (query == null || query.isBlank())
             return ToolResult.error("CHAT_HISTORY_QUERY_REQUIRED", "search_chat_history 需要非空 query");
         return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天记录检索失败", () -> {
-            Long source = groupId;
+            Long source = topicId;
             int count = Math.max(1, Math.min(limit == null ? 10 : limit, 50));
             ChatHistoryService.SearchResult search =
                 history.searchChatHistory(actor, projectId, source, query, count);
             ToolResult result = ToolResult.ok();
-            result.put("group", source.toString());
+            result.put("topic", source.toString());
             result.put("messages", ChatToolOutput.digest(search.messages(), count));
             if (search.truncated()) result.put("truncated", true);
             return result;
@@ -50,9 +50,9 @@ public final class ChatHistorySearchTool {
         @ToolParam(description = "消息 ID，来自上下文、检索结果或 replyToId") String messageId) {
         return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天消息读取失败", () -> {
             Long id = parseId(messageId, "MESSAGE_ID_INVALID", "messageId 必须是消息 ID");
-            Long source = groupId;
+            Long source = topicId;
             ToolResult result = ToolResult.ok();
-            result.put("group", source.toString());
+            result.put("topic", source.toString());
             result.put("message", history.readChatMessage(actor, projectId, source, id));
             return result;
         });

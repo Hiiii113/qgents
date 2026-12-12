@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.dto.AgentRunSnapshot;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 一次 Agent 运行的可展示进度。
  * <p>
- * 正文增量只保存在当前进程，按 120ms/200 字聚合后经 WebSocket 推送给群成员，不写数据库；
+ * 正文增量只保存在当前进程，按 120ms/200 字聚合后经 WebSocket 推送给Topic 成员，不写数据库；
  * 工具明细仅写入 {@code agent_run_tools}，前端只接收映射后的动态状态文案。
  * 正文重启后不可恢复，以数据库终态和最终消息为准。
  */
@@ -35,7 +35,7 @@ public class AgentStreamService {
     // 正文增量聚合：最多 120ms 或 200 字发一帧，避免逐 token 推送。
     private static final long FLUSH_INTERVAL_MS = 120;
     private static final int FLUSH_CHARS = 200;
-    // 群成员推送目标缓存：每条增量都查库会成为热点，短暂缓存足以覆盖成员变动。
+    // Topic 成员推送目标缓存：每条增量都查库会成为热点，短暂缓存足以覆盖成员变动。
     private static final long MEMBER_CACHE_MS = 10_000;
     private static final int TOOL_NAME_LIMIT = 64;
     // 工具入参与结果只保留前 2000 字，截断时末尾加省略号。
@@ -43,17 +43,17 @@ public class AgentStreamService {
 
     private final AgentRunMapper runs;
     private final AgentRunToolMapper toolRuns;
-    private final GroupService groups;
+    private final TopicService groups;
     private final RealtimeHub realtime;
     private final Map<Long, LiveRun> live = new ConcurrentHashMap<>();
     // 根运行生命周期内的 seq/round 计数器：子运行结束后续接也不重置。
     private final Map<Long, RootStream> roots = new ConcurrentHashMap<>();
-    private final Map<Long, GroupMembers> groupMembers = new ConcurrentHashMap<>();
+    private final Map<Long, TopicMembers> groupMembers = new ConcurrentHashMap<>();
 
     public AgentStreamService(
         AgentRunMapper runs,
         AgentRunToolMapper toolRuns,
-        GroupService groups,
+        TopicService groups,
         RealtimeHub realtime) {
         this.runs = runs;
         this.toolRuns = toolRuns;
@@ -89,16 +89,16 @@ public class AgentStreamService {
     }
 
     /**
-     * 群内最近的运行（含子运行），用于刷新与断线恢复。
+     * Topic 内最近的运行（含子运行），用于刷新与断线恢复。
      */
     public List<AgentRunSnapshot> recentRuns(
-        Long projectId, Long groupId, Long userId, int limit) {
-        groups.requireGroupMember(projectId, groupId, userId);
+        Long projectId, Long topicId, Long userId, int limit) {
+        groups.requireTopicMember(projectId, topicId, userId);
         List<AgentRunEntity> found =
             runs.selectList(
                     Wrappers.<AgentRunEntity>lambdaQuery()
                         .eq(AgentRunEntity::getProjectId, projectId)
-                        .eq(AgentRunEntity::getGroupId, groupId)
+                        .eq(AgentRunEntity::getTopicId, topicId)
                         .orderByDesc(AgentRunEntity::getCreatedAt)
                         .last("LIMIT " + limit));
         return found.stream().map(this::snapshot).toList();
@@ -184,16 +184,16 @@ public class AgentStreamService {
     }
 
     /**
-     * 推送给该群在线成员；帧结构与项目级实时事件一致，resourceId 为运行 ID。
+     * 推送给该 Topic在线成员；帧结构与项目级实时事件一致，resourceId 为运行 ID。
      */
     private void broadcast(AgentRunEntity run, String type, Map<String, Object> payload) {
         realtime.broadcastToUsers(
-            members(run.getGroupId()),
+            members(run.getTopicId()),
             RealtimeFrame.of(
                 type,
                 "project",
                 run.getProjectId().toString(),
-                run.getGroupId().toString(),
+                run.getTopicId().toString(),
                 null,
                 null,
                 run.getId().toString(),
@@ -201,26 +201,26 @@ public class AgentStreamService {
     }
 
     /**
-     * 群成员推送目标；解析失败时沿用上一批缓存，推送问题不能影响 Agent 运行。
+     * Topic 成员推送目标；解析失败时沿用上一批缓存，推送问题不能影响 Agent 运行。
      */
-    private Set<Long> members(Long groupId) {
+    private Set<Long> members(Long topicId) {
         long now = System.currentTimeMillis();
-        GroupMembers cached = groupMembers.get(groupId);
+        TopicMembers cached = groupMembers.get(topicId);
         if (cached != null && now - cached.loadedAt() < MEMBER_CACHE_MS) {
             return cached.userIds();
         }
         Set<Long> resolved;
         try {
-            Set<Long> userIds = groups.memberUserIds(groupId);
+            Set<Long> userIds = groups.memberUserIds(topicId);
             resolved = userIds == null ? Set.of() : Set.copyOf(userIds);
         } catch (RuntimeException failure) {
             log.warn(
-                "agent run fan-out members unavailable, groupId={}: {}",
-                groupId,
+                "agent run fan-out members unavailable, topicId={}: {}",
+                topicId,
                 failure.getMessage());
             return cached == null ? Set.of() : cached.userIds();
         }
-        groupMembers.put(groupId, new GroupMembers(resolved, now));
+        groupMembers.put(topicId, new TopicMembers(resolved, now));
         return resolved;
     }
 
@@ -230,7 +230,7 @@ public class AgentStreamService {
         payload.put("parentRunId", id(run.getParentRunId()));
         payload.put("rootRunId", id(rootRunId(run)));
         payload.put("projectId", run.getProjectId().toString());
-        payload.put("groupId", run.getGroupId().toString());
+        payload.put("topicId", run.getTopicId().toString());
         payload.put("agentId", run.getAgentId().toString());
         payload.put("triggerMessageId", id(run.getTriggerMessageId()));
         return payload;
@@ -263,7 +263,7 @@ public class AgentStreamService {
             id(run.getParentRunId()),
             id(rootRunId(run)),
             id(run.getProjectId()),
-            id(run.getGroupId()),
+            id(run.getTopicId()),
             id(run.getAgentId()),
             id(run.getTriggerMessageId()),
             status.name(),
@@ -414,7 +414,7 @@ public class AgentStreamService {
     private record PendingFrame(String type, Map<String, Object> payload) {
     }
 
-    private record GroupMembers(Set<Long> userIds, long loadedAt) {
+    private record TopicMembers(Set<Long> userIds, long loadedAt) {
     }
 
     private final class Sink implements RunStreamSink {

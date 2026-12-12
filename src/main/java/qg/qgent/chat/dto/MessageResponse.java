@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 群消息视图，供聊天列表与单条消息定位使用。
+ * Topic 消息视图，供聊天列表与单条消息定位使用。
  */
 @Data
 @NoArgsConstructor
@@ -20,12 +20,12 @@ public class MessageResponse {
     @Schema(description = "消息 ID")
     private String id;
 
-    // 所属项目群聊 ID。
-    @Schema(description = "所属项目群聊 ID")
-    private String groupId;
+    // 所属项目Topic ID。
+    @Schema(description = "所属项目Topic ID")
+    private String topicId;
 
-    // 群内单调递增序号。
-    @Schema(description = "群内单调递增序号")
+    // Topic 内单调递增序号。
+    @Schema(description = "Topic 内单调递增序号")
     private Long sequence;
 
     // 消息类型：TEXT/CODE/IMAGE/FILE/SYSTEM。

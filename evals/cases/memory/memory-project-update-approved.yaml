@@ -14,7 +14,7 @@ initialState:
     ## 代码规范
     - 所有公共接口必须写中文 Javadoc
     - 禁止在业务逻辑里静默吞掉异常
-  groupHistory:
+  topicHistory:
     - sender: AGENT
       text: 建议将项目记忆中的构建命令从 mvn package 更新为 mvn verify，请项目管理员确认后我来修改。
 instruction: 我确认将项目记忆里的构建命令改为 mvn verify，其他约定保持不变。

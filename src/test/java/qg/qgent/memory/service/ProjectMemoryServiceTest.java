@@ -28,7 +28,7 @@ import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.support.TestIds;
 
-/** 项目 memory.md：管理员写入、默认群、幂等、磁盘失败、项目隔离与权限校验。 */
+/** 项目 memory.md：管理员写入、默认 Topic、幂等、磁盘失败、项目隔离与权限校验。 */
 class ProjectMemoryServiceTest {
 
     private static final int MAX_CHARS = 100;

@@ -52,7 +52,7 @@ class AgentServiceTest {
         assertThatThrownBy(() -> service.requireProjectAgents(ownProject, List.of(agentId)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INVALID_GROUP_AGENT"));
+                        error -> assertThat(error.code()).isEqualTo("INVALID_TOPIC_AGENT"));
     }
 
     @Test
@@ -63,7 +63,7 @@ class AgentServiceTest {
                         () -> service.requireProjectAgents(TestIds.next(), List.of(TestIds.next())))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INVALID_GROUP_AGENT"));
+                        error -> assertThat(error.code()).isEqualTo("INVALID_TOPIC_AGENT"));
     }
 
     @Test
@@ -75,7 +75,7 @@ class AgentServiceTest {
         assertThatThrownBy(() -> service.requireProjectAgents(project, List.of(agentId)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INVALID_GROUP_AGENT"));
+                        error -> assertThat(error.code()).isEqualTo("INVALID_TOPIC_AGENT"));
     }
 
     @Test
@@ -87,7 +87,7 @@ class AgentServiceTest {
         assertThatThrownBy(() -> service.requireProjectAgents(project, List.of(agentId)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INVALID_GROUP_AGENT"));
+                        error -> assertThat(error.code()).isEqualTo("INVALID_TOPIC_AGENT"));
     }
 
     @Test
@@ -99,7 +99,7 @@ class AgentServiceTest {
         assertThatThrownBy(() -> service.requireProjectAgents(project, List.of(agentId)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INVALID_GROUP_AGENT"));
+                        error -> assertThat(error.code()).isEqualTo("INVALID_TOPIC_AGENT"));
     }
 
     @Test

@@ -23,9 +23,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
-import qg.qgent.chat.entity.ChatGroupEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
-import qg.qgent.chat.mapper.view.GroupMemberRow;
+import qg.qgent.chat.entity.TopicEntity;
+import qg.qgent.chat.mapper.TopicMapper;
+import qg.qgent.chat.mapper.view.TopicMemberRow;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.support.TestIds;
@@ -36,23 +36,23 @@ import qg.qgent.team.mapper.TeamMemberMapper;
 class EventServiceTest {
 
     @Test
-    void projectEventGoesToTheGroupMembersOnly() {
+    void projectEventGoesToTheTopicMembersOnly() {
         Fixture fixture = new Fixture();
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
         Long invitedUser = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
-        group.setDefaultGroup(false);
-        when(fixture.groups.selectById(groupId)).thenReturn(group);
-        when(fixture.groups.selectUserIds(groupId)).thenReturn(List.of(invitedUser));
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
+        group.setDefaultTopic(false);
+        when(fixture.groups.selectById(topicId)).thenReturn(group);
+        when(fixture.groups.selectUserIds(topicId)).thenReturn(List.of(invitedUser));
 
         fixture.service()
                 .publish(
                         projectId,
-                        groupId,
-                        "group.created",
-                        groupId.toString(),
+                        topicId,
+                        "topic.created",
+                        topicId.toString(),
                         Map.of("name", "planning"));
 
         ArgumentCaptor<Set<Long>> recipients = recipientCaptor();
@@ -61,31 +61,31 @@ class EventServiceTest {
         assertEquals(Set.of(invitedUser), recipients.getValue());
         assertEquals("project", frame.getValue().scope());
         assertEquals(projectId.toString(), frame.getValue().projectId());
-        assertEquals(groupId.toString(), frame.getValue().groupId());
-        assertEquals("group.created", frame.getValue().type());
-        assertEquals(groupId.toString(), frame.getValue().resourceId());
+        assertEquals(topicId.toString(), frame.getValue().topicId());
+        assertEquals("topic.created", frame.getValue().type());
+        assertEquals(topicId.toString(), frame.getValue().resourceId());
         assertEquals("planning", frame.getValue().payload().get("name"));
         verify(fixture.projectMembers, never()).selectMembers(any());
     }
 
     @Test
-    void projectEventOnTheDefaultGroupGoesToAllProjectMembers() {
+    void projectEventOnTheDefaultTopicGoesToAllProjectMembers() {
         Fixture fixture = new Fixture();
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
         Long first = TestIds.next();
         Long second = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
-        group.setDefaultGroup(true);
-        when(fixture.groups.selectById(groupId)).thenReturn(group);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
+        group.setDefaultTopic(true);
+        when(fixture.groups.selectById(topicId)).thenReturn(group);
         when(fixture.projectMembers.selectMembers(projectId))
                 .thenReturn(List.of(projectMember(first), projectMember(second)));
 
         fixture.service()
                 .publish(
                         projectId,
-                        groupId,
+                        topicId,
                         "message.created",
                         "message-1",
                         Map.of("messageId", "message-1"));
@@ -97,7 +97,7 @@ class EventServiceTest {
     }
 
     @Test
-    void projectEventWithoutGroupGoesToAllProjectMembers() {
+    void projectEventWithoutTopicGoesToAllProjectMembers() {
         Fixture fixture = new Fixture();
         Long projectId = TestIds.next();
         Long member = TestIds.next();
@@ -112,7 +112,7 @@ class EventServiceTest {
                 .broadcastToUsers(eq(Set.of(member)), frame.capture());
         assertEquals("project", frame.getValue().scope());
         assertEquals("project-1", frame.getValue().resourceId());
-        assertNull(frame.getValue().groupId());
+        assertNull(frame.getValue().topicId());
     }
 
     @Test
@@ -227,7 +227,7 @@ class EventServiceTest {
                 new EventService(
                         projectMembers,
                         mock(TeamMemberMapper.class),
-                        mock(ChatGroupMapper.class),
+                        mock(TopicMapper.class),
                         hub);
 
         service.publish(projectId, null, "message.created", "message-1", Map.of("messageId", "m-1"));
@@ -247,8 +247,8 @@ class EventServiceTest {
         return (ArgumentCaptor) ArgumentCaptor.forClass(Set.class);
     }
 
-    private static GroupMemberRow projectMember(Long userId) {
-        GroupMemberRow member = new GroupMemberRow();
+    private static TopicMemberRow projectMember(Long userId) {
+        TopicMemberRow member = new TopicMemberRow();
         member.setUserId(userId);
         return member;
     }
@@ -262,7 +262,7 @@ class EventServiceTest {
     private static final class Fixture {
         private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
         private final TeamMemberMapper teamMembers = mock(TeamMemberMapper.class);
-        private final ChatGroupMapper groups = mock(ChatGroupMapper.class);
+        private final TopicMapper groups = mock(TopicMapper.class);
         private final RealtimeHub realtime = mock(RealtimeHub.class);
 
         private EventService service() {
