@@ -868,7 +868,13 @@ class LoginCollaborationFlowTest {
         private final Map<Long, Runnable> signals = new ConcurrentHashMap<>();
 
         InMemoryRunService(MessageService messages, TopicService topics, AgentStreamService streams) {
-            super(mock(AgentRunMapper.class), messages, topics, mock(ProjectAccessService.class), streams);
+            super(
+                    mock(AgentRunMapper.class),
+                    mock(AgentRunToolMapper.class),
+                    messages,
+                    topics,
+                    mock(ProjectAccessService.class),
+                    streams);
             this.topics = topics;
             this.streams = streams;
         }

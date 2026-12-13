@@ -37,14 +37,15 @@ class AgentRunServiceTest {
     private final Long actor = TestIds.next(), projectId = TestIds.next();
     private final Long topicId = TestIds.next(), messageId = TestIds.next();
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
+    private final AgentRunToolMapper toolRuns = mock(AgentRunToolMapper.class);
     private final MessageService messages = mock(MessageService.class);
     private final TopicService topics = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final RealtimeHub realtime = mock(RealtimeHub.class);
     private final AgentStreamService streams = new AgentStreamService(
-            runs, mock(AgentRunToolMapper.class), topics, realtime);
+            runs, toolRuns, topics, realtime);
     private final AgentRunService service =
-            new AgentRunService(runs, messages, topics, access, streams);
+            new AgentRunService(runs, toolRuns, messages, topics, access, streams);
 
     @BeforeAll
     static void initTableInfo() {
@@ -55,9 +56,11 @@ class AgentRunServiceTest {
     @Test
     void marksRunsLeftRunningByAPreviousProcessAsFailed() {
         when(runs.update(isNull(), any())).thenReturn(2);
+        when(toolRuns.markInterruptedRunning()).thenReturn(3);
 
         service.failInterruptedRuns();
 
+        verify(toolRuns).markInterruptedRunning();
         ArgumentCaptor<Wrapper<AgentRunEntity>> wrapper = ArgumentCaptor.forClass(Wrapper.class);
         verify(runs).update(isNull(), wrapper.capture());
         assertThat(
@@ -93,16 +96,18 @@ class AgentRunServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"message", "topicAgent", "root", "child"})
+    @ValueSource(strings = {"message", "topicAgent", "root", "runById"})
     void acceptedCancellationImmediatelyPublishesStoppingActivity(String target) {
         AgentRunEntity run = runningRoot();
         run.setAgentId(TestIds.next());
+        run.setCreatedBy(actor);
         run.setPromptTokens(0L);
         run.setCachedTokens(0L);
-        if ("child".equals(target)) run.setParentRunId(TestIds.next());
         streams.sink(run);
         when(runs.update(isNull(), any())).thenReturn(1);
+        when(runs.selectById(run.getId())).thenReturn(run);
         when(runs.selectList(any())).thenReturn(java.util.List.of(run));
+        when(runs.selectRecentRoots(projectId, topicId, false, 20)).thenReturn(java.util.List.of(run));
         messageFrom(actor);
 
         switch (target) {
@@ -112,8 +117,8 @@ class AgentRunServiceTest {
                     service.cancelTopicAgent(actor, projectId, topicId, run.getAgentId()))
                     .isEqualTo(1);
             case "root" -> assertThat(service.cancelRoot(run.getId())).isEqualTo(1);
-            case "child" -> assertThat(service.requestChildCancellation(
-                    run.getParentRunId(), run.getId())).isTrue();
+            case "runById" -> assertThat(service.cancelRun(actor, projectId, run.getId()))
+                    .isEqualTo(1);
             default -> throw new AssertionError(target);
         }
 
@@ -126,6 +131,37 @@ class AgentRunServiceTest {
         var snapshot = streams.recentRuns(projectId, topicId, actor, 20).getFirst();
         assertThat(snapshot.getStatus()).isEqualTo("CANCELLING");
         assertThat(snapshot.getActivity()).isEqualTo("正在停止…");
+    }
+
+    @Test
+    void cancelRunSeparatesMemberVisibilityFromStopPermission() {
+        AgentRunEntity run = runningRoot();
+        Long creator = TestIds.next();
+        Long ordinaryMember = TestIds.next();
+        Long admin = TestIds.next();
+        Long outsider = TestIds.next();
+        run.setCreatedBy(creator);
+        when(runs.selectById(run.getId())).thenReturn(run);
+        when(runs.update(isNull(), any())).thenReturn(1);
+        doThrow(new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "无权访问"))
+                .when(topics).requireTopicMember(projectId, topicId, outsider);
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要管理员权限"))
+                .when(access).requireProjectAdmin(projectId, ordinaryMember);
+
+        // 非成员看不到也无法停止。
+        assertThatThrownBy(() -> service.cancelRun(outsider, projectId, run.getId()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code").isEqualTo("TOPIC_NOT_FOUND");
+
+        // 普通成员能看到运行，但无停止他人运行的权限。
+        assertThatThrownBy(() -> service.cancelRun(ordinaryMember, projectId, run.getId()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code").isEqualTo("PROJECT_ADMIN_REQUIRED");
+
+        // 发起人和项目管理员均有权停止。
+        assertThat(service.cancelRun(creator, projectId, run.getId())).isEqualTo(1);
+        assertThat(service.cancelRun(admin, projectId, run.getId())).isEqualTo(1);
+        verify(access).requireProjectAdmin(projectId, admin);
     }
 
     @Test
@@ -360,6 +396,29 @@ class AgentRunServiceTest {
         assertThat(root.getRounds()).isEqualTo(3);
         assertThat(root.getFinishedAt()).isNotNull();
         assertThat(updateCount.get()).isEqualTo(3);
+        verify(toolRuns).cancelRunningByRunId(root.getId(), root.getFinishedAt());
+    }
+
+    @Test
+    void cancellingRunSettlesAnyDanglingRunningToolCalls() {
+        AgentRunEntity child = runningRoot();
+        child.setParentRunId(TestIds.next());
+        when(runs.updateById(any(AgentRunEntity.class))).thenReturn(1);
+
+        service.finish(child, RunStatus.CANCELLED, "子 Agent 已停止", 1);
+
+        verify(toolRuns).cancelRunningByRunId(child.getId(), child.getFinishedAt());
+    }
+
+    @Test
+    void succeedingRunDoesNotCancelToolCalls() {
+        AgentRunEntity child = runningRoot();
+        child.setParentRunId(TestIds.next());
+        when(runs.updateById(any(AgentRunEntity.class))).thenReturn(1);
+
+        service.finish(child, RunStatus.SUCCEEDED, "完成", 1);
+
+        verify(toolRuns, never()).cancelRunningByRunId(any(), any());
     }
 
     private void messageFrom(Long sender) {

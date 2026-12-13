@@ -49,7 +49,7 @@ public final class TopicMessageTool {
     @Tool(
         name = "send_topic_message",
         description =
-            "在当前 Topic 公开发送一条消息并可选提及当前 Topic 的人类成员或其他 Agent，发送后继续当前运行。不用于私聊或子 Agent。")
+            "在当前 Topic 公开发送一条完整消息并可选提及当前 Topic 的人类成员或其他 Agent，发送后继续当前运行；大型任务开始时可不传 mentions 发送简短概述，不触发其他 Agent。不用于私聊或子 Agent。")
     public ToolResult sendTopicMessage(
         @ToolParam(description = "要公开展示的消息正文") String text,
         @ToolParam(description = "可选提及的当前 Topic 成员列表；未提供时不触发任何人或 Agent", required = false)

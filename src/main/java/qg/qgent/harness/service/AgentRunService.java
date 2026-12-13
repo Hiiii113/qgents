@@ -6,12 +6,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.service.TopicService;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
+import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.runtime.AgentStreamService;
 import qg.qgent.project.service.ProjectAccessService;
 
@@ -30,6 +33,7 @@ public class AgentRunService {
     private static final Logger log = LoggerFactory.getLogger(AgentRunService.class);
 
     private final AgentRunMapper runs;
+    private final AgentRunToolMapper toolRuns;
     private final MessageService messages;
     private final TopicService topics;
     private final ProjectAccessService access;
@@ -37,10 +41,12 @@ public class AgentRunService {
     private final Map<Long, Runnable> cancellationSignals = new ConcurrentHashMap<>();
 
     /**
-     * 服务重启后，上一进程留下的运行不可能再继续；收尾为失败，避免前端永远看到 RUNNING。
+     * 服务重启后，上一进程留下的运行不可能再继续；收尾为失败并同步将悬挂工具步骤标为中断，
+     * 不伪造结束时间，避免前端永远看到 RUNNING 或将无结果推定为成功。
      */
     @EventListener(ApplicationReadyEvent.class)
     public void failInterruptedRuns() {
+        int interruptedTools = toolRuns.markInterruptedRunning();
         int interrupted =
             runs.update(
                 null,
@@ -52,8 +58,11 @@ public class AgentRunService {
                         AgentRunEntity::getStatus,
                         RunStatus.RUNNING,
                         RunStatus.CANCELLING));
-        if (interrupted > 0) {
-            log.warn("marked {} interrupted agent runs as FAILED after restart", interrupted);
+        if (interrupted > 0 || interruptedTools > 0) {
+            log.warn(
+                "marked {} interrupted agent runs as FAILED and {} dangling tool calls as interrupted after restart",
+                interrupted,
+                interruptedTools);
         }
     }
 
@@ -116,12 +125,16 @@ public class AgentRunService {
     }
 
     public void finish(AgentRunEntity run, RunStatus status, String result, int rounds) {
+        LocalDateTime finishedAt = LocalDateTime.now(ZoneOffset.UTC);
         run.setStatus(status);
         run.setFailureCode(status == RunStatus.FAILED ? run.getFailureCode() : null);
         run.setResult(result);
         run.setRounds((run.getRounds() == null ? 0 : run.getRounds()) + rounds);
-        run.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        run.setFinishedAt(finishedAt);
         save(run);
+        if (status == RunStatus.CANCELLED) {
+            toolRuns.cancelRunningByRunId(run.getId(), finishedAt);
+        }
     }
 
     /**
@@ -159,6 +172,9 @@ public class AgentRunService {
             run.setResult(result);
             run.setRounds(totalRounds);
             run.setFinishedAt(finishedAt);
+            if (status == RunStatus.CANCELLED) {
+                toolRuns.cancelRunningByRunId(run.getId(), finishedAt);
+            }
             return;
         }
 
@@ -190,6 +206,7 @@ public class AgentRunService {
             run.setResult(cancellationResult);
             run.setRounds(totalRounds);
             run.setFinishedAt(finishedAt);
+            toolRuns.cancelRunningByRunId(run.getId(), finishedAt);
             return;
         }
 
@@ -302,6 +319,21 @@ public class AgentRunService {
             .map(cancellationSignals::get)
             .filter(java.util.Objects::nonNull)
             .forEach(Runnable::run);
+    }
+
+    /**
+     * 按根运行 ID 停止运行：可见性按会话成员判定，停止权限独立按发起人或项目管理员判定。
+     */
+    public int cancelRun(Long actor, Long projectId, Long runId) {
+        AgentRunEntity run = runs.selectById(runId);
+        if (run == null || !projectId.equals(run.getProjectId()) || run.getParentRunId() != null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "AGENT_RUN_NOT_FOUND", "运行不存在或无权访问");
+        }
+        topics.requireTopicMember(projectId, run.getTopicId(), actor);
+        if (!actor.equals(run.getCreatedBy())) {
+            access.requireProjectAdmin(projectId, actor);
+        }
+        return cancelRoot(runId);
     }
 
     /**

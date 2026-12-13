@@ -23,15 +23,17 @@ class AgentRunToolMapperTest {
                                         "toolCallId",
                                         "call-1",
                                         "state",
-                                        "ok",
+                                        "failed",
+                                        "errorCode",
+                                        "EDIT_CONFLICT",
                                         "output",
-                                        "{\"ok\":true}",
+                                        "{\"ok\":false,\"errorCode\":\"EDIT_CONFLICT\"}",
                                         "finishedAt",
                                         LocalDateTime.now()))
                         .getSql();
         assertThat(sql)
-                .contains("SET state = ?, output = ?, finished_at = ?")
-                .contains("WHERE run_id = ? AND tool_call_id = ?");
+                .contains("SET state = ?, error_code = ?, output = ?, finished_at = ?")
+                .contains("WHERE run_id = ? AND tool_call_id = ? AND state = 'running'");
     }
 
     @Test
@@ -46,5 +48,35 @@ class AgentRunToolMapperTest {
                 .contains("FROM agent_run_tools")
                 .contains("WHERE run_id IN")
                 .contains("ORDER BY id");
+    }
+
+    @Test
+    void cancelsOnlyStillRunningToolsOfOneRun() {
+        var configuration = MapperTestSupport.configuration(AgentRunToolMapper.class);
+        var sql =
+                configuration
+                        .getMappedStatement(
+                                AgentRunToolMapper.class.getName() + ".cancelRunningByRunId")
+                        .getBoundSql(
+                                Map.of("runId", TestIds.next(), "finishedAt", LocalDateTime.now()))
+                        .getSql();
+        assertThat(sql)
+                .contains("SET state = 'cancelled', finished_at = ?")
+                .contains("WHERE run_id = ? AND state = 'running'");
+    }
+
+    @Test
+    void marksInterruptedRunningToolsWithoutFabricatingFinishTime() {
+        var configuration = MapperTestSupport.configuration(AgentRunToolMapper.class);
+        var sql =
+                configuration
+                        .getMappedStatement(
+                                AgentRunToolMapper.class.getName() + ".markInterruptedRunning")
+                        .getBoundSql(Map.of())
+                        .getSql();
+        assertThat(sql)
+                .contains("SET state = 'interrupted'")
+                .contains("WHERE state = 'running'")
+                .doesNotContain("finished_at");
     }
 }

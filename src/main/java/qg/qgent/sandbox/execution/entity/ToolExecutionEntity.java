@@ -19,6 +19,7 @@ public class ToolExecutionEntity {
     private String ownerInstanceId;
     private String sandboxId;
     private Long agentRunId;
+    private String toolCallId;
     private Long workspaceId;
     private String toolName;
     private String argumentsJson;

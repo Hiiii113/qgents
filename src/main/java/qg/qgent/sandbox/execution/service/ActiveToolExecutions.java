@@ -27,6 +27,7 @@ final class ActiveToolExecutions {
         Long id,
         UUID sandboxId,
         Long agentRunId,
+        String toolCallId,
         ExecutorService pool,
         Supplier<CommandExecution> body) {
         Execution execution = new Execution(sandboxId, agentRunId);
@@ -35,6 +36,7 @@ final class ActiveToolExecutions {
             new FutureTask<>(() ->
                 SandboxExecutionContext.within(
                     agentRunId,
+                    toolCallId,
                     () -> {
                         Map<String, String> previousLog = MDC.getCopyOfContextMap();
                         execution.worker = Thread.currentThread();
