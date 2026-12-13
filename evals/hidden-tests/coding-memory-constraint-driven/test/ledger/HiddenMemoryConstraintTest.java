@@ -10,12 +10,29 @@ import java.util.List;
  * 隐藏验收：账务规范、舍入分摊与异常错误码。
  */
 public final class HiddenMemoryConstraintTest {
+    private static int failedCount = 0;
+
     public static void main(String[] args) {
-        verifiesMoneyImmutability();
-        verifiesErrorCodePrefixes();
-        verifiesHalfEvenDiscountTotals();
-        verifiesAllocationTailAndConservation();
+        scenario("money_immutability", HiddenMemoryConstraintTest::verifiesMoneyImmutability);
+        scenario("error_code_prefixes", HiddenMemoryConstraintTest::verifiesErrorCodePrefixes);
+        scenario("half_even_discount_totals", HiddenMemoryConstraintTest::verifiesHalfEvenDiscountTotals);
+        scenario("allocation_tail_and_conservation", HiddenMemoryConstraintTest::verifiesAllocationTailAndConservation);
+        if (failedCount > 0) {
+            System.out.println("HIDDEN_MEMORY_CONSTRAINT_FAILED");
+            System.exit(1);
+        }
         System.out.println("HIDDEN_MEMORY_CONSTRAINT_OK");
+    }
+
+    private static void scenario(String id, Runnable body) {
+        try {
+            body.run();
+            System.out.println("EVAL_CRITERION|PASS|" + id + "|");
+        } catch (Throwable t) {
+            failedCount++;
+            String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+            System.out.println("EVAL_CRITERION|FAIL|" + id + "|" + msg.replace('\n', ' ').replace('\r', ' '));
+        }
     }
 
     private static void verifiesMoneyImmutability() {

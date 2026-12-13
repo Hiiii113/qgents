@@ -66,10 +66,24 @@ public final class EvalModelConfig {
      * 估算单次运行费用（未命中缓存输入 + 命中缓存输入 + 输出）。未配置单价时返回 0。
      */
     public double estimateCost(String modelId, String profileName, AgentLoop.Metrics metrics) {
-        if (metrics == null) return 0.0;
+        Double cost = estimateCostOptional(modelId, profileName, metrics);
+        return cost == null ? 0.0 : cost;
+    }
+
+    /**
+     * 估算单次运行费用；缺少单价配置或无有效 Token 用量时返回 null（不伪造 0 费用）。
+     */
+    public Double estimateCostOptional(String modelId, String profileName, AgentLoop.Metrics metrics) {
+        if (metrics == null) return null;
+        if (metrics.promptTokens() <= 0
+            && metrics.completionTokens() <= 0
+            && metrics.cachedTokens() <= 0
+            && metrics.reasoningTokens() <= 0) {
+            return null;
+        }
         ModelProfile profile = profile(profileName);
         if (profile == null) profile = findByModelId(modelId);
-        if (profile == null) return 0.0;
+        if (profile == null) return null;
         long cached = Math.min(metrics.cachedTokens(), metrics.promptTokens());
         long uncached = Math.max(0L, metrics.promptTokens() - cached);
         double inputCost = (uncached / 1_000_000.0) * profile.inputPricePerMillion();
