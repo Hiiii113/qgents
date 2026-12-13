@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.eval.mapper.EvalCaseMapper">
+
+    <insert id="upsert" parameterType="qg.qgent.eval.entity.EvalCaseEntity">
+        INSERT INTO eval_cases (
+            case_id,
+            case_version,
+            suite,
+            description,
+            timeout_seconds,
+            default_repeat,
+            fixture_digest,
+            hidden_test_digest,
+            checks_json,
+            definition_json,
+            created_at,
+            updated_at
+        ) VALUES (
+            #{caseId},
+            #{caseVersion},
+            #{suite},
+            #{description},
+            #{timeoutSeconds},
+            #{defaultRepeat},
+            #{fixtureDigest},
+            #{hiddenTestDigest},
+            #{checksJson},
+            #{definitionJson},
+            UTC_TIMESTAMP(6),
+            UTC_TIMESTAMP(6)
+        )
+        ON DUPLICATE KEY UPDATE
+            description = VALUES(description),
+            timeout_seconds = VALUES(timeout_seconds),
+            default_repeat = VALUES(default_repeat),
+            updated_at = UTC_TIMESTAMP(6)
+    </insert>
+
+</mapper>

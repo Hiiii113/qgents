@@ -1,0 +1,116 @@
+-- Qgents 独立评测库扩展表，MySQL 8.0.16+。
+-- 遵循 ADR-0003《评测不经过聊天，使用独立库与文件结果》：
+-- 1. 仅在独立评测库执行，严禁写入日常库 qgents；
+-- 2. 先在独立评测库执行 src/main/resources/db/qgents_schema.sql，再执行本脚本。
+-- mysql -u <user> -p <eval_database> < src/main/resources/db/eval_schema.sql
+SET
+    NAMES utf8mb4;
+
+CREATE TABLE IF NOT EXISTS
+    eval_cases (
+        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '题目版本记录ID',
+        case_id VARCHAR(128) NOT NULL COMMENT '用例标识',
+        case_version CHAR(64) NOT NULL COMMENT '用例版本指纹（SHA-256），覆盖指令、初始状态、固定仓库与验收条件',
+        suite VARCHAR(32) NOT NULL COMMENT '用例类别（memory/coding 等）',
+        description TEXT NULL COMMENT '用例描述',
+        timeout_seconds INT NOT NULL COMMENT '用例默认超时秒数（0 表示不限时）',
+        default_repeat INT NOT NULL DEFAULT 1 COMMENT '用例默认重复次数',
+        fixture_digest CHAR(64) NULL COMMENT '固定初始仓库内容摘要（SHA-256），非代码题为空',
+        hidden_test_digest CHAR(64) NULL COMMENT '隐藏测试内容摘要（SHA-256），非代码题为空',
+        checks_json JSON NOT NULL COMMENT '验收定义快照（JSON）',
+        definition_json MEDIUMTEXT NOT NULL COMMENT '规范化后的完整用例定义快照（JSON）',
+        created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
+        updated_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
+        UNIQUE KEY uk_eval_case_version (case_id, case_version),
+        KEY idx_eval_case_id (case_id, created_at)
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '独立评测题目与版本定义';
+
+CREATE TABLE IF NOT EXISTS
+    eval_batches (
+        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '批次记录ID',
+        batch_id VARCHAR(128) NOT NULL COMMENT '批次唯一标识',
+        experiment_name VARCHAR(128) NULL COMMENT '实验名，区分同一提交下的不同实验',
+        experiment_notes TEXT NULL COMMENT '实验改动说明',
+        status VARCHAR(16) NOT NULL COMMENT '批次状态：RUNNING/COMPLETED/FAILED',
+        suite_filter VARCHAR(64) NOT NULL COMMENT '套件过滤条件',
+        case_filter VARCHAR(128) NULL COMMENT '单题过滤条件',
+        code_version VARCHAR(64) NULL COMMENT '代码版本（git commit SHA）',
+        code_dirty TINYINT (1) NULL COMMENT '工作树是否有未提交改动',
+        prompt_version VARCHAR(128) NULL COMMENT '提示词版本标识',
+        tool_version VARCHAR(128) NULL COMMENT '工具版本标识',
+        model VARCHAR(128) NOT NULL COMMENT '模型 ID',
+        profile_name VARCHAR(128) NULL COMMENT '模型档案名',
+        base_url VARCHAR(512) NULL COMMENT '模型接口地址（不含凭证）',
+        currency VARCHAR(16) NOT NULL DEFAULT 'USD' COMMENT '费用币种',
+        config_json JSON NOT NULL COMMENT '影响对比的运行配置快照（不含凭证）',
+        baseline_batch_id VARCHAR(128) NULL COMMENT '对比基线批次 ID',
+        baseline_selection_mode VARCHAR(32) NULL COMMENT '基线选择方式：EXPLICIT/AUTO/NONE',
+        baseline_reason VARCHAR(512) NULL COMMENT '基线选择或无可比基线的原因',
+        total_attempts INT NOT NULL DEFAULT 0 COMMENT '总尝试数',
+        passed_attempts INT NOT NULL DEFAULT 0 COMMENT '通过尝试数',
+        failed_attempts INT NOT NULL DEFAULT 0 COMMENT '未达标尝试数',
+        timed_out_attempts INT NOT NULL DEFAULT 0 COMMENT '超时尝试数',
+        errored_attempts INT NOT NULL DEFAULT 0 COMMENT '评测环境或判分异常尝试数',
+        started_at DATETIME (6) NOT NULL COMMENT '开始时间（UTC）',
+        finished_at DATETIME (6) NULL COMMENT '结束时间（UTC）',
+        report_dir VARCHAR(1024) NULL COMMENT '文件报告目录',
+        UNIQUE KEY uk_eval_batch_id (batch_id),
+        KEY idx_eval_batch_compare (status, model, finished_at),
+        KEY idx_eval_batch_experiment (experiment_name, started_at),
+        CONSTRAINT chk_eval_batch_status CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED'))
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '独立评测批次与实验配置';
+
+CREATE TABLE IF NOT EXISTS
+    eval_attempts (
+        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '尝试记录ID',
+        batch_id VARCHAR(128) NOT NULL COMMENT '所属批次标识',
+        experiment_name VARCHAR(128) NULL COMMENT '实验名（冗余保存便于单行读取）',
+        case_id VARCHAR(128) NOT NULL COMMENT '用例标识',
+        case_version CHAR(64) NOT NULL COMMENT '用例版本指纹',
+        suite VARCHAR(32) NOT NULL COMMENT '用例类别',
+        attempt_no INT NOT NULL COMMENT '同批次同用例的尝试序号（从 1 开始）',
+        model VARCHAR(128) NOT NULL COMMENT '模型 ID',
+        code_version VARCHAR(64) NULL COMMENT '代码版本',
+        prompt_version VARCHAR(128) NULL COMMENT '提示词版本标识',
+        tool_version VARCHAR(128) NULL COMMENT '工具版本标识',
+        root_run_id BIGINT NULL COMMENT '主/末轮根运行 ID',
+        root_run_ids_json JSON NULL COMMENT '多轮任务的所有根运行 ID 列表',
+        run_status VARCHAR(32) NULL COMMENT '底层 Agent 运行状态',
+        verdict VARCHAR(16) NOT NULL COMMENT '尝试终态：PASS/FAIL/TIMEOUT/ERROR',
+        failure_category VARCHAR(64) NULL COMMENT '失败分类',
+        failure_summary TEXT NULL COMMENT '失败摘要',
+        final_response MEDIUMTEXT NULL COMMENT '最终回复',
+        criteria_passed INT NOT NULL DEFAULT 0 COMMENT '通过的独立验收点数',
+        criteria_failed INT NOT NULL DEFAULT 0 COMMENT '失败的独立验收点数',
+        criteria_not_run INT NOT NULL DEFAULT 0 COMMENT '无法执行/未判定的独立验收点数',
+        criteria_total INT NOT NULL DEFAULT 0 COMMENT '独立验收点总数',
+        criteria_pass_rate DECIMAL(7, 6) NULL COMMENT '验收点通过率（total=0 时为空）',
+        criteria_json JSON NOT NULL COMMENT '各独立验收点明细（JSON）',
+        evidence_json JSON NOT NULL COMMENT '判分证据列表（JSON）',
+        evidence_path VARCHAR(1024) NULL COMMENT '该尝试 JSON 证据文件路径',
+        wall_clock_ms BIGINT NOT NULL COMMENT '总耗时（毫秒）',
+        ttft_ms BIGINT NULL COMMENT '首次收到模型 Token 延迟（毫秒），不可用留空',
+        model_time_ms BIGINT NULL COMMENT '模型累计耗时（毫秒），不可用留空',
+        tool_time_ms BIGINT NULL COMMENT '工具累计耗时（毫秒），不可用留空',
+        rounds INT NULL COMMENT '模型轮次，不可用留空',
+        prompt_tokens BIGINT NULL COMMENT '输入 Token，不可用留空',
+        completion_tokens BIGINT NULL COMMENT '输出 Token，不可用留空',
+        reasoning_tokens BIGINT NULL COMMENT '推理 Token，不可用留空',
+        cached_tokens BIGINT NULL COMMENT '缓存命中 Token，不可用留空',
+        cache_hit_rate DECIMAL(7, 6) NULL COMMENT '缓存命中率，不可用留空',
+        estimated_cost DECIMAL(14, 8) NULL COMMENT '估算费用，不可用留空',
+        currency VARCHAR(16) NULL COMMENT '币种',
+        tool_calls INT NOT NULL DEFAULT 0 COMMENT '工具调用总数（多轮合并、子 Agent 去重）',
+        tool_succeeded INT NOT NULL DEFAULT 0 COMMENT '工具明确成功数',
+        tool_failed INT NOT NULL DEFAULT 0 COMMENT '工具明确失败数',
+        tool_undetermined INT NOT NULL DEFAULT 0 COMMENT '工具未判定数',
+        tool_success_rate DECIMAL(7, 6) NULL COMMENT '工具成功率（沿用 #59，无已判定样本时为空）',
+        tool_stats_json JSON NOT NULL COMMENT '分工具调用与耗时统计（JSON）',
+        created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '落库时间（UTC）',
+        UNIQUE KEY uk_eval_attempt (batch_id, case_id, attempt_no),
+        KEY idx_eval_attempt_case (case_id, case_version, created_at),
+        KEY idx_eval_attempt_batch_verdict (batch_id, verdict),
+        CONSTRAINT chk_eval_attempt_verdict CHECK (verdict IN ('PASS', 'FAIL', 'TIMEOUT', 'ERROR')),
+        CONSTRAINT fk_eval_attempt_batch FOREIGN KEY (batch_id) REFERENCES eval_batches (batch_id) ON DELETE CASCADE,
+        CONSTRAINT fk_eval_attempt_case FOREIGN KEY (case_id, case_version) REFERENCES eval_cases (case_id, case_version)
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '独立评测每次尝试的完整自足结果';
