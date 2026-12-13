@@ -93,16 +93,18 @@ class AgentRunServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"message", "topicAgent", "root", "child"})
+    @ValueSource(strings = {"message", "topicAgent", "root", "runById"})
     void acceptedCancellationImmediatelyPublishesStoppingActivity(String target) {
         AgentRunEntity run = runningRoot();
         run.setAgentId(TestIds.next());
+        run.setCreatedBy(actor);
         run.setPromptTokens(0L);
         run.setCachedTokens(0L);
-        if ("child".equals(target)) run.setParentRunId(TestIds.next());
         streams.sink(run);
         when(runs.update(isNull(), any())).thenReturn(1);
+        when(runs.selectById(run.getId())).thenReturn(run);
         when(runs.selectList(any())).thenReturn(java.util.List.of(run));
+        when(runs.selectRecentRoots(projectId, topicId, false, 20)).thenReturn(java.util.List.of(run));
         messageFrom(actor);
 
         switch (target) {
@@ -112,8 +114,8 @@ class AgentRunServiceTest {
                     service.cancelTopicAgent(actor, projectId, topicId, run.getAgentId()))
                     .isEqualTo(1);
             case "root" -> assertThat(service.cancelRoot(run.getId())).isEqualTo(1);
-            case "child" -> assertThat(service.requestChildCancellation(
-                    run.getParentRunId(), run.getId())).isTrue();
+            case "runById" -> assertThat(service.cancelRun(actor, projectId, run.getId()))
+                    .isEqualTo(1);
             default -> throw new AssertionError(target);
         }
 
@@ -126,6 +128,37 @@ class AgentRunServiceTest {
         var snapshot = streams.recentRuns(projectId, topicId, actor, 20).getFirst();
         assertThat(snapshot.getStatus()).isEqualTo("CANCELLING");
         assertThat(snapshot.getActivity()).isEqualTo("正在停止…");
+    }
+
+    @Test
+    void cancelRunSeparatesMemberVisibilityFromStopPermission() {
+        AgentRunEntity run = runningRoot();
+        Long creator = TestIds.next();
+        Long ordinaryMember = TestIds.next();
+        Long admin = TestIds.next();
+        Long outsider = TestIds.next();
+        run.setCreatedBy(creator);
+        when(runs.selectById(run.getId())).thenReturn(run);
+        when(runs.update(isNull(), any())).thenReturn(1);
+        doThrow(new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "无权访问"))
+                .when(topics).requireTopicMember(projectId, topicId, outsider);
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要管理员权限"))
+                .when(access).requireProjectAdmin(projectId, ordinaryMember);
+
+        // 非成员看不到也无法停止。
+        assertThatThrownBy(() -> service.cancelRun(outsider, projectId, run.getId()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code").isEqualTo("TOPIC_NOT_FOUND");
+
+        // 普通成员能看到运行，但无停止他人运行的权限。
+        assertThatThrownBy(() -> service.cancelRun(ordinaryMember, projectId, run.getId()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code").isEqualTo("PROJECT_ADMIN_REQUIRED");
+
+        // 发起人和项目管理员均有权停止。
+        assertThat(service.cancelRun(creator, projectId, run.getId())).isEqualTo(1);
+        assertThat(service.cancelRun(admin, projectId, run.getId())).isEqualTo(1);
+        verify(access).requireProjectAdmin(projectId, admin);
     }
 
     @Test

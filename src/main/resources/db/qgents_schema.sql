@@ -336,6 +336,22 @@ CREATE TABLE IF NOT EXISTS agent_run_tools (
     CONSTRAINT fk_agent_run_tool_run FOREIGN KEY (run_id) REFERENCES agent_runs (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent 运行内的工具调用明细';
 
+-- Agent 计划：每个会话（Topic 或私聊）里每个 Agent 唯一持久化当前有序清单，可替换或清空。
+CREATE TABLE IF NOT EXISTS agent_plans (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    project_id BIGINT NOT NULL COMMENT '所属项目ID',
+    topic_id BIGINT NOT NULL COMMENT '所属会话ID（Topic 或私聊，等于 topics.id）',
+    agent_id BIGINT NOT NULL COMMENT '所属 Agent ID',
+    steps_json JSON NOT NULL COMMENT '当前有序计划步骤 JSON 数组：[{content, status}]',
+    revision BIGINT NOT NULL DEFAULT 1 COMMENT '每次替换或清空单调递增版本号',
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '最后更新时间（UTC）',
+    UNIQUE KEY uk_agent_plan_topic_agent (topic_id, agent_id),
+    KEY idx_agent_plan_project_topic (project_id, topic_id),
+    CONSTRAINT fk_agent_plan_project FOREIGN KEY (project_id) REFERENCES projects (id),
+    CONSTRAINT fk_agent_plan_topic FOREIGN KEY (topic_id) REFERENCES topics (id) ON DELETE CASCADE,
+    CONSTRAINT fk_agent_plan_agent FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话内每个 Agent 维护的当前计划（可替换或清空）';
+
 CREATE TABLE IF NOT EXISTS workspaces (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL,
     is_default TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否项目默认 Workspace；每个项目唯一',
