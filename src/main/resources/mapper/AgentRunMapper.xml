@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.harness.mapper.AgentRunMapper">
+
+    <select id="selectRecentRoots" resultType="qg.qgent.harness.entity.AgentRunEntity">
+        SELECT * FROM agent_runs
+        WHERE project_id = #{projectId}
+          AND topic_id = #{topicId}
+          AND parent_run_id IS NULL
+        <if test="activeOnly">
+          AND status IN ('RUNNING', 'CANCELLING')
+        </if>
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

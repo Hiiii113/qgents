@@ -41,7 +41,9 @@ public class SandboxCommands {
         if (command == null || command.isEmpty()) throw new IllegalArgumentException("命令不能为空");
         SandboxSession session = sessions.require(id);
         CommandExecution execution = executions.start(session.sandboxId(),
-            SandboxExecutionContext.currentAgentRunId(), id, directory, command,
+            SandboxExecutionContext.currentAgentRunId(),
+            SandboxExecutionContext.currentToolCallId(),
+            id, directory, command,
             Duration.ofSeconds(timeoutSeconds), environment);
         try {
             execution = executions.await(execution.id(), Duration.ofSeconds(timeoutSeconds + 5L));

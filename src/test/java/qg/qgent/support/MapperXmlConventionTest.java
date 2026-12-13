@@ -18,9 +18,13 @@ import qg.qgent.chat.mapper.TopicAgentMapper;
 import qg.qgent.chat.mapper.TopicReadStateMapper;
 import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
+import qg.qgent.eval.mapper.EvalAttemptMapper;
+import qg.qgent.eval.mapper.EvalBatchMapper;
+import qg.qgent.eval.mapper.EvalCaseMapper;
 import qg.qgent.github.mapper.GitHubInstallationMapper;
 import qg.qgent.github.mapper.GitHubInstallationStateMapper;
 import qg.qgent.github.mapper.ProjectRepositoryMapper;
+import qg.qgent.harness.mapper.AgentPlanMapper;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.mcp.mapper.McpMapper;
@@ -51,9 +55,13 @@ class MapperXmlConventionTest {
         TopicReadStateMapper.class,
         TopicUserMapper.class,
         MessageMapper.class,
+        EvalCaseMapper.class,
+        EvalBatchMapper.class,
+        EvalAttemptMapper.class,
         GitHubInstallationMapper.class,
         GitHubInstallationStateMapper.class,
         ProjectRepositoryMapper.class,
+        AgentPlanMapper.class,
         AgentRunMapper.class,
         AgentRunToolMapper.class,
         McpMapper.class,

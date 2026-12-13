@@ -1,6 +1,6 @@
 package qg.qgent.harness.briefing;
 
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
@@ -8,6 +8,10 @@ import qg.qgent.chat.dto.TopicMemberResponse;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.TopicService;
+import qg.qgent.harness.dto.AgentPlanResponse;
+import qg.qgent.harness.dto.PlanStep;
+import qg.qgent.harness.dto.PlanStepStatus;
+import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
@@ -28,7 +32,6 @@ import java.util.List;
  * 各领域已完成权限过滤的数据在这里组装，不实现领域检索或内容管理。
  */
 @Service
-@RequiredArgsConstructor
 public class BriefingService {
 
     private static final int RECENT_MESSAGES = 30;
@@ -99,8 +102,23 @@ public class BriefingService {
 
     private static final String TOPIC_COLLABORATION_RULES =
         "你可以根据当前 Topic 成员名单和 Agent 职责选择协作对象，在运行中通过 send_topic_message 多次公开发言并提及当前 Topic 成员；"
+            + "协作对齐时可调用 read_agent_plan 按需只读查询当前 Topic 内其他 Agent 的计划（仅限当前 Topic，不能修改他人计划）；"
             + "在最终回复中如需正式提及当前 Topic 成员并触发通知或协作，请使用 <@USER:成员ID> 或 <@AGENT:成员ID>（普通 @ 文本不会触发）；"
             + "需要等待对方回复时直接结束本次运行，等对方再次 @ 你时从当前 Topic 上下文继续。";
+
+    private static final String TOPIC_PLAN_AND_DELIVERY_RULES =
+        "简单问答和小任务直接处理并一次回复，不必先发概述或创建计划。"
+            + "大型或多步骤任务先通过 send_topic_message 发送一次简短的目标和做法概述（默认不传 mentions，不触发其他 Agent），"
+            + "再检查上下文中的当前计划是否需要用 update_plan 创建、继续、调整或清空，执行过程中按实际进展自主维护计划"
+            + "（每步状态为 PENDING/IN_PROGRESS/COMPLETED，最多一步 IN_PROGRESS；传空数组清空）。"
+            + "调用工具前不要输出过渡文字，用户只会看到通过消息工具发送的消息和最终回复。";
+
+    private static final String DIRECT_PLAN_AND_DELIVERY_RULES =
+        "简单问答和小任务直接处理并一次回复，不必先发概述或创建计划。"
+            + "大型或多步骤任务先通过 send_direct_message 发送一次简短的目标和做法概述，"
+            + "再检查上下文中的当前计划是否需要用 update_plan 创建、继续、调整或清空，执行过程中按实际进展自主维护计划"
+            + "（每步状态为 PENDING/IN_PROGRESS/COMPLETED，最多一步 IN_PROGRESS；传空数组清空）。"
+            + "调用工具前不要输出过渡文字，用户只会看到通过消息工具发送的消息和最终回复。";
 
     private static final String GITHUB_RULES =
         "github_list_repositories 仅列出本项目已导入仓库，list_workspaces 同时列出各工作区已准备的 repositories；远端只读查询不需要沙箱。"
@@ -127,6 +145,25 @@ public class BriefingService {
     private final ProjectMemoryService projectMemory;
     private final TopicMemoryService groupMemory;
     private final AgentMemoryService agentMemories;
+    private final AgentPlanService plans;
+
+    @Autowired
+    public BriefingService(
+        TopicService groups,
+        ChatHistoryService history,
+        SkillService skills,
+        ProjectMemoryService projectMemory,
+        TopicMemoryService groupMemory,
+        AgentMemoryService agentMemories,
+        AgentPlanService plans) {
+        this.groups = groups;
+        this.history = history;
+        this.skills = skills;
+        this.projectMemory = projectMemory;
+        this.groupMemory = groupMemory;
+        this.agentMemories = agentMemories;
+        this.plans = plans;
+    }
 
     public enum Scope {
         ROOT,
@@ -162,6 +199,7 @@ public class BriefingService {
         if (root && projectAdmin) prompt.append(APPROVAL_RULES);
         if (root) prompt.append(DELEGATION_RULES);
         if (root && !direct) prompt.append(TOPIC_COLLABORATION_RULES);
+        if (root) prompt.append(direct ? DIRECT_PLAN_AND_DELIVERY_RULES : TOPIC_PLAN_AND_DELIVERY_RULES);
         return prompt.append(DELIVERY_RULES)
             .append(GITHUB_RULES)
             .append(TOOL_CALL_RULES)
@@ -217,6 +255,7 @@ public class BriefingService {
                 .append('\n');
         }
         if (scope == Scope.ROOT) {
+            appendCurrentPlan(briefing, projectId, conversationId, agentId);
             appendRecentMessages(
                 briefing, actor, projectId, conversationId, direct, triggerMessageId);
         }
@@ -278,6 +317,33 @@ public class BriefingService {
         briefing.append("当前私聊：你与一位项目成员的一对一会话（会话 ID ")
             .append(conversationId)
             .append("）\n");
+    }
+
+    private void appendCurrentPlan(
+        StringBuilder briefing, Long projectId, Long conversationId, Long agentId) {
+        AgentPlanResponse current = plans.currentPlan(projectId, conversationId, agentId);
+        if (current.steps().isEmpty()) {
+            return;
+        }
+        briefing.append("当前计划（你在本会话维护的工作清单，按进展用 update_plan 更新或清空）：\n");
+        List<PlanStep> steps = current.steps();
+        for (int i = 0; i < steps.size(); i++) {
+            PlanStep step = steps.get(i);
+            briefing.append(i + 1)
+                .append(". [")
+                .append(planStatusLabel(step.status()))
+                .append("] ")
+                .append(step.content())
+                .append('\n');
+        }
+    }
+
+    private static String planStatusLabel(PlanStepStatus status) {
+        return switch (status) {
+            case COMPLETED -> "已完成";
+            case IN_PROGRESS -> "执行中";
+            case PENDING -> "待执行";
+        };
     }
 
     private void appendRecentMessages(

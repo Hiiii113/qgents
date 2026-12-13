@@ -1,9 +1,10 @@
 package qg.qgent.eval;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -11,8 +12,11 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -30,16 +34,19 @@ import qg.qgent.chat.dto.TopicResponse;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.chat.service.TopicService;
+import qg.qgent.eval.entity.EvalBatchEntity;
+import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
 import qg.qgent.harness.entity.RunStatus;
+import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.runtime.AgentChatService;
 import qg.qgent.harness.runtime.AgentLoop;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.project.dto.ProjectCreateRequest;
 import qg.qgent.project.dto.ProjectResponse;
 import qg.qgent.project.entity.ProjectMemberEntity;
@@ -57,7 +64,8 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.WorkspaceService;
 
 /**
- * 评测主调度器：读取用例 -> 初始化隔离项目与基线 -> 调用 AgentChatService.runTask -> 判分 -> 输出报告。
+ * 评测主调度器：读取用例 -> 写入题目版本与批次 -> 初始化隔离项目 -> 调用 AgentChatService.runTask ->
+ * 按独立验收点判分 -> 落库单行自足尝试结果 -> 自动/指定基线对比 -> 输出 JSON 与 Markdown 报告。
  */
 @Service
 @RequiredArgsConstructor
@@ -81,7 +89,9 @@ public class EvalRunner {
     private final ProjectDirectoryService directoryService;
     private final AgentChatService agentChatService;
     private final AgentRunService agentRunService;
+    private final AgentRunMapper agentRunMapper;
     private final AgentRunToolMapper agentRunToolMapper;
+    private final EvalStore evalStore;
     private final ModelClient modelClient;
     private final ObjectMapper objectMapper;
 
@@ -94,7 +104,17 @@ public class EvalRunner {
         Integer timeoutOverride,
         String profileName,
         Path compareBaseline,
-        ModelClient judgeModel) {}
+        String baselineBatchId,
+        boolean skipAutoBaseline,
+        String experimentName,
+        String experimentNotes,
+        String codeVersion,
+        Boolean codeDirty,
+        String promptVersion,
+        String toolVersion,
+        Map<String, Object> configSnapshot,
+        ModelClient judgeModel) {
+    }
 
     public EvalReport.SuiteReport run(Options options) throws IOException {
         Path evalsDir = options.evalsDir();
@@ -115,51 +135,237 @@ public class EvalRunner {
                 "未匹配到评测用例 (suite=" + options.suite() + ", case=" + options.caseId() + ")");
         }
 
-        String batchId = BATCH_TIME.format(Instant.now()) + "-" + sanitize(modelClient.modelName());
-        List<EvalReport.AttemptReport> attempts = new ArrayList<>();
+        Map<String, EvalCaseVersioner.CaseSnapshot> caseSnapshots = new LinkedHashMap<>();
         for (EvalCase evalCase : selected) {
-            int repeats =
-                options.repeatOverride() != null && options.repeatOverride() > 0
-                    ? options.repeatOverride()
-                    : Math.max(1, evalCase.getRepeat());
-            for (int attempt = 1; attempt <= repeats; attempt++) {
-                log.info("Running eval case={} attempt={}/{}", evalCase.getId(), attempt, repeats);
-                attempts.add(runAttempt(evalCase, attempt, options, modelConfig));
-            }
+            EvalCaseVersioner.CaseSnapshot snapshot =
+                EvalCaseVersioner.snapshot(evalCase, evalsDir, objectMapper);
+            caseSnapshots.put(evalCase.getId(), snapshot);
+            evalStore.upsertCase(snapshot);
         }
 
         String modelId = modelClient.modelName() == null ? "unknown" : modelClient.modelName();
-        String baseUrl = modelClient.baseUrl() == null ? "" : modelClient.baseUrl();
+        String baseUrl =
+            EvalDatabaseGuard.sanitizeUrl(modelClient.baseUrl() == null ? "" : modelClient.baseUrl());
         String currency = modelConfig.currency(modelId, options.profileName());
-        EvalReport.SuiteReport suiteReport =
-            EvalReport.summarize(batchId, modelId, baseUrl, currency, attempts);
-        EvalReport.SuiteReport baseline =
-            options.compareBaseline() != null
-                ? EvalReport.readSuite(options.compareBaseline(), objectMapper)
-                : null;
+        String batchId =
+            BATCH_TIME.format(Instant.now())
+                + "-"
+                + sanitize(modelId)
+                + "-"
+                + UUID.randomUUID().toString().substring(0, 6);
         Path batchDir = options.outputRoot().resolve(batchId);
-        EvalReport.writeAll(batchDir, suiteReport, attempts, baseline, objectMapper);
-        System.out.println(EvalReport.renderMarkdown(suiteReport, baseline));
-        System.out.println("Report saved to: " + batchDir.toAbsolutePath());
-        return suiteReport;
+
+        GitInfo gitInfo = detectGitInfo();
+        String codeVersion =
+            isBlank(options.codeVersion()) ? gitInfo.commitSha() : options.codeVersion().trim();
+        Boolean codeDirty = options.codeDirty() != null ? options.codeDirty() : gitInfo.dirty();
+        String promptVersion =
+            isBlank(options.promptVersion()) ? "builtin" : options.promptVersion().trim();
+        String toolVersion =
+            isBlank(options.toolVersion()) ? "builtin" : options.toolVersion().trim();
+        Map<String, Object> safeConfig = sanitizeConfig(options);
+
+        EvalReport.BatchMeta batchMeta =
+            new EvalReport.BatchMeta(
+                batchId,
+                options.experimentName(),
+                options.experimentNotes(),
+                codeVersion,
+                codeDirty,
+                promptVersion,
+                toolVersion,
+                modelId,
+                options.profileName(),
+                baseUrl,
+                currency,
+                safeConfig);
+
+        EvalBatchEntity batchEntity = new EvalBatchEntity();
+        batchEntity.setBatchId(batchId);
+        batchEntity.setExperimentName(options.experimentName());
+        batchEntity.setExperimentNotes(options.experimentNotes());
+        batchEntity.setStatus("RUNNING");
+        batchEntity.setSuiteFilter(options.suite() == null ? "all" : options.suite());
+        batchEntity.setCaseFilter(options.caseId());
+        batchEntity.setCodeVersion(codeVersion);
+        batchEntity.setCodeDirty(codeDirty);
+        batchEntity.setPromptVersion(promptVersion);
+        batchEntity.setToolVersion(toolVersion);
+        batchEntity.setModel(modelId);
+        batchEntity.setProfileName(options.profileName());
+        batchEntity.setBaseUrl(baseUrl);
+        batchEntity.setCurrency(currency);
+        batchEntity.setConfigJson(objectMapper.writeValueAsString(safeConfig));
+        batchEntity.setTotalAttempts(0);
+        batchEntity.setPassedAttempts(0);
+        batchEntity.setFailedAttempts(0);
+        batchEntity.setTimedOutAttempts(0);
+        batchEntity.setErroredAttempts(0);
+        batchEntity.setStartedAt(LocalDateTime.now(ZoneOffset.UTC));
+        batchEntity.setReportDir(batchDir.toAbsolutePath().toString());
+        evalStore.startBatch(batchEntity);
+
+        List<EvalReport.AttemptReport> attempts = new ArrayList<>();
+        try {
+            for (EvalCase evalCase : selected) {
+                EvalCaseVersioner.CaseSnapshot snapshot = caseSnapshots.get(evalCase.getId());
+                int repeats =
+                    options.repeatOverride() != null && options.repeatOverride() > 0
+                        ? options.repeatOverride()
+                        : Math.max(1, evalCase.getRepeat());
+                for (int attempt = 1; attempt <= repeats; attempt++) {
+                    log.info("Running eval case={} attempt={}/{}", evalCase.getId(), attempt, repeats);
+                    EvalReport.AttemptReport report =
+                        runAttempt(evalCase, snapshot, attempt, batchMeta, batchDir, options, modelConfig);
+                    evalStore.saveAttempt(EvalAttemptCodec.toEntity(report, objectMapper));
+                    attempts.add(report);
+                }
+            }
+
+            EvalComparison.BatchSnapshot currentSnapshot =
+                new EvalComparison.BatchSnapshot(batchMeta, attempts);
+            BaselineResolution resolved = resolveBaseline(currentSnapshot, options);
+            EvalComparison.ComparisonReport comparison = resolved.comparison();
+            EvalReport.SuiteReport legacyBaseline = resolved.legacySuiteReport();
+
+            EvalReport.SuiteReport suiteReport =
+                EvalReportSummary.summarize(batchMeta, attempts, comparison);
+
+            batchEntity.setStatus("COMPLETED");
+            batchEntity.setTotalAttempts(suiteReport.totalAttempts());
+            batchEntity.setPassedAttempts(suiteReport.passed());
+            batchEntity.setFailedAttempts(suiteReport.failed());
+            batchEntity.setTimedOutAttempts(suiteReport.timedOut());
+            batchEntity.setErroredAttempts(suiteReport.errored());
+            batchEntity.setBaselineBatchId(comparison == null ? null : comparison.baselineBatchId());
+            batchEntity.setBaselineSelectionMode(comparison == null ? "NONE" : comparison.selectionMode());
+            batchEntity.setBaselineReason(comparison == null ? null : comparison.baselineReason());
+            batchEntity.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+            evalStore.finishBatch(batchEntity);
+
+            EvalReportFiles.writeAll(batchDir, suiteReport, attempts, legacyBaseline, objectMapper);
+            System.out.println(EvalReportRenderer.renderMarkdown(suiteReport, legacyBaseline));
+            System.out.println("Report saved to: " + batchDir.toAbsolutePath());
+            return suiteReport;
+        } catch (IOException | RuntimeException exception) {
+            batchEntity.setStatus("FAILED");
+            batchEntity.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+            try {
+                evalStore.finishBatch(batchEntity);
+            } catch (RuntimeException persistenceError) {
+                exception.addSuppressed(persistenceError);
+            }
+            throw exception;
+        }
+    }
+
+    private BaselineResolution resolveBaseline(
+        EvalComparison.BatchSnapshot current, Options options) throws IOException {
+        if (!isBlank(options.baselineBatchId())) {
+            EvalComparison.BatchSnapshot explicit = loadDbBatch(options.baselineBatchId().trim());
+            if (explicit == null) {
+                throw new IllegalArgumentException("未在评测库中找到指定基线批次: " + options.baselineBatchId());
+            }
+            EvalComparison.ComparisonReport cmp =
+                EvalComparison.compare(
+                    current, explicit, "EXPLICIT", "显式指定评测库基线批次 " + explicit.meta().batchId());
+            return new BaselineResolution(cmp, null);
+        }
+
+        if (options.compareBaseline() != null) {
+            String rawRef = options.compareBaseline().toString();
+            EvalComparison.BatchSnapshot dbMatch = loadDbBatch(rawRef);
+            if (dbMatch != null) {
+                EvalComparison.ComparisonReport cmp =
+                    EvalComparison.compare(
+                        current, dbMatch, "EXPLICIT", "显式指定评测库基线批次 " + dbMatch.meta().batchId());
+                return new BaselineResolution(cmp, null);
+            }
+            EvalReport.SuiteReport diskSuite = EvalReportFiles.readSuite(options.compareBaseline(), objectMapper);
+            List<EvalReport.AttemptReport> diskAttempts =
+                EvalReportFiles.readAttemptsFromDir(options.compareBaseline(), objectMapper);
+            if (!diskAttempts.isEmpty()) {
+                EvalReport.BatchMeta diskMeta =
+                    new EvalReport.BatchMeta(
+                        diskSuite.batchId(),
+                        diskSuite.experimentName(),
+                        diskSuite.experimentNotes(),
+                        diskSuite.codeVersion(),
+                        diskSuite.codeDirty(),
+                        diskSuite.promptVersion(),
+                        diskSuite.toolVersion(),
+                        diskSuite.model(),
+                        diskSuite.profileName(),
+                        diskSuite.baseUrl(),
+                        diskSuite.currency(),
+                        diskSuite.config());
+                EvalComparison.ComparisonReport cmp =
+                    EvalComparison.compare(
+                        current,
+                        new EvalComparison.BatchSnapshot(diskMeta, diskAttempts),
+                        "EXPLICIT",
+                        "显式指定文件基线批次 " + diskSuite.batchId());
+                return new BaselineResolution(cmp, diskSuite);
+            }
+            return new BaselineResolution(
+                EvalComparison.noBaseline(current, "文件基线缺少单次尝试明细，仅展示总通过率对比"), diskSuite);
+        }
+
+        if (options.skipAutoBaseline()) {
+            return new BaselineResolution(
+                EvalComparison.noBaseline(current, "已跳过自动基线对比（--no-baseline）"), null);
+        }
+
+        List<EvalBatchEntity> history =
+            evalStore.findCompletedBatchesExcluding(current.meta().batchId());
+        List<EvalComparison.BatchSnapshot> candidates = new ArrayList<>(history.size());
+        for (EvalBatchEntity batch : history) {
+            candidates.add(loadDbBatch(batch));
+        }
+        EvalComparison.SelectionResult selection = EvalComparison.selectBaseline(current, candidates);
+        if (selection.selected() == null) {
+            return new BaselineResolution(EvalComparison.noBaseline(current, selection.reason()), null);
+        }
+        return new BaselineResolution(
+            EvalComparison.compare(current, selection.selected(), selection.mode(), selection.reason()),
+            null);
+    }
+
+    private EvalComparison.BatchSnapshot loadDbBatch(String batchId) throws IOException {
+        EvalBatchEntity batch = evalStore.findBatch(batchId);
+        return batch == null ? null : loadDbBatch(batch);
+    }
+
+    private EvalComparison.BatchSnapshot loadDbBatch(EvalBatchEntity batch) throws IOException {
+        EvalReport.BatchMeta meta = EvalAttemptCodec.toBatchMeta(batch, objectMapper);
+        List<EvalReport.AttemptReport> attempts = new ArrayList<>();
+        for (var entity : evalStore.findAttemptsByBatch(batch.getBatchId())) {
+            attempts.add(EvalAttemptCodec.fromEntity(entity, batch.getBaseUrl(), objectMapper));
+        }
+        return new EvalComparison.BatchSnapshot(meta, attempts);
     }
 
     private EvalReport.AttemptReport runAttempt(
-        EvalCase evalCase, int attempt, Options options, EvalModelConfig modelConfig) {
-        String modelId = modelClient.modelName() == null ? "unknown" : modelClient.modelName();
-        String baseUrl = modelClient.baseUrl() == null ? "" : modelClient.baseUrl();
-        String currency = modelConfig.currency(modelId, options.profileName());
+        EvalCase evalCase,
+        EvalCaseVersioner.CaseSnapshot snapshot,
+        int attempt,
+        EvalReport.BatchMeta batchMeta,
+        Path batchDir,
+        Options options,
+        EvalModelConfig modelConfig) {
         long wallStart = System.nanoTime();
-        Long lastRunId = null;
+        List<Long> rootRunIds = new ArrayList<>();
         String lastRunStatus = "UNKNOWN";
         int totalRounds = 0;
         AgentLoop.Metrics totalMetrics = AgentLoop.Metrics.ZERO;
-        List<AgentRunToolEntity> allTools = new ArrayList<>();
         String finalResponse = "";
-        int timeoutSec =
-            options.timeoutOverride() != null && options.timeoutOverride() > 0
-                ? options.timeoutOverride()
-                : Math.max(10, evalCase.getTimeoutSeconds());
+        int timeoutSec = resolveTimeoutSeconds(options, evalCase);
+        String evidencePath =
+            batchDir
+                .resolve(evalCase.getId())
+                .resolve("attempt-" + attempt + ".json")
+                .toAbsolutePath()
+                .toString();
 
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
@@ -182,137 +388,266 @@ public class EvalRunner {
                         actorId,
                         null,
                         turn.isDirect());
-                // 单轮前把用户指令写进群历史（非最后一条），让多轮对话里的后续轮次能看到上一轮交互。
                 final Thread worker = Thread.currentThread();
                 ScheduledFuture<?> timeoutTask =
-                    timer.schedule(
-                        () -> {
-                            timedOut.set(true);
-                            worker.interrupt();
-                        },
-                        timeoutSec,
-                        TimeUnit.SECONDS);
+                    timeoutSec > 0
+                        ? timer.schedule(
+                            () -> {
+                                timedOut.set(true);
+                                worker.interrupt();
+                            },
+                            timeoutSec,
+                            TimeUnit.SECONDS)
+                        : null;
                 AgentChatService.Outcome outcome;
                 try {
                     outcome = agentChatService.runTask(task, turn.getInstruction());
                 } finally {
-                    timeoutTask.cancel(false);
+                    if (timeoutTask != null) {
+                        timeoutTask.cancel(false);
+                    }
                 }
-                lastRunId = outcome.runId();
+                Long lastRunId = outcome.runId();
+                if (lastRunId != null) {
+                    rootRunIds.add(lastRunId);
+                }
                 lastRunStatus = outcome.status().name();
                 finalResponse = outcome.text();
                 totalRounds += outcome.rounds();
                 totalMetrics = totalMetrics.plus(outcome.metrics());
-                allTools.addAll(agentRunToolMapper.byRunIds(List.of(outcome.runId())));
+
                 if (timedOut.get()) {
-                    agentRunService.cancelRoot(outcome.runId());
-                    long wallMs = elapsedMs(wallStart);
-                    return new EvalReport.AttemptReport(
-                        evalCase.getId(),
-                        evalCase.getSuite(),
-                        attempt,
-                        lastRunId,
-                        RunStatus.CANCELLED.name(),
-                        EvalReport.Verdict.TIMEOUT,
-                        modelId,
-                        baseUrl,
-                        wallMs,
-                        totalMetrics.ttftMs(),
-                        totalMetrics.modelTimeMs(),
-                        totalMetrics.toolTimeMs(),
-                        totalRounds,
-                        totalMetrics.toolCalls(),
-                        totalMetrics.failedToolCalls(),
-                        totalMetrics.promptTokens(),
-                        totalMetrics.cachedTokens(),
-                        cacheHitRate(totalMetrics),
-                        totalMetrics.completionTokens(),
-                        totalMetrics.reasoningTokens(),
-                        modelConfig.estimateCost(modelId, options.profileName(), totalMetrics),
-                        currency,
-                        finalResponse,
-                        List.of(),
-                        List.of("超过运行时限 " + timeoutSec + "s，已触发取消"));
+                    Thread.interrupted();
+                    if (outcome.runId() != null) {
+                        agentRunService.cancelRoot(outcome.runId());
+                    }
+                    List<AgentRunToolEntity> allTools = collectDeduplicatedTools(rootRunIds);
+                    List<String> timeoutEvidence = new ArrayList<>();
+                    timeoutEvidence.add("超过运行时限 " + timeoutSec + "s，已触发取消");
+                    List<EvalReport.CheckResult> timeoutChecks = new ArrayList<>();
+                    List<EvalReport.CriterionResult> timeoutCriteria = new ArrayList<>();
+                    if (env.codingRepoDir() != null
+                        && evalCase.getInitialState() != null
+                        && evalCase.getInitialState().getCodingRepo() != null) {
+                        EvalGrader.GradingResult diag =
+                            EvalGrader.grade(
+                                evalCase,
+                                new EvalGrader.GradingContext(
+                                    finalResponse,
+                                    allTools,
+                                    initialContents,
+                                    snapshotMemories(env),
+                                    env.codingRepoDir(),
+                                    env.baseSha(),
+                                    options.evalsDir(),
+                                    evalCase.getInitialState().getCodingRepo(),
+                                    options.judgeModel()));
+                        timeoutChecks.addAll(diag.checks());
+                        timeoutCriteria.addAll(diag.criteria());
+                        timeoutEvidence.addAll(diag.evidence());
+                    }
+                    var timeout = new EvalGrader.GradingResult(
+                        EvalReport.Verdict.TIMEOUT, "TIMEOUT", "超过运行时限 " + timeoutSec + "s，已触发取消",
+                        timeoutChecks, timeoutCriteria, timeoutEvidence);
+                    return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                        new AttemptRun(rootRunIds, RunStatus.CANCELLED.name(), elapsedMs(wallStart),
+                            totalMetrics, totalRounds, allTools, finalResponse), timeout);
                 }
                 if (i + 1 < turns.size()) {
-                    appendHistory(env.defaultTopicId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
-                    appendHistory(env.defaultTopicId(), env.nextSeq(), null, env.agentId(), "AGENT", finalResponse);
+                    appendHistory(
+                        env.defaultTopicId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
+                    appendHistory(
+                        env.defaultTopicId(), env.nextSeq(), null, env.agentId(), "AGENT", finalResponse);
                 }
             }
 
+            List<AgentRunToolEntity> allTools = collectDeduplicatedTools(rootRunIds);
             Map<String, String> finalContents = snapshotMemories(env);
-            EvalGrader.GradingResult graded =
-                EvalGrader.grade(
-                    evalCase,
-                    new EvalGrader.GradingContext(
-                        finalResponse,
-                        allTools,
-                        initialContents,
-                        finalContents,
-                        env.codingRepoDir(),
-                        env.baseSha(),
-                        options.evalsDir(),
-                        evalCase.getInitialState().getCodingRepo(),
-                        options.judgeModel()));
-            long wallMs = elapsedMs(wallStart);
-            return new EvalReport.AttemptReport(
-                evalCase.getId(),
-                evalCase.getSuite(),
-                attempt,
-                lastRunId,
-                lastRunStatus,
-                graded.verdict(),
-                modelId,
-                baseUrl,
-                wallMs,
-                totalMetrics.ttftMs(),
-                totalMetrics.modelTimeMs(),
-                totalMetrics.toolTimeMs(),
-                totalRounds,
-                totalMetrics.toolCalls(),
-                totalMetrics.failedToolCalls(),
-                totalMetrics.promptTokens(),
-                totalMetrics.cachedTokens(),
-                cacheHitRate(totalMetrics),
-                totalMetrics.completionTokens(),
-                totalMetrics.reasoningTokens(),
-                modelConfig.estimateCost(modelId, options.profileName(), totalMetrics),
-                currency,
-                finalResponse,
-                graded.checks(),
-                graded.evidence());
+            EvalGrader.GradingResult graded;
+            try {
+                graded =
+                    EvalGrader.grade(
+                        evalCase,
+                        new EvalGrader.GradingContext(
+                            finalResponse,
+                            allTools,
+                            initialContents,
+                            finalContents,
+                            env.codingRepoDir(),
+                            env.baseSha(),
+                            options.evalsDir(),
+                            evalCase.getInitialState().getCodingRepo(),
+                            options.judgeModel()));
+            } catch (Exception graderException) {
+                log.error(
+                    "Eval grader error on case={} attempt={}", evalCase.getId(), attempt, graderException);
+                String msg =
+                    "判分器异常: "
+                        + graderException.getClass().getSimpleName()
+                        + ": "
+                        + graderException.getMessage();
+                graded = new EvalGrader.GradingResult(EvalReport.Verdict.ERROR, "GRADER_ERROR", msg,
+                    List.of(), List.of(), List.of(msg));
+            }
+
+            return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                new AttemptRun(rootRunIds, lastRunStatus, elapsedMs(wallStart),
+                    totalMetrics, totalRounds, allTools, finalResponse), graded);
         } catch (Exception exception) {
-            log.error("Eval framework error on case={} attempt={}", evalCase.getId(), attempt, exception);
-            long wallMs = elapsedMs(wallStart);
-            return new EvalReport.AttemptReport(
-                evalCase.getId(),
-                evalCase.getSuite(),
-                attempt,
-                lastRunId,
-                lastRunStatus,
-                EvalReport.Verdict.ERROR,
-                modelId,
-                baseUrl,
-                wallMs,
-                totalMetrics.ttftMs(),
-                totalMetrics.modelTimeMs(),
-                totalMetrics.toolTimeMs(),
-                totalRounds,
-                totalMetrics.toolCalls(),
-                totalMetrics.failedToolCalls(),
-                totalMetrics.promptTokens(),
-                totalMetrics.cachedTokens(),
-                cacheHitRate(totalMetrics),
-                totalMetrics.completionTokens(),
-                totalMetrics.reasoningTokens(),
-                modelConfig.estimateCost(modelId, options.profileName(), totalMetrics),
-                currency,
-                finalResponse,
-                List.of(),
-                List.of("评测环境或判分器异常: " + exception.getClass().getSimpleName() + ": " + exception.getMessage()));
+            log.error("Eval environment error on case={} attempt={}", evalCase.getId(), attempt, exception);
+            List<AgentRunToolEntity> allTools;
+            try {
+                allTools = collectDeduplicatedTools(rootRunIds);
+            } catch (org.springframework.dao.DataAccessException unavailable) {
+                log.error("评测异常后无法读取工具记录，批次 {}，用例 {}", batchMeta.batchId(), snapshot.caseId(), unavailable);
+                allTools = List.of();
+            }
+            String msg =
+                "评测环境异常: "
+                    + exception.getClass().getSimpleName()
+                    + ": "
+                    + exception.getMessage();
+            return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                new AttemptRun(rootRunIds, lastRunStatus, elapsedMs(wallStart),
+                    totalMetrics, totalRounds, allTools, finalResponse),
+                new EvalGrader.GradingResult(EvalReport.Verdict.ERROR, "ENVIRONMENT_ERROR", msg,
+                    List.of(), List.of(), List.of(msg)));
         } finally {
             timer.shutdownNow();
         }
+    }
+
+
+
+    /**
+     * 汇总多轮根运行及其所有子 Agent 运行的工具明细，按 (runId, toolCallId) 去重。
+     */
+    private List<AgentRunToolEntity> collectDeduplicatedTools(List<Long> rootRunIds) {
+        if (rootRunIds == null || rootRunIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> allRunIds = new LinkedHashSet<>(rootRunIds);
+        List<AgentRunEntity> children =
+            agentRunMapper.selectList(
+                Wrappers.<AgentRunEntity>lambdaQuery()
+                    .select(AgentRunEntity::getId)
+                    .in(AgentRunEntity::getParentRunId, rootRunIds));
+        if (children != null) {
+            for (AgentRunEntity child : children) {
+                if (child.getId() != null) {
+                    allRunIds.add(child.getId());
+                }
+            }
+        }
+        List<AgentRunToolEntity> rows = agentRunToolMapper.byRunIds(allRunIds);
+        return EvalToolStats.deduplicate(rows);
+    }
+
+    private record AttemptRun(
+        List<Long> rootRunIds, String status, long wallMs, AgentLoop.Metrics metrics,
+        int rounds, List<AgentRunToolEntity> tools, String finalResponse) {}
+
+    private EvalReport.AttemptReport buildAttemptReport(
+        EvalReport.BatchMeta batchMeta,
+        EvalCaseVersioner.CaseSnapshot snapshot,
+        int attempt,
+        String evidencePath,
+        EvalModelConfig modelConfig,
+        AttemptRun run,
+        EvalGrader.GradingResult grade) {
+        boolean hasRunData = !run.rootRunIds().isEmpty();
+        AgentLoop.Metrics metrics = run.metrics();
+        EvalToolStats.ToolSummary toolSummary = EvalToolStats.summarize(run.tools());
+
+        boolean hasUsage =
+            hasRunData
+                && (metrics.promptTokens() > 0
+                    || metrics.completionTokens() > 0
+                    || metrics.cachedTokens() > 0
+                    || metrics.reasoningTokens() > 0);
+        Long promptTokens = hasUsage ? metrics.promptTokens() : null;
+        Long cachedTokens = hasUsage ? metrics.cachedTokens() : null;
+        Long completionTokens = hasUsage ? metrics.completionTokens() : null;
+        Long reasoningTokens = hasUsage ? metrics.reasoningTokens() : null;
+        Double cacheHitRate =
+            hasUsage && metrics.promptTokens() > 0
+                ? (double) metrics.cachedTokens() / metrics.promptTokens()
+                : null;
+        Double estimatedCost =
+            hasUsage
+                ? modelConfig.estimateCostOptional(batchMeta.model(), batchMeta.profileName(), metrics)
+                : null;
+
+        Long ttftMs = hasRunData ? metrics.ttftMs() : null;
+        Long modelTimeMs = hasRunData ? metrics.modelTimeMs() : null;
+        Long toolTimeMs = hasRunData ? metrics.toolTimeMs() : null;
+        Integer rounds = hasRunData ? run.rounds() : null;
+
+        List<EvalReport.CriterionResult> safeCriteria = grade.criteria();
+        int cPass =
+            (int)
+                safeCriteria.stream()
+                    .filter(c -> c.status() == EvalReport.CriterionStatus.PASS)
+                    .count();
+        int cFail =
+            (int)
+                safeCriteria.stream()
+                    .filter(c -> c.status() == EvalReport.CriterionStatus.FAIL)
+                    .count();
+        int cNotRun =
+            (int)
+                safeCriteria.stream()
+                    .filter(c -> c.status() == EvalReport.CriterionStatus.NOT_RUN)
+                    .count();
+        int cTotal = safeCriteria.size();
+        Double cRate = cTotal == 0 ? null : (double) cPass / cTotal;
+
+        return new EvalReport.AttemptReport(
+            batchMeta.batchId(),
+            batchMeta.experimentName(),
+            snapshot.caseId(),
+            snapshot.caseVersion(),
+            snapshot.suite(),
+            attempt,
+            hasRunData ? run.rootRunIds().getLast() : null,
+            List.copyOf(run.rootRunIds()),
+            run.status(),
+            grade.verdict(),
+            grade.failureCategory(),
+            grade.failureSummary(),
+            batchMeta.model(),
+            batchMeta.baseUrl(),
+            batchMeta.codeVersion(),
+            batchMeta.promptVersion(),
+            batchMeta.toolVersion(),
+            run.wallMs(),
+            ttftMs,
+            modelTimeMs,
+            toolTimeMs,
+            rounds,
+            toolSummary.total(),
+            toolSummary.succeeded(),
+            toolSummary.failed(),
+            toolSummary.undetermined(),
+            toolSummary.successRate(),
+            toolSummary.byTool(),
+            promptTokens,
+            cachedTokens,
+            cacheHitRate,
+            completionTokens,
+            reasoningTokens,
+            estimatedCost,
+            batchMeta.currency(),
+            run.finalResponse(),
+            cPass,
+            cFail,
+            cNotRun,
+            cTotal,
+            cRate,
+            safeCriteria,
+            grade.checks(),
+            grade.evidence(),
+            evidencePath);
     }
 
     private SeededEnv seedEnvironment(EvalCase evalCase, Path evalsDir)
@@ -332,21 +667,27 @@ public class EvalRunner {
         Long projectId = Long.parseLong(project.getId());
         addTeamAndProjectMember(teamId, projectId, memberId);
 
-        TopicResponse defaultTopic = groupService.ensureProjectTopic(projectId, adminId, project.getName());
+        TopicResponse defaultTopic =
+            groupService.ensureProjectTopic(projectId, adminId, project.getName());
         Long defaultTopicId = Long.parseLong(defaultTopic.getId());
         AgentEntity agent = agentService.defaultAgent(projectId);
         EvalCase.InitialState state = evalCase.getInitialState();
         if (state != null) {
             if (state.getProjectMemory() != null && !state.getProjectMemory().isBlank()) {
-                projectMemoryService.update(adminId, projectId, resolveText(evalsDir, state.getProjectMemory()));
+                projectMemoryService.update(
+                    adminId, projectId, EvalCaseVersioner.resolveText(evalsDir, state.getProjectMemory()));
             }
             if (state.getTopicMemory() != null && !state.getTopicMemory().isBlank()) {
                 groupMemoryService.writeByAgent(
-                    projectId, defaultTopicId, resolveText(evalsDir, state.getTopicMemory()));
+                    projectId,
+                    defaultTopicId,
+                    EvalCaseVersioner.resolveText(evalsDir, state.getTopicMemory()));
             }
             if (state.getAgentMemory() != null && !state.getAgentMemory().isBlank()) {
                 agentMemoryService.save(
-                    projectId, agent.getId(), resolveText(evalsDir, state.getAgentMemory()));
+                    projectId,
+                    agent.getId(),
+                    EvalCaseVersioner.resolveText(evalsDir, state.getAgentMemory()));
             }
         }
 
@@ -379,7 +720,9 @@ public class EvalRunner {
                 Long otherTopicId = Long.parseLong(created.getId());
                 if (other.getTopicMemory() != null && !other.getTopicMemory().isBlank()) {
                     groupMemoryService.writeByAgent(
-                        projectId, otherTopicId, resolveText(evalsDir, other.getTopicMemory()));
+                        projectId,
+                        otherTopicId,
+                        EvalCaseVersioner.resolveText(evalsDir, other.getTopicMemory()));
                 }
                 long otherSeq = 0;
                 for (EvalCase.HistoryMessage msg : other.getHistory()) {
@@ -412,8 +755,12 @@ public class EvalRunner {
 
     private Map<String, String> snapshotMemories(SeededEnv env) {
         Map<String, String> map = new LinkedHashMap<>();
-        map.put("project_memory", projectMemoryService.get(env.adminUserId(), env.projectId()).getContent());
-        map.put("topic_memory", groupMemoryService.read(env.projectId(), env.defaultTopicId()).getContent());
+        map.put(
+            "project_memory",
+            projectMemoryService.get(env.adminUserId(), env.projectId()).getContent());
+        map.put(
+            "topic_memory",
+            groupMemoryService.read(env.projectId(), env.defaultTopicId()).getContent());
         map.put("agent_memory", agentMemoryService.view(env.projectId(), env.agentId()));
         return map;
     }
@@ -465,38 +812,88 @@ public class EvalRunner {
         projectMemberMapper.insert(projectMember);
     }
 
-    private static String resolveText(Path evalsDir, String value) throws IOException {
-        if (value.contains("\n") || value.contains("\r")) {
-            return value;
+    static int resolveTimeoutSeconds(Options options, EvalCase evalCase) {
+        if (options.timeoutOverride() != null) {
+            return options.timeoutOverride() <= 0 ? 0 : options.timeoutOverride();
         }
-        try {
-            Path candidate = evalsDir.resolve(value);
-            if (Files.isRegularFile(candidate)) {
-                return Files.readString(candidate);
+        return evalCase.getTimeoutSeconds() <= 0 ? 0 : Math.max(10, evalCase.getTimeoutSeconds());
+    }
+
+    private static Map<String, Object> sanitizeConfig(Options options) {
+        Map<String, Object> safe = new LinkedHashMap<>();
+        if (options.configSnapshot() != null) {
+            for (Map.Entry<String, Object> entry : options.configSnapshot().entrySet()) {
+                String lower = entry.getKey().toLowerCase(Locale.ROOT);
+                if (lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("apikey")
+                    || lower.contains("api_key")
+                    || lower.contains("api-key")
+                    || (lower.contains("token") && !lower.contains("maxtoken") && !lower.contains("max_token") && !lower.contains("max-token"))) {
+                    continue;
+                }
+                if (entry.getValue() != null) {
+                    safe.put(entry.getKey(), entry.getValue());
+                }
             }
-        } catch (InvalidPathException ignored) {
-            // 传入的是内联文本而不是文件路径。
         }
-        return value;
+        if (options.timeoutOverride() != null) {
+            safe.put("timeoutOverride", options.timeoutOverride());
+        }
+        if (options.repeatOverride() != null) {
+            safe.put("repeatOverride", options.repeatOverride());
+        }
+        return safe;
+    }
+
+    private static GitInfo detectGitInfo() {
+        try {
+            String sha = execGit("rev-parse", "--short=12", "HEAD");
+            String status = execGit("status", "--porcelain");
+            if (isBlank(sha)) {
+                return new GitInfo(null, null);
+            }
+            return new GitInfo(sha.trim(), status != null && !status.isBlank());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("获取 Git 版本时被中断", interrupted);
+        } catch (IOException unavailable) {
+            log.warn("无法读取 Git 版本，评测版本信息将标记为未知", unavailable);
+            return new GitInfo(null, null);
+        }
+    }
+
+    private static String execGit(String... args) throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("git");
+        cmd.addAll(List.of(args));
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        byte[] out = p.getInputStream().readAllBytes();
+        boolean done = p.waitFor(5, TimeUnit.SECONDS);
+        if (!done) {
+            p.destroyForcibly();
+            return null;
+        }
+        return p.exitValue() == 0 ? new String(out, StandardCharsets.UTF_8) : null;
     }
 
     private static long elapsedMs(long startNanos) {
         return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
     }
 
-    /**
-     * 同一尝试内的多轮用量先汇总再算命中率，与 AttemptReport 的 prompt/cached 字段一致。
-     */
-    private static double cacheHitRate(AgentLoop.Metrics metrics) {
-        return metrics.promptTokens() > 0
-            ? (double) metrics.cachedTokens() / metrics.promptTokens()
-            : 0.0;
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static String sanitize(String value) {
         if (value == null || value.isBlank()) return "model";
         return value.replaceAll("[^a-zA-Z0-9._-]", "_");
     }
+
+    private record GitInfo(String commitSha, Boolean dirty) {}
+
+    private record BaselineResolution(
+        EvalComparison.ComparisonReport comparison, EvalReport.SuiteReport legacySuiteReport) {}
 
     private record SeededEnv(
         Long adminUserId,

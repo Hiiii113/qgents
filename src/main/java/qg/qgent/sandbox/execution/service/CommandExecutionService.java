@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import qg.qgent.sandbox.config.SandboxProperties;
+import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.entity.ExecutionStatus;
 import qg.qgent.sandbox.execution.entity.ToolExecutionEntity;
@@ -54,6 +55,7 @@ public class CommandExecutionService {
     private static final String TOOL_EXECUTION_TIMED_OUT = "TOOL_EXECUTION_TIMED_OUT";
     private static final String TOOL_EXECUTION_FAILED = "TOOL_EXECUTION_FAILED";
     private static final String EXECUTION_QUEUE_UNAVAILABLE = "EXECUTION_QUEUE_UNAVAILABLE";
+    private static final int MAX_TOOL_CALL_ID_LENGTH = 128;
     private static final int MAX_FAILURE_REASON_LENGTH = 1024;
     private static final Pattern BEARER = Pattern.compile("(?i)\\bBearer\\s+[^\\s,;]+");
     private static final Pattern SENSITIVE_VALUE =
@@ -152,17 +154,43 @@ public class CommandExecutionService {
         List<String> command,
         Duration timeout,
         Map<String, String> environment) {
+        return start(
+            sandboxId,
+            agentRunId,
+            SandboxExecutionContext.currentToolCallId(),
+            workspaceId,
+            directory,
+            command,
+            timeout,
+            environment);
+    }
+
+    /**
+     * 提交一条带工具调用 ID 的命令，使同一运行内的多次命令执行能与 agent_run_tools 精确关联。
+     */
+    public CommandExecution start(
+        UUID sandboxId,
+        Long agentRunId,
+        String toolCallId,
+        Long workspaceId,
+        String directory,
+        List<String> command,
+        Duration timeout,
+        Map<String, String> environment) {
         if (command == null || command.isEmpty()) throw new IllegalArgumentException("命令不能为空");
         SandboxAllocation sandbox = sandboxes.findAllocation(sandboxId);
         String workingDirectory = directory == null || directory.isBlank() ? "." : directory;
+        String normalizedCallId = normalizeToolCallId(toolCallId);
         CommandArguments arguments = new CommandArguments(workingDirectory, command);
-        ToolExecutionEntity entity = prepare(sandboxId, agentRunId, workspaceId, arguments);
+        ToolExecutionEntity entity =
+            prepare(sandboxId, agentRunId, normalizedCallId, workspaceId, arguments);
         Map<String, String> credentials = environment == null ? Map.of() : environment;
         try {
             active.submit(
                 entity.getId(),
                 sandboxId,
                 agentRunId,
+                normalizedCallId,
                 sandboxExecutionPool,
                 () -> {
                     run(entity.getId(), sandbox, arguments, timeout, credentials);
@@ -406,12 +434,17 @@ public class CommandExecutionService {
      * 先落库取得自增执行编号；异步线程结束后按该编号读取已提交记录。
      */
     private ToolExecutionEntity prepare(
-        UUID sandboxId, Long agentRunId, Long workspaceId, CommandArguments arguments) {
+        UUID sandboxId,
+        Long agentRunId,
+        String toolCallId,
+        Long workspaceId,
+        CommandArguments arguments) {
         String argumentsJson = json(arguments);
         ToolExecutionEntity entity = new ToolExecutionEntity();
         entity.setOwnerInstanceId(properties.getInstanceId());
         entity.setSandboxId(sandboxId.toString());
         entity.setAgentRunId(agentRunId);
+        entity.setToolCallId(toolCallId);
         entity.setWorkspaceId(workspaceId);
         entity.setToolName(COMMAND_TOOL);
         entity.setArgumentsJson(argumentsJson);
@@ -526,5 +559,13 @@ public class CommandExecutionService {
 
     private LocalDateTime utc(Instant instant) {
         return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    private static String normalizeToolCallId(String toolCallId) {
+        if (toolCallId == null || toolCallId.isBlank()) return null;
+        String stripped = toolCallId.strip();
+        return stripped.length() > MAX_TOOL_CALL_ID_LENGTH
+            ? stripped.substring(0, MAX_TOOL_CALL_ID_LENGTH)
+            : stripped;
     }
 }

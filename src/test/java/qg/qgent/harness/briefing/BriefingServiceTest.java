@@ -16,6 +16,10 @@ import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.briefing.BriefingService.Scope;
+import qg.qgent.harness.dto.AgentPlanResponse;
+import qg.qgent.harness.dto.PlanStep;
+import qg.qgent.harness.dto.PlanStepStatus;
+import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.service.AgentMemoryService;
@@ -34,9 +38,10 @@ class BriefingServiceTest {
     private final ProjectMemoryService projectMemories = mock(ProjectMemoryService.class);
     private final TopicMemoryService groupMemories = mock(TopicMemoryService.class);
     private final AgentMemoryService agentMemories = mock(AgentMemoryService.class);
+    private final AgentPlanService plans = qg.qgent.support.TestPlans.empty();
     private final BriefingService service =
             new BriefingService(
-                    groups, history, skills, projectMemories, groupMemories, agentMemories);
+                    groups, history, skills, projectMemories, groupMemories, agentMemories, plans);
 
     @Test
     void rootBriefingRendersTopicMessagesMemoriesAndSkillCatalogAsLabelledText() {
@@ -309,6 +314,67 @@ class BriefingServiceTest {
         assertThat(service.systemPrompt(agent, Scope.ROOT))
                 .contains("同一轮可以提交多个互不依赖的调用", "服务端按顺序执行写操作")
                 .doesNotContain("存在依赖的操作按顺序分轮执行");
+    }
+
+    @Test
+    void rootContextIncludesCurrentPlanWhenPresentWhileChildDoesNot() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+        when(plans.currentPlan(projectId, topicId, agentId))
+                .thenReturn(
+                        new AgentPlanResponse(
+                                projectId.toString(),
+                                topicId.toString(),
+                                agentId.toString(),
+                                "后端 Agent",
+                                null,
+                                List.of(
+                                        new PlanStep("确认接口契约", PlanStepStatus.COMPLETED),
+                                        new PlanStep("实现计划服务", PlanStepStatus.IN_PROGRESS),
+                                        new PlanStep("补充测试", PlanStepStatus.PENDING)),
+                                1,
+                                3,
+                                2L,
+                                "2026-12-13T12:00:00Z"));
+
+        String rootBriefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
+        String childBriefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
+
+        assertThat(rootBriefing)
+                .contains(
+                        "当前计划（你在本会话维护的工作清单，按进展用 update_plan 更新或清空）：",
+                        "1. [已完成] 确认接口契约",
+                        "2. [执行中] 实现计划服务",
+                        "3. [待执行] 补充测试");
+        assertThat(rootBriefing.indexOf("当前Topic 记忆"))
+                .isLessThan(rootBriefing.indexOf("当前计划"));
+        assertThat(rootBriefing.indexOf("当前计划"))
+                .isLessThan(rootBriefing.indexOf("近期Topic 消息"));
+        assertThat(childBriefing).doesNotContain("当前计划");
+    }
+
+    @Test
+    void systemPromptGuidesSmallAndLargeTasksWithOverviewAndPlanRules() {
+        AgentEntity agent = new AgentEntity();
+        agent.setName("后端 Agent");
+
+        String topicPrompt = service.systemPrompt(agent, Scope.ROOT, false, false);
+        String directPrompt = service.systemPrompt(agent, Scope.ROOT, true, false);
+        String childPrompt = service.systemPrompt(agent, Scope.CHILD, false, false);
+
+        assertThat(topicPrompt)
+                .contains("简单问答和小任务直接处理", "send_topic_message", "默认不传 mentions", "update_plan", "read_agent_plan")
+                .doesNotContain("send_direct_message");
+        assertThat(directPrompt)
+                .contains("简单问答和小任务直接处理", "send_direct_message", "update_plan")
+                .doesNotContain("send_topic_message", "read_agent_plan");
+        assertThat(childPrompt)
+                .doesNotContain("update_plan", "send_topic_message", "send_direct_message");
     }
 
     private void givenContext(Long actor, Long projectId, Long topicId, Long agentId) {

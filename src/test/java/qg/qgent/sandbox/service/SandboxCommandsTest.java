@@ -119,8 +119,15 @@ class SandboxCommandsTest {
     void nonzeroProcessExitIsNotInfrastructureFailure() throws Exception {
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), "", "test failed", 5));
-        assertThat(tools.runCommand(List.of("test"), null, null)).containsEntry("ok", true)
+        var result = SandboxExecutionContext.within(99L, "call-nonzero",
+            () -> tools.runCommand(List.of("test"), null, null));
+        assertThat(result).containsEntry("ok", true)
             .containsEntry("exitCode", 5).containsEntry("status", "SUCCEEDED").containsEntry("running", false);
+        assertThat(rows.values()).singleElement().satisfies(row -> {
+            assertThat(row.getAgentRunId()).isEqualTo(99L);
+            assertThat(row.getToolCallId()).isEqualTo("call-nonzero");
+            assertThat(row.getExitCode()).isEqualTo(5);
+        });
     }
 
     @Test

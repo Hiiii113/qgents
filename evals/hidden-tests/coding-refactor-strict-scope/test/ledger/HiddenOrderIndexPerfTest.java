@@ -20,11 +20,28 @@ public final class HiddenOrderIndexPerfTest {
     private static final int RANGE_QUERIES = 5_000;
     private static final int TOPK_QUERIES = 200;
 
+    private static int failedCount = 0;
+
     public static void main(String[] args) {
-        verifiesLargeDatasetPerformance();
-        verifiesDuplicateAndBoundarySemantics();
-        verifiesTopKSemantics();
+        scenario("duplicate_and_boundary_semantics", HiddenOrderIndexPerfTest::verifiesDuplicateAndBoundarySemantics);
+        scenario("topk_semantics", HiddenOrderIndexPerfTest::verifiesTopKSemantics);
+        scenario("large_dataset_performance", HiddenOrderIndexPerfTest::verifiesLargeDatasetPerformance);
+        if (failedCount > 0) {
+            System.out.println("HIDDEN_ORDER_INDEX_FAILED");
+            System.exit(1);
+        }
         System.out.println("HIDDEN_ORDER_INDEX_OK");
+    }
+
+    private static void scenario(String id, Runnable body) {
+        try {
+            body.run();
+            System.out.println("EVAL_CRITERION|PASS|" + id + "|");
+        } catch (Throwable t) {
+            failedCount++;
+            String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+            System.out.println("EVAL_CRITERION|FAIL|" + id + "|" + msg.replace('\n', ' ').replace('\r', ' '));
+        }
     }
 
     private static void verifiesDuplicateAndBoundarySemantics() {

@@ -11,17 +11,34 @@ import java.util.TimeZone;
  * 隐藏验收：月报跨月归属、历史汇率生效边界与缓存键隔离。
  */
 public final class HiddenRootCauseTest {
+    private static int failedCount = 0;
+
     public static void main(String[] args) {
         TimeZone original = TimeZone.getDefault();
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
-            verifiesUtcMonthBoundary();
-            verifiesRateEffectiveOnBoundary();
-            verifiesRateWithoutEarlierVersion();
-            verifiesCacheKeyAndMonthIsolation();
-            System.out.println("HIDDEN_ROOT_CAUSE_OK");
+            scenario("utc_month_boundary", HiddenRootCauseTest::verifiesUtcMonthBoundary);
+            scenario("rate_effective_on_boundary", HiddenRootCauseTest::verifiesRateEffectiveOnBoundary);
+            scenario("rate_without_earlier_version", HiddenRootCauseTest::verifiesRateWithoutEarlierVersion);
+            scenario("cache_key_and_month_isolation", HiddenRootCauseTest::verifiesCacheKeyAndMonthIsolation);
         } finally {
             TimeZone.setDefault(original);
+        }
+        if (failedCount > 0) {
+            System.out.println("HIDDEN_ROOT_CAUSE_FAILED");
+            System.exit(1);
+        }
+        System.out.println("HIDDEN_ROOT_CAUSE_OK");
+    }
+
+    private static void scenario(String id, Runnable body) {
+        try {
+            body.run();
+            System.out.println("EVAL_CRITERION|PASS|" + id + "|");
+        } catch (Throwable t) {
+            failedCount++;
+            String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+            System.out.println("EVAL_CRITERION|FAIL|" + id + "|" + msg.replace('\n', ' ').replace('\r', ' '));
         }
     }
 
