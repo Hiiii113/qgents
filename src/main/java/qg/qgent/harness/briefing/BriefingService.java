@@ -147,16 +147,6 @@ public class BriefingService {
     private final AgentMemoryService agentMemories;
     private final AgentPlanService plans;
 
-    public BriefingService(
-        TopicService groups,
-        ChatHistoryService history,
-        SkillService skills,
-        ProjectMemoryService projectMemory,
-        TopicMemoryService groupMemory,
-        AgentMemoryService agentMemories) {
-        this(groups, history, skills, projectMemory, groupMemory, agentMemories, null);
-    }
-
     @Autowired
     public BriefingService(
         TopicService groups,
@@ -331,11 +321,8 @@ public class BriefingService {
 
     private void appendCurrentPlan(
         StringBuilder briefing, Long projectId, Long conversationId, Long agentId) {
-        if (plans == null) {
-            return;
-        }
         AgentPlanResponse current = plans.currentPlan(projectId, conversationId, agentId);
-        if (current == null || current.steps() == null || current.steps().isEmpty()) {
+        if (current.steps().isEmpty()) {
             return;
         }
         briefing.append("当前计划（你在本会话维护的工作清单，按进展用 update_plan 更新或清空）：\n");

@@ -350,6 +350,66 @@ class AgentPlanAndDeliveryFlowTest {
             .isEmpty();
     }
 
+    @Test
+    void toolArgumentFailuresRemainDistinctFromExecutionFailures() {
+        HarnessFixture fx = new HarnessFixture(childExecutor);
+        AtomicInteger round = new AtomicInteger();
+        List<String> responses = new CopyOnWriteArrayList<>();
+        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+            ModelClient.Request request = inv.getArgument(0);
+            if (request.messages().getLast() instanceof ModelMessage.ToolResponseMessage tools) {
+                responses.add(tools.responses().getFirst().responseData());
+            }
+            return switch (round.incrementAndGet()) {
+                case 1 -> toolCall("read_file", "{}");
+                case 2 -> toolCall("run_command", "{\"command\":[]}");
+                case 3 -> toolCall("read_file", "{\"path\":\"broken.txt\"}");
+                default -> reply("已记录工具错误");
+            };
+        });
+
+        fx.chatService.replyToMention(
+            new MessageSentEvent(fx.memberId, fx.projectId, fx.topicId, TestIds.next(), List.of()),
+            fx.agentA,
+            "检查错误分类");
+
+        assertThat(responses).hasSize(3);
+        assertThat(responses.get(0)).contains("INVALID_ARGUMENT");
+        assertThat(responses.get(1)).contains("INVALID_ARGUMENT");
+        assertThat(responses.get(2)).contains("TOOL_FAILED", "file service unavailable");
+    }
+
+    @Test
+    void childUsingItsPresetWorkspacePublishesTheActualWorkspaceToTheRootPanel() {
+        HarnessFixture fx = new HarnessFixture(childExecutor);
+        AtomicInteger rootRound = new AtomicInteger();
+        AtomicInteger childRound = new AtomicInteger();
+        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+            ModelClient.Request request = inv.getArgument(0);
+            boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("临时子 Agent");
+            if (child) {
+                return childRound.incrementAndGet() == 1
+                    ? toolCall("read_file", "{\"path\":\"src/Demo.java\"}")
+                    : reply("子任务完成");
+            }
+            if (rootRound.incrementAndGet() == 1) {
+                return toolCall("start_subagent", "{\"instruction\":\"读取文件\",\"workspaceId\":\"" + fx.defaultWorkspaceId + "\"}");
+            }
+            return reply("完成");
+        });
+
+        fx.chatService.replyToMention(
+            new MessageSentEvent(fx.memberId, fx.projectId, fx.topicId, TestIds.next(), List.of()),
+            fx.agentA,
+            "让子 Agent 在指定工作区读取文件");
+
+        assertThat(fx.frames).anySatisfy(frame -> {
+            assertThat(frame.type()).isEqualTo("agent-run.updated");
+            assertThat(frame.payload().get("workspace"))
+                .isEqualTo(Map.of("workspaceId", fx.defaultWorkspaceId.toString(), "name", "默认工作区", "isDefault", true));
+        });
+    }
+
     private static Mono<ModelClient.Reply> reply(String text) {
         return Mono.just(
             new ModelClient.Reply(
@@ -539,6 +599,26 @@ class AgentPlanAndDeliveryFlowTest {
                     runStore.put(run.getId(), run);
                     return run;
                 });
+            when(runService.startChild(any(), any(), any())).thenAnswer(inv -> {
+                AgentRunEntity parent = inv.getArgument(0);
+                AgentRunEntity child = new AgentRunEntity();
+                child.setId(TestIds.next());
+                child.setProjectId(parent.getProjectId());
+                child.setTopicId(parent.getTopicId());
+                child.setAgentId(parent.getAgentId());
+                child.setParentRunId(parent.getId());
+                child.setWorkspaceId(inv.getArgument(2));
+                child.setCreatedBy(parent.getCreatedBy());
+                child.setStatus(RunStatus.RUNNING);
+                child.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+                runStore.put(child.getId(), child);
+                return child;
+            });
+            doAnswer(inv -> {
+                AgentRunEntity child = inv.getArgument(0);
+                child.setStatus(inv.getArgument(1));
+                return null;
+            }).when(runService).finish(any(), any(), any(), anyInt());
             doAnswer(inv -> {
                 AgentRunEntity run = inv.getArgument(0);
                 run.setStatus(inv.getArgument(1));
@@ -580,6 +660,8 @@ class AgentPlanAndDeliveryFlowTest {
             ToolResult readOk = ToolResult.ok();
             readOk.put("path", "src/Demo.java");
             readOk.put("content", "1: class Demo {}");
+            when(files.readFile(eq(defaultWorkspaceId), eq("broken.txt"), anyInt(), anyInt()))
+                .thenThrow(new IllegalStateException("file service unavailable"));
             when(files.readFile(eq(defaultWorkspaceId), eq("src/Demo.java"), anyInt(), anyInt()))
                 .thenReturn(readOk);
 

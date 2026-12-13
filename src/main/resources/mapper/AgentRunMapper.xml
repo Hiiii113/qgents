@@ -14,11 +14,4 @@
         LIMIT #{limit}
     </select>
 
-    <select id="selectChildrenByParentIds" resultType="qg.qgent.harness.entity.AgentRunEntity">
-        SELECT * FROM agent_runs
-        WHERE parent_run_id IN
-        <foreach collection="parentRunIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-        ORDER BY id
-    </select>
-
 </mapper>

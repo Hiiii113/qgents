@@ -100,6 +100,8 @@ class AgentStreamServiceTest {
         sink.toolFinished("call-3", "custom_neutral", "done", null, "plain text output");
         sink.toolStarted("call-4", "run_command", "{\"command\":[\"git\",\"status\"]}");
         sink.toolFinished("call-4", "run_command", "cancelled", null, "cancelled");
+        sink.toolStarted("call-5", "write_file", "{\"path\":\"src/Big.java\",\"content\":\"truncated…");
+        sink.toolFinished("call-5", "write_file", "ok", null, "{\"ok\":true}");
 
         AgentRunSnapshot active = recent(run, run.getCreatedBy());
         assertThat(active.getAgentName()).isEqualTo("后端 Agent");
@@ -109,7 +111,8 @@ class AgentStreamServiceTest {
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.FAILED, false),
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.SUCCEEDED, false),
                 org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.UNKNOWN, false),
-                org.assertj.core.groups.Tuple.tuple("执行命令 git", ExecutionStepStatus.CANCELLED, false));
+                org.assertj.core.groups.Tuple.tuple("执行命令 git", ExecutionStepStatus.CANCELLED, false),
+                org.assertj.core.groups.Tuple.tuple("写入文件", ExecutionStepStatus.SUCCEEDED, false));
         // 迟到的同 callId 再次开始不能让已结束步骤回退到 RUNNING。
         sink.toolStarted("call-1", "read_file", "{\"path\":\"src/Secret.java\"}");
         assertThat(recent(run, run.getCreatedBy()).getSteps().getFirst().status())

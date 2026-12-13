@@ -258,9 +258,7 @@ public class AgentRunService {
     }
 
     public int cancel(Long actor, Long projectId, Long topicId, Long messageId) {
-        var message = messages.getParticipantMessage(actor, projectId, topicId, messageId);
-        if (!actor.toString().equals(message.getSenderId()))
-            access.requireProjectAdmin(projectId, actor);
+        requireStopPermission(actor, projectId, topicId, messageId);
         List<AgentRunEntity> activeRoots =
             runs.selectList(
                 Wrappers.<AgentRunEntity>lambdaQuery()
@@ -284,8 +282,7 @@ public class AgentRunService {
     }
 
     /**
-     * 任何当前 Topic 的人类成员都可直接取消目标 Agent 在本 Topic 内的活跃根运行，
-     * 不影响其他 Agent 或同一 Agent 在其他 Topic 的运行。
+     * 停止当前 Topic 内目标 Agent 的活跃根运行，每条运行沿用触发消息的停止授权。
      */
     public int cancelTopicAgent(Long actor, Long projectId, Long topicId, Long agentId) {
         topics.requireTopicMember(projectId, topicId, actor);
@@ -297,18 +294,30 @@ public class AgentRunService {
                     .eq(AgentRunEntity::getAgentId, agentId)
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
+        if (activeRoots.isEmpty()) return 0;
+        for (AgentRunEntity run : activeRoots) {
+            requireStopPermission(actor, projectId, topicId, run.getTriggerMessageId());
+        }
         int cancelled =
             runs.update(
                 null,
                 Wrappers.<AgentRunEntity>lambdaUpdate()
                     .set(AgentRunEntity::getStatus, RunStatus.CANCELLING)
-                    .eq(AgentRunEntity::getProjectId, projectId)
-                    .eq(AgentRunEntity::getTopicId, topicId)
-                    .eq(AgentRunEntity::getAgentId, agentId)
-                    .isNull(AgentRunEntity::getParentRunId)
+                    .in(AgentRunEntity::getId, activeRoots.stream().map(AgentRunEntity::getId).toList())
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
         notifyCancelled(activeRoots, cancelled);
         return cancelled;
+    }
+
+    private void requireStopPermission(Long actor, Long projectId, Long topicId, Long messageId) {
+        if (messageId == null) {
+            access.requireProjectAdmin(projectId, actor);
+            return;
+        }
+        var message = messages.getParticipantMessage(actor, projectId, topicId, messageId);
+        if (!actor.toString().equals(message.getSenderId())) {
+            access.requireProjectAdmin(projectId, actor);
+        }
     }
 
     private void notifyCancelled(List<AgentRunEntity> activeRoots, int cancelled) {
@@ -322,7 +331,7 @@ public class AgentRunService {
     }
 
     /**
-     * 按根运行 ID 停止运行：可见性按会话成员判定，停止权限独立按发起人或项目管理员判定。
+     * 按根运行 ID 停止运行：可见性按会话成员判定，停止权限沿用触发消息的授权。
      */
     public int cancelRun(Long actor, Long projectId, Long runId) {
         AgentRunEntity run = runs.selectById(runId);
@@ -330,9 +339,7 @@ public class AgentRunService {
             throw new ApiException(HttpStatus.NOT_FOUND, "AGENT_RUN_NOT_FOUND", "运行不存在或无权访问");
         }
         topics.requireTopicMember(projectId, run.getTopicId(), actor);
-        if (!actor.equals(run.getCreatedBy())) {
-            access.requireProjectAdmin(projectId, actor);
-        }
+        requireStopPermission(actor, projectId, run.getTopicId(), run.getTriggerMessageId());
         return cancelRoot(runId);
     }
 

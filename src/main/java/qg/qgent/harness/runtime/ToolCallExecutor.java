@@ -212,7 +212,9 @@ final class ToolCallExecutor {
                         errorCode =
                             exception instanceof qg.qgent.common.web.ApiException api
                                 ? api.code()
-                                : "TOOL_FAILED";
+                                : exception instanceof IllegalArgumentException
+                                    ? "INVALID_ARGUMENT"
+                                    : "TOOL_FAILED";
                         result =
                             error(
                                 errorCode,

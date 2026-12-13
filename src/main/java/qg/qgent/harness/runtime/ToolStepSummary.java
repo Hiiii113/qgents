@@ -1,5 +1,6 @@
 package qg.qgent.harness.runtime;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import qg.qgent.harness.dto.ExecutionStepStatus;
@@ -144,7 +145,8 @@ final class ToolStepSummary {
         }
         try {
             return JSON.readTree(rawInput);
-        } catch (Exception ignored) {
+        } catch (JsonProcessingException malformedInput) {
+            // 数据库存的是有界摘要，截断后可能不再是完整 JSON。
             return null;
         }
     }

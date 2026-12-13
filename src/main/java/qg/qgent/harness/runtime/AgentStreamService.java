@@ -64,14 +64,6 @@ public class AgentStreamService {
     private final Map<Long, LiveRun> live = new ConcurrentHashMap<>();
     private final Map<Long, TopicMembers> groupMembers = new ConcurrentHashMap<>();
 
-    public AgentStreamService(
-        AgentRunMapper runs,
-        AgentRunToolMapper toolRuns,
-        TopicService groups,
-        RealtimeHub realtime) {
-        this(runs, toolRuns, groups, realtime, null, null, null, null);
-    }
-
     @Autowired
     public AgentStreamService(
         AgentRunMapper runs,
@@ -99,7 +91,7 @@ public class AgentStreamService {
         if (run.getParentRunId() != null) {
             return new ChildSink(run);
         }
-        AgentEntity agent = agents == null ? null : agents.selectById(run.getAgentId());
+        AgentEntity agent = agents.selectById(run.getAgentId());
         RunWorkspace initialWorkspace = resolveWorkspace(run.getWorkspaceId());
         LiveRun state =
             live.computeIfAbsent(
@@ -191,7 +183,7 @@ public class AgentStreamService {
         if (roots == null || roots.isEmpty()) {
             return List.of();
         }
-        boolean isAdmin = access != null && access.isProjectAdmin(projectId, userId);
+        boolean isAdmin = access.isProjectAdmin(projectId, userId);
         Map<Long, AgentEntity> agentsById = loadAgents(roots);
         DbActiveContext dbContext = loadDbActiveContext(roots);
         return roots.stream()
@@ -303,22 +295,11 @@ public class AgentStreamService {
     }
 
     private void applyPlan(LiveRun state, AgentPlanResponse plan) {
-        if (plan == null || plan.steps() == null || plan.steps().isEmpty()) {
-            state.planAdopted = false;
-            state.currentPlanStep = null;
-            state.planCompletedCount = 0;
-            state.planTotalCount = 0;
-            return;
-        }
-        state.planAdopted = true;
-        state.currentPlanStep =
-            plan.steps().stream()
-                .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
-                .map(PlanStep::content)
-                .findFirst()
-                .orElse(null);
-        state.planCompletedCount = plan.completedCount();
-        state.planTotalCount = plan.totalCount();
+        PlanAdoption adoption = PlanAdoption.of(plan);
+        state.planAdopted = adoption.adopted();
+        state.currentPlanStep = adoption.currentStep();
+        state.planCompletedCount = adoption.completedCount();
+        state.planTotalCount = adoption.totalCount();
     }
 
     private Map<String, Object> updatedPayload(LiveRun state, RunStatus status, long revision) {
@@ -396,7 +377,7 @@ public class AgentStreamService {
             }
         } else if (isActive(status)) {
             steps = dbContext.stepsFor(run);
-            activity = dbActivity(status, steps);
+            activity = activity(status, steps);
             workspace = dbContext.workspaceFor(run);
             PlanAdoption adoption = dbContext.planAdoptionFor(run, plans);
             planAdopted = adoption.adopted();
@@ -481,7 +462,7 @@ public class AgentStreamService {
             }
         }
         Map<Long, WorkspaceEntity> workspacesById = Map.of();
-        if (!workspaceIds.isEmpty() && workspaces != null) {
+        if (!workspaceIds.isEmpty()) {
             List<WorkspaceEntity> loaded = workspaces.selectBatchIds(workspaceIds);
             if (loaded != null) {
                 workspacesById =
@@ -492,7 +473,7 @@ public class AgentStreamService {
     }
 
     private Map<Long, AgentEntity> loadAgents(List<AgentRunEntity> roots) {
-        if (agents == null || roots.isEmpty()) {
+        if (roots.isEmpty()) {
             return Map.of();
         }
         Set<Long> ids = roots.stream().map(AgentRunEntity::getAgentId).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -507,7 +488,7 @@ public class AgentStreamService {
     }
 
     private RunWorkspace resolveWorkspace(Long workspaceId) {
-        if (workspaceId == null || workspaces == null) {
+        if (workspaceId == null) {
             return null;
         }
         return RunWorkspace.of(workspaces.selectById(workspaceId));
@@ -609,22 +590,10 @@ public class AgentStreamService {
     }
 
     private static String liveActivity(LiveRun state, RunStatus status) {
-        if (status == RunStatus.CANCELLING) {
-            return "正在停止…";
-        }
-        if (status != RunStatus.RUNNING) {
-            return null;
-        }
-        String latestRunning = null;
-        for (MutableStep step : state.steps.values()) {
-            if (step.status == ExecutionStepStatus.RUNNING) {
-                latestRunning = step.summary;
-            }
-        }
-        return latestRunning != null ? latestRunning : "正在工作";
+        return activity(status, snapshotSteps(state));
     }
 
-    private static String dbActivity(RunStatus status, List<ExecutionStep> steps) {
+    private static String activity(RunStatus status, List<ExecutionStep> steps) {
         if (status == RunStatus.CANCELLING) {
             return "正在停止…";
         }
@@ -710,6 +679,16 @@ public class AgentStreamService {
     private record PlanAdoption(
         boolean adopted, String currentStep, int completedCount, int totalCount) {
         private static final PlanAdoption NONE = new PlanAdoption(false, null, 0, 0);
+
+        static PlanAdoption of(AgentPlanResponse plan) {
+            if (plan.steps().isEmpty()) return NONE;
+            String currentStep = plan.steps().stream()
+                .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
+                .map(PlanStep::content)
+                .findFirst()
+                .orElse(null);
+            return new PlanAdoption(true, currentStep, plan.completedCount(), plan.totalCount());
+        }
     }
 
     private static final class DbActiveContext {
@@ -776,9 +755,6 @@ public class AgentStreamService {
         }
 
         PlanAdoption planAdoptionFor(AgentRunEntity root, AgentPlanService planService) {
-            if (planService == null) {
-                return PlanAdoption.NONE;
-            }
             List<AgentRunToolEntity> rows = toolsByRoot.get(root.getId());
             boolean updatedInRun =
                 rows != null
@@ -791,19 +767,8 @@ public class AgentStreamService {
             if (!updatedInRun) {
                 return PlanAdoption.NONE;
             }
-            AgentPlanResponse current =
-                planService.currentPlan(root.getProjectId(), root.getTopicId(), root.getAgentId());
-            if (current == null || current.steps() == null || current.steps().isEmpty()) {
-                return PlanAdoption.NONE;
-            }
-            String currentStep =
-                current.steps().stream()
-                    .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
-                    .map(PlanStep::content)
-                    .findFirst()
-                    .orElse(null);
-            return new PlanAdoption(
-                true, currentStep, current.completedCount(), current.totalCount());
+            return PlanAdoption.of(
+                planService.currentPlan(root.getProjectId(), root.getTopicId(), root.getAgentId()));
         }
     }
 

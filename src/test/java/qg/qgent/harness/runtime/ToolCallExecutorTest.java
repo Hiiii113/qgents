@@ -205,7 +205,7 @@ class ToolCallExecutorTest {
                         () -> false);
         assertThat(result.responses()).extracting(r -> r.id()).containsExactly("0", "1", "2");
         assertThat(result.responses().get(0).responseData())
-                .contains("TOOL_FAILED", "bad arguments");
+                .contains("INVALID_ARGUMENT", "bad arguments");
         assertThat(result.responses().get(1).responseData()).isEqualTo("ok");
         assertThat(result.responses().get(2).responseData()).contains("TOOL_NOT_FOUND");
     }

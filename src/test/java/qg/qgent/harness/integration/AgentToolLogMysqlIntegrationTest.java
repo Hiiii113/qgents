@@ -241,8 +241,11 @@ class AgentToolLogMysqlIntegrationTest {
         when(topics.requireTopic(projectId, topicId, actorId)).thenReturn(topic);
         when(topics.memberUserIds(topicId)).thenReturn(java.util.Set.of(actorId));
 
+        var plans = qg.qgent.support.TestPlans.empty();
         AgentStreamService streams =
-                new AgentStreamService(runMapper, toolMapper, topics, mock(RealtimeHub.class));
+                new AgentStreamService(runMapper, toolMapper, topics, mock(RealtimeHub.class),
+                        mock(qg.qgent.agent.mapper.AgentMapper.class), mock(WorkspaceMapper.class),
+                        mock(ProjectAccessService.class), plans);
         AgentRunService runService =
                 new AgentRunService(
                         runMapper,
@@ -355,7 +358,7 @@ class AgentToolLogMysqlIntegrationTest {
         AgentMemoryService agentMemory = mock(AgentMemoryService.class);
         when(agentMemory.view(projectId, agentId)).thenReturn("");
         BriefingService briefing =
-                new BriefingService(topics, history, skills, projectMemory, topicMemory, agentMemory);
+                new BriefingService(topics, history, skills, projectMemory, topicMemory, agentMemory, plans);
 
         GitHubCapability github = mock(GitHubCapability.class);
         when(github.tools(anyLong(), anyLong(), any())).thenReturn(mock(GitHubTools.class));
@@ -794,7 +797,9 @@ class AgentToolLogMysqlIntegrationTest {
                 access,
                 mcp,
                 childExecutor,
-                4);
+                4,
+                qg.qgent.harness.metrics.HarnessMetrics.noop(),
+                qg.qgent.support.TestPlans.empty());
     }
 
     private static Mono<ModelClient.Reply> toolCalls(ToolCall... calls) {
