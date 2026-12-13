@@ -38,6 +38,7 @@ public class AgentStreamService {
     // Topic 成员推送目标缓存：每条增量都查库会成为热点，短暂缓存足以覆盖成员变动。
     private static final long MEMBER_CACHE_MS = 10_000;
     private static final int TOOL_NAME_LIMIT = 64;
+    private static final int ERROR_CODE_LIMIT = 64;
     // 工具入参与结果只保留前 2000 字，截断时末尾加省略号。
     private static final int TOOL_TEXT_LIMIT = 2000;
 
@@ -322,6 +323,14 @@ public class AgentStreamService {
             : name;
     }
 
+    private static String errorCode(String code) {
+        if (code == null || code.isBlank()) return null;
+        String stripped = code.strip();
+        return stripped.length() > ERROR_CODE_LIMIT
+            ? stripped.substring(0, ERROR_CODE_LIMIT)
+            : stripped;
+    }
+
     private static String truncate(String text) {
         return text == null || text.length() <= TOOL_TEXT_LIMIT
             ? text
@@ -458,7 +467,7 @@ public class AgentStreamService {
             row.setToolCallId(toolCallId);
             row.setTool(toolName(toolName));
             row.setRound(round);
-            row.setState("running");
+            row.setState(AgentRunToolEntity.STATE_RUNNING);
             row.setInput(text);
             row.setStartedAt(LocalDateTime.now(ZoneOffset.UTC));
             // 工具明细仅落库，实时事件只包含动态状态。
@@ -476,13 +485,19 @@ public class AgentStreamService {
             drainFrames(state);
         }
 
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
+        public void toolFinished(
+            String toolCallId,
+            String toolName,
+            String toolState,
+            String errorCode,
+            String output) {
             String text = truncate(output);
             // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 state.run.getId(),
                 toolCallId,
-                ok == null ? "done" : ok ? "ok" : "failed",
+                toolState,
+                errorCode(errorCode),
                 text,
                 LocalDateTime.now(ZoneOffset.UTC));
             if (state.closed) return;

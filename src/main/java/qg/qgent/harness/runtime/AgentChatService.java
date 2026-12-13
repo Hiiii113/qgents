@@ -372,6 +372,10 @@ public class AgentChatService {
                 task.triggerMessageId(),
                 task.actorId(),
                 instruction);
+        if (loop.modelName() != null && !loop.modelName().isBlank()) {
+            root.setModelName(loop.modelName());
+            runService.save(root);
+        }
         RunStreamSink sink = streams.sink(root);
         WorkContext work =
             new WorkContext(

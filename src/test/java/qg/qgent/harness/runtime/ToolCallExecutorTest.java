@@ -270,6 +270,8 @@ class ToolCallExecutorTest {
                             input -> {
                                 assertThat(SandboxExecutionContext.currentAgentRunId())
                                         .isEqualTo(runId);
+                                assertThat(SandboxExecutionContext.currentToolCallId())
+                                        .isEqualTo(input);
                                 assertThat(MDC.get("requestId")).isEqualTo("parallel-request");
                                 return input;
                             });
@@ -283,6 +285,7 @@ class ToolCallExecutorTest {
                     .extracting(r -> r.responseData())
                     .containsExactly("0", "1");
             assertThat(SandboxExecutionContext.currentAgentRunId()).isNull();
+            assertThat(SandboxExecutionContext.currentToolCallId()).isNull();
             assertThat(MDC.get("requestId")).isEqualTo("parallel-request");
         } finally {
             if (previous == null) MDC.clear();
@@ -305,8 +308,20 @@ class ToolCallExecutorTest {
                     }
 
                     public void toolFinished(
-                            String toolCallId, String toolName, Boolean ok, String output) {
-                        events.add("finished:" + toolCallId + ":" + toolName + ":" + ok);
+                            String toolCallId,
+                            String toolName,
+                            String state,
+                            String errorCode,
+                            String output) {
+                        events.add(
+                                "finished:"
+                                        + toolCallId
+                                        + ":"
+                                        + toolName
+                                        + ":"
+                                        + state
+                                        + ":"
+                                        + errorCode);
                         outputs.put(toolCallId, output);
                     }
 
@@ -321,6 +336,7 @@ class ToolCallExecutorTest {
                         });
         ToolCallback softFailure = callback("soft", false, input -> "{\"ok\":false,\"errorCode\":\"X\"}");
         ToolCallback success = callback("good", false, input -> "{\"ok\":true}");
+        ToolCallback neutral = callback("plain", false, input -> "{\"value\":42}");
 
         var result =
                 executor.execute(
@@ -329,33 +345,160 @@ class ToolCallExecutorTest {
                                 new ToolCall("call-x", "boom", "{}"),
                                 new ToolCall("call-y", "missing", "{}"),
                                 new ToolCall("call-z", "soft", "{}"),
-                                new ToolCall("call-w", "good", "{}")),
-                        Map.of("boom", failing, "soft", softFailure, "good", success),
+                                new ToolCall("call-w", "good", "{}"),
+                                new ToolCall("call-n", "plain", "{}")),
+                        Map.of(
+                                "boom", failing,
+                                "soft", softFailure,
+                                "good", success,
+                                "plain", neutral),
                         () -> false,
                         sink);
 
         assertThat(result.responses())
                 .extracting(r -> r.id())
-                .containsExactly("call-x", "call-y", "call-z", "call-w");
+                .containsExactly("call-x", "call-y", "call-z", "call-w", "call-n");
         assertThat(result.responses().get(0).responseData()).contains("TOOL_FAILED");
         assertThat(result.responses().get(1).responseData()).contains("TOOL_NOT_FOUND");
         assertThat(result.responses().get(2).responseData()).contains("\"ok\":false");
         assertThat(result.responses().get(3).responseData()).contains("\"ok\":true");
+        assertThat(result.responses().get(4).responseData()).isEqualTo("{\"value\":42}");
         assertThat(events)
                 .containsExactly(
                         "started:call-x:boom:{}",
-                        "finished:call-x:boom:false",
+                        "finished:call-x:boom:failed:TOOL_FAILED",
                         "started:call-y:missing:{}",
-                        "finished:call-y:missing:false",
+                        "finished:call-y:missing:failed:TOOL_NOT_FOUND",
                         "started:call-z:soft:{}",
-                        "finished:call-z:soft:false",
+                        "finished:call-z:soft:failed:X",
                         "started:call-w:good:{}",
-                        "finished:call-w:good:true");
+                        "finished:call-w:good:ok:null",
+                        "started:call-n:plain:{}",
+                        "finished:call-n:plain:done:null");
         assertThat(outputs)
                 .containsEntry("call-z", "{\"ok\":false,\"errorCode\":\"X\"}")
-                .containsEntry("call-w", "{\"ok\":true}");
+                .containsEntry("call-w", "{\"ok\":true}")
+                .containsEntry("call-n", "{\"value\":42}");
         assertThat(outputs.get("call-x")).contains("TOOL_FAILED");
         assertThat(outputs.get("call-y")).contains("TOOL_NOT_FOUND");
+    }
+
+    @Test
+    void extractsStructuredErrorCodeBeforeTruncationAndMapsApiExceptionCode() {
+        var states = new java.util.HashMap<String, String>();
+        var errorCodes = new java.util.HashMap<String, String>();
+        RunStreamSink sink =
+                new RunStreamSink() {
+                    public void roundStarted() {}
+                    public void delta(String text) {}
+                    public void toolStarted(String toolCallId, String toolName, String input) {}
+                    public void toolFinished(
+                            String toolCallId,
+                            String toolName,
+                            String state,
+                            String errorCode,
+                            String output) {
+                        states.put(toolCallId, state);
+                        errorCodes.put(toolCallId, errorCode);
+                    }
+                    public void finished() {}
+                };
+        String hugePayload = "{\"detail\":\"" + "a".repeat(3000) + "\",\"ok\":false,\"errorCode\":\"EDIT_CONFLICT\"}";
+        ToolCallback hugeFailure = callback("edit_file", false, input -> hugePayload);
+        ToolCallback apiFailure =
+                callback(
+                        "api_tool",
+                        false,
+                        input -> {
+                            throw new qg.qgent.common.web.ApiException(
+                                    org.springframework.http.HttpStatus.CONFLICT,
+                                    "STALE_HASH",
+                                    "文件已变更");
+                        });
+
+        var result =
+                executor.execute(
+                        TestIds.next(),
+                        List.of(
+                                new ToolCall("call-huge", "edit_file", "{}"),
+                                new ToolCall("call-api", "api_tool", "{}")),
+                        Map.of("edit_file", hugeFailure, "api_tool", apiFailure),
+                        () -> false,
+                        sink);
+
+        assertThat(result.failedCalls()).isEqualTo(2);
+        assertThat(states)
+                .containsEntry("call-huge", "failed")
+                .containsEntry("call-api", "failed");
+        assertThat(errorCodes)
+                .containsEntry("call-huge", "EDIT_CONFLICT")
+                .containsEntry("call-api", "STALE_HASH");
+    }
+
+    @Test
+    void cancelledInFlightToolsSettleAsCancelledWithoutCountingAsFailed() {
+        var states = new java.util.HashMap<String, String>();
+        var errorCodes = new java.util.HashMap<String, String>();
+        RunStreamSink sink =
+                new RunStreamSink() {
+                    public void roundStarted() {}
+                    public void delta(String text) {}
+                    public void toolStarted(String toolCallId, String toolName, String input) {}
+                    public void toolFinished(
+                            String toolCallId,
+                            String toolName,
+                            String state,
+                            String errorCode,
+                            String output) {
+                        states.put(toolCallId, state);
+                        errorCodes.put(toolCallId, errorCode);
+                    }
+                    public void finished() {}
+                };
+        AtomicBoolean cancelled = new AtomicBoolean();
+        ToolCallback cancelledCommand =
+                callback(
+                        "run_command",
+                        false,
+                        input -> {
+                            cancelled.set(true);
+                            return "{\"ok\":false,\"status\":\"CANCELLED\",\"errorCode\":\"EXECUTION_CANCELLED\"}";
+                        });
+        AtomicBoolean secondCancelled = new AtomicBoolean();
+        ToolCallback interruptedTool =
+                callback(
+                        "slow_tool",
+                        false,
+                        input -> {
+                            secondCancelled.set(true);
+                            throw new IllegalStateException("等待命令执行被中断");
+                        });
+
+        var first =
+                executor.execute(
+                        TestIds.next(),
+                        List.of(new ToolCall("call-cmd", "run_command", "{}")),
+                        Map.of("run_command", cancelledCommand),
+                        cancelled::get,
+                        sink);
+        var second =
+                executor.execute(
+                        TestIds.next(),
+                        List.of(new ToolCall("call-slow", "slow_tool", "{}")),
+                        Map.of("slow_tool", interruptedTool),
+                        secondCancelled::get,
+                        sink);
+
+        assertThat(first.cancelled()).isTrue();
+        assertThat(first.failedCalls()).isZero();
+        assertThat(second.cancelled()).isTrue();
+        assertThat(second.failedCalls()).isZero();
+        assertThat(states)
+                .containsEntry("call-cmd", "cancelled")
+                .containsEntry("call-slow", "cancelled");
+        assertThat(errorCodes)
+                .containsEntry("call-cmd", null)
+                .containsEntry("call-slow", null);
     }
 
     @Test

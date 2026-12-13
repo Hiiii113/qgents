@@ -37,14 +37,15 @@ class AgentRunServiceTest {
     private final Long actor = TestIds.next(), projectId = TestIds.next();
     private final Long topicId = TestIds.next(), messageId = TestIds.next();
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
+    private final AgentRunToolMapper toolRuns = mock(AgentRunToolMapper.class);
     private final MessageService messages = mock(MessageService.class);
     private final TopicService topics = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final RealtimeHub realtime = mock(RealtimeHub.class);
     private final AgentStreamService streams = new AgentStreamService(
-            runs, mock(AgentRunToolMapper.class), topics, realtime);
+            runs, toolRuns, topics, realtime);
     private final AgentRunService service =
-            new AgentRunService(runs, messages, topics, access, streams);
+            new AgentRunService(runs, toolRuns, messages, topics, access, streams);
 
     @BeforeAll
     static void initTableInfo() {
@@ -55,9 +56,11 @@ class AgentRunServiceTest {
     @Test
     void marksRunsLeftRunningByAPreviousProcessAsFailed() {
         when(runs.update(isNull(), any())).thenReturn(2);
+        when(toolRuns.markInterruptedRunning()).thenReturn(3);
 
         service.failInterruptedRuns();
 
+        verify(toolRuns).markInterruptedRunning();
         ArgumentCaptor<Wrapper<AgentRunEntity>> wrapper = ArgumentCaptor.forClass(Wrapper.class);
         verify(runs).update(isNull(), wrapper.capture());
         assertThat(
@@ -360,6 +363,29 @@ class AgentRunServiceTest {
         assertThat(root.getRounds()).isEqualTo(3);
         assertThat(root.getFinishedAt()).isNotNull();
         assertThat(updateCount.get()).isEqualTo(3);
+        verify(toolRuns).cancelRunningByRunId(root.getId(), root.getFinishedAt());
+    }
+
+    @Test
+    void cancellingRunSettlesAnyDanglingRunningToolCalls() {
+        AgentRunEntity child = runningRoot();
+        child.setParentRunId(TestIds.next());
+        when(runs.updateById(any(AgentRunEntity.class))).thenReturn(1);
+
+        service.finish(child, RunStatus.CANCELLED, "子 Agent 已停止", 1);
+
+        verify(toolRuns).cancelRunningByRunId(child.getId(), child.getFinishedAt());
+    }
+
+    @Test
+    void succeedingRunDoesNotCancelToolCalls() {
+        AgentRunEntity child = runningRoot();
+        child.setParentRunId(TestIds.next());
+        when(runs.updateById(any(AgentRunEntity.class))).thenReturn(1);
+
+        service.finish(child, RunStatus.SUCCEEDED, "完成", 1);
+
+        verify(toolRuns, never()).cancelRunningByRunId(any(), any());
     }
 
     private void messageFrom(Long sender) {

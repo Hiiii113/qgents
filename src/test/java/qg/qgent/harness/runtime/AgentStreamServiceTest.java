@@ -54,14 +54,17 @@ class AgentStreamServiceTest {
             Long runId = invocation.getArgument(0);
             String toolCallId = invocation.getArgument(1);
             for (AgentRunToolEntity row : toolRows) {
-                if (row.getRunId().equals(runId) && row.getToolCallId().equals(toolCallId)) {
+                if (row.getRunId().equals(runId)
+                        && row.getToolCallId().equals(toolCallId)
+                        && AgentRunToolEntity.STATE_RUNNING.equals(row.getState())) {
                     row.setState(invocation.getArgument(2));
-                    row.setOutput(invocation.getArgument(3));
-                    row.setFinishedAt(invocation.getArgument(4));
+                    row.setErrorCode(invocation.getArgument(3));
+                    row.setOutput(invocation.getArgument(4));
+                    row.setFinishedAt(invocation.getArgument(5));
                 }
             }
             return null;
-        }).when(toolRuns).finish(any(), any(), any(), any(), any());
+        }).when(toolRuns).finish(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -73,7 +76,7 @@ class AgentStreamServiceTest {
         sink.roundStarted();
         sink.delta("正在检查仓库结构。");
         sink.toolStarted("call-a", "run_command", "{\"cmd\":\"ls\"}");
-        sink.toolFinished("call-a", "run_command", true, "{\"ok\":true}");
+        sink.toolFinished("call-a", "run_command", "ok", null, "{\"ok\":true}");
         sink.roundStarted();
         sink.delta("最终答复。");
         run.setStatus(RunStatus.SUCCEEDED);
@@ -119,7 +122,7 @@ class AgentStreamServiceTest {
                 new AgentRunSnapshot.Segment(1, "上一轮正文。".repeat(40)));
         assertThat(updatesOf(run).getLast()).containsEntry("clearText", true)
                 .containsEntry("round", 2).containsEntry("activity", "正在查看文件…");
-        sink.toolFinished("call-1", "read_file", true, "private output");
+        sink.toolFinished("call-1", "read_file", "ok", null, "private output");
         sink.roundStarted();
         sink.delta("最终正文".repeat(60));
         assertThat(recent(run).getSegments()).containsExactly(
@@ -137,13 +140,13 @@ class AgentStreamServiceTest {
         sink.toolStarted("read", "read_file", null);
         sink.toolStarted("command", "run_command", null);
         assertThat(recent(run).getActivity()).isEqualTo("running command…");
-        sink.toolFinished("command", "run_command", true, null);
+        sink.toolFinished("command", "run_command", "ok", null, null);
         assertThat(recent(run).getActivity()).isEqualTo("正在查看文件…");
         sink.toolStarted("read-again", "read_attachment", null);
         int updates = updatesOf(run).size();
-        sink.toolFinished("read", "read_file", true, null);
+        sink.toolFinished("read", "read_file", "ok", null, null);
         assertThat(updatesOf(run)).hasSize(updates);
-        sink.toolFinished("read-again", "read_attachment", true, null);
+        sink.toolFinished("read-again", "read_attachment", "ok", null, null);
         assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
         assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在思考…");
     }
@@ -166,7 +169,7 @@ class AgentStreamServiceTest {
         sink.toolStarted("call", tool, "secret");
         assertThat(recent(run).getActivity()).isEqualTo(activity);
         assertThat(updatesOf(run).getLast()).containsEntry("activity", activity);
-        sink.toolFinished("call", tool, true, "secret");
+        sink.toolFinished("call", tool, "ok", null, "secret");
         assertThat(recent(run).getActivity()).isEqualTo("正在思考…");
     }
 
@@ -252,7 +255,7 @@ class AgentStreamServiceTest {
         AgentRunSnapshot started = recent(run);
         sink.toolStarted("call", "run_command", null);
         AgentRunSnapshot toolStarted = recent(run);
-        sink.toolFinished("call", "run_command", true, null);
+        sink.toolFinished("call", "run_command", "ok", null, null);
         AgentRunSnapshot toolFinished = recent(run);
         assertThat(toolStarted.getRevision()).isGreaterThan(started.getRevision());
         assertThat(toolFinished.getRevision()).isGreaterThan(toolStarted.getRevision());
@@ -274,7 +277,7 @@ class AgentStreamServiceTest {
                 .containsEntry("activity", "正在停止…");
         run.setStatus(RunStatus.CANCELLING);
         assertThat(recent(run).getActivity()).isEqualTo("正在停止…");
-        sink.toolFinished("call", "run_command", true, null);
+        sink.toolFinished("call", "run_command", "ok", null, null);
         sink.roundStarted();
         assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在停止…");
         sink.delta("a".repeat(200));
@@ -305,7 +308,7 @@ class AgentStreamServiceTest {
         AgentRunEntity run = run();
         RunStreamSink sink = service.sink(run);
         sink.toolStarted("call-1", "run_command", "{\"cmd\":\"ls\"}");
-        sink.toolFinished("call-1", "run_command", true, "{\"stdout\":\"a\"}");
+        sink.toolFinished("call-1", "run_command", "ok", null, "{\"stdout\":\"a\"}");
         sink.roundStarted();
         sink.roundStarted();
         sink.toolStarted("call-2", "read_file", "{\"path\":\"a.txt\"}");
@@ -313,7 +316,7 @@ class AgentStreamServiceTest {
         sink.finished();
         // 迟到的工具结果仍结算到存储，不再发送实时事件。
         int frameCount = frames().size();
-        sink.toolFinished("call-2", "read_file", null, "file contents");
+        sink.toolFinished("call-2", "read_file", "done", null, "file contents");
         assertThat(frames()).hasSize(frameCount);
         assertThat(toolRows).hasSize(2);
         AgentRunToolEntity first = toolRows.getFirst();
@@ -344,10 +347,11 @@ class AgentStreamServiceTest {
         AgentRunEntity run = run();
         RunStreamSink sink = service.sink(run);
         sink.toolStarted("call", "t".repeat(80), "x".repeat(2500));
-        sink.toolFinished("call", "t".repeat(80), false, "y".repeat(2500));
+        sink.toolFinished("call", "t".repeat(80), "failed", "E".repeat(80), "y".repeat(2500));
         AgentRunToolEntity tool = toolRows.getFirst();
         assertThat(tool.getTool()).isEqualTo("t".repeat(64));
         assertThat(tool.getState()).isEqualTo("failed");
+        assertThat(tool.getErrorCode()).isEqualTo("E".repeat(64));
         assertThat(tool.getInput()).isEqualTo("x".repeat(2000) + "…");
         assertThat(tool.getOutput()).isEqualTo("y".repeat(2000) + "…");
     }
