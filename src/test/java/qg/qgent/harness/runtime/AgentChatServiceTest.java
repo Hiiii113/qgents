@@ -670,7 +670,8 @@ class AgentChatServiceTest {
                     return new ObjectMapper().readTree(m.getContent()).get("text").asText();
                 });
 
-        try (ExecutorService dispatchExecutor = Executors.newVirtualThreadPerTaskExecutor()) {
+        // Start the next handoff only after the sender finishes its root run.
+        try (ExecutorService dispatchExecutor = Executors.newSingleThreadExecutor()) {
             var listener =
                     new qg.qgent.harness.integration.MessageSentListener(
                             messageMapper,
@@ -739,7 +740,8 @@ class AgentChatServiceTest {
                                                 .formatted(step, target));
                             });
 
-            fixture.service().replyToMention(fixture.event(), backendAgent, "开始联调");
+            dispatchExecutor.submit(
+                    () -> fixture.service().replyToMention(fixture.event(), backendAgent, "开始联调"));
             assertTrue(finishedAll.await(15, TimeUnit.SECONDS));
         }
 
