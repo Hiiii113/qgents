@@ -344,66 +344,22 @@ class EvalFrameworkTest {
 
     @Test
     void writesSuiteReportAndRendersBaselineComparison(@TempDir Path tempDir) throws Exception {
-        EvalReport.AttemptReport attempt =
-            new EvalReport.AttemptReport(
-                "memory-recall-recent",
-                "memory",
-                1,
-                101L,
-                "SUCCEEDED",
-                EvalReport.Verdict.PASS,
-                "deepseek-chat",
-                "https://api.deepseek.com",
-                1250L,
-                320L,
-                900L,
-                150L,
-                2,
-                1,
-                0,
-                1000L,
-                600L,
-                0.6,
-                200L,
-                0L,
-                0.0004,
-                "USD",
-                "周四 22:00 老王负责",
-                List.of(new EvalReport.CheckResult("response", true, "ok")),
-                List.of("[PASS] response: ok"));
-
-        EvalReport.SuiteReport suite =
-            EvalReport.summarize(
-                "batch-2", "deepseek-chat", "https://api.deepseek.com", "USD", List.of(attempt));
-        EvalReport.SuiteReport baseline =
-            new EvalReport.SuiteReport(
-                "batch-1",
-                "2026-11-24T00:00:00Z",
-                "deepseek-chat",
-                "https://api.deepseek.com",
-                "USD",
-                1,
-                0,
-                1,
-                0,
-                0,
-                0.0,
-                0.0005,
-                null,
-                1500,
-                1500,
-                400.0,
-                1100,
-                200,
-                3.0,
-                1200,
-                400,
-                250,
-                0.33,
-                List.of());
-
+        EvalReport.BatchMeta meta = new EvalReport.BatchMeta(
+            "batch-2", null, null, null, null, null, null, "deepseek-chat", null,
+            "https://api.deepseek.com", "USD", java.util.Map.of());
+        EvalReport.AttemptReport attempt = new EvalReport.AttemptReport(
+            meta.batchId(), null, "memory-recall-recent", "v1", "memory", 1, 101L,
+            List.of(101L), "SUCCEEDED", EvalReport.Verdict.PASS, null, null,
+            meta.model(), meta.baseUrl(), null, null, null, 1250L, 320L, 900L, 150L, 2,
+            1, 1, 0, 0, 1.0, List.of(), 1000L, 600L, 0.6, 200L, 0L, 0.0004, "USD",
+            "周四 22:00 老王负责", 1, 0, 0, 1, 1.0, List.of(),
+            List.of(new EvalReport.CheckResult("response", true, "ok")),
+            List.of("[PASS] response: ok"), null);
+        EvalReport.SuiteReport suite = EvalReportSummary.summarize(meta, List.of(attempt), null);
+        EvalReport.SuiteReport baseline = JSON.readValue(
+            "{\"batchId\":\"batch-1\",\"passRate\":0.0}", EvalReport.SuiteReport.class);
         Path batchDir = tempDir.resolve("batch-2");
-        EvalReport.writeAll(batchDir, suite, List.of(attempt), baseline, JSON);
+        EvalReportFiles.writeAll(batchDir, suite, List.of(attempt), baseline, JSON);
 
         assertThat(batchDir.resolve("suite.json")).exists();
         assertThat(batchDir.resolve("memory-recall-recent/attempt-1.json")).exists();
@@ -475,7 +431,8 @@ class EvalFrameworkTest {
                 });
 
         EvalRunner.Options unlimited =
-            new EvalRunner.Options(EVALS_DIR, tempDir, "coding", null, 1, 0, null, null, null);
+            new EvalRunner.Options(EVALS_DIR, tempDir, "coding", null, 1, 0, null, null, null, false,
+                null, null, null, null, null, null, java.util.Map.of(), null);
         assertThat(EvalRunner.resolveTimeoutSeconds(unlimited, discountCase)).isEqualTo(0);
 
         Map<String, String> cliFlags =

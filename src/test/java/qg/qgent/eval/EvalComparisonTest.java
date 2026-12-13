@@ -23,8 +23,8 @@ class EvalComparisonTest {
         assertThat(first.reason()).contains("尚无已完成的历史批次");
 
         EvalComparison.ComparisonReport noBase = EvalComparison.noBaseline(current, first.reason());
-        EvalReport.SuiteReport suite = EvalReport.summarize(current.meta(), current.attempts(), noBase);
-        String md = EvalReport.renderMarkdown(suite, null);
+        EvalReport.SuiteReport suite = EvalReportSummary.summarize(current.meta(), current.attempts(), noBase);
+        String md = EvalReportRenderer.renderMarkdown(suite, null);
         assertThat(md).contains("无可比基线").contains(first.reason());
 
         // 2. 只有不同模型批次 -> 不可比
@@ -178,10 +178,10 @@ class EvalComparisonTest {
         assertThat(cmp.bothPassedEfficiency().avgTotalTokens().delta()).isCloseTo(-600.0, offset(0.01));
 
         // 汇总与 Markdown 渲染必须包含所有关键段
-        EvalReport.SuiteReport suite = EvalReport.summarize(current.meta(), current.attempts(), cmp);
+        EvalReport.SuiteReport suite = EvalReportSummary.summarize(current.meta(), current.attempts(), cmp);
         assertThat(suite.errored()).isEqualTo(1);
         assertThat(suite.validAttempts()).isEqualTo(7);
-        String md = EvalReport.renderMarkdown(suite, null);
+        String md = EvalReportRenderer.renderMarkdown(suite, null);
         assertThat(md)
             .contains("Baseline Comparison")
             .contains("Both-Passed Efficiency Subset")

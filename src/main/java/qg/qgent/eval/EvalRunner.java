@@ -114,37 +114,6 @@ public class EvalRunner {
         String toolVersion,
         Map<String, Object> configSnapshot,
         ModelClient judgeModel) {
-
-        public Options(
-            Path evalsDir,
-            Path outputRoot,
-            String suite,
-            String caseId,
-            Integer repeatOverride,
-            Integer timeoutOverride,
-            String profileName,
-            Path compareBaseline,
-            ModelClient judgeModel) {
-            this(
-                evalsDir,
-                outputRoot,
-                suite,
-                caseId,
-                repeatOverride,
-                timeoutOverride,
-                profileName,
-                compareBaseline,
-                null,
-                false,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                Map.of(),
-                judgeModel);
-        }
     }
 
     public EvalReport.SuiteReport run(Options options) throws IOException {
@@ -260,7 +229,7 @@ public class EvalRunner {
             EvalReport.SuiteReport legacyBaseline = resolved.legacySuiteReport();
 
             EvalReport.SuiteReport suiteReport =
-                EvalReport.summarize(batchMeta, attempts, comparison);
+                EvalReportSummary.summarize(batchMeta, attempts, comparison);
 
             batchEntity.setStatus("COMPLETED");
             batchEntity.setTotalAttempts(suiteReport.totalAttempts());
@@ -274,8 +243,8 @@ public class EvalRunner {
             batchEntity.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
             evalStore.finishBatch(batchEntity);
 
-            EvalReport.writeAll(batchDir, suiteReport, attempts, legacyBaseline, objectMapper);
-            System.out.println(EvalReport.renderMarkdown(suiteReport, legacyBaseline));
+            EvalReportFiles.writeAll(batchDir, suiteReport, attempts, legacyBaseline, objectMapper);
+            System.out.println(EvalReportRenderer.renderMarkdown(suiteReport, legacyBaseline));
             System.out.println("Report saved to: " + batchDir.toAbsolutePath());
             return suiteReport;
         } catch (IOException | RuntimeException exception) {
@@ -283,8 +252,8 @@ public class EvalRunner {
             batchEntity.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
             try {
                 evalStore.finishBatch(batchEntity);
-            } catch (RuntimeException ignored) {
-                // 保留原始异常
+            } catch (RuntimeException persistenceError) {
+                exception.addSuppressed(persistenceError);
             }
             throw exception;
         }
@@ -312,9 +281,9 @@ public class EvalRunner {
                         current, dbMatch, "EXPLICIT", "显式指定评测库基线批次 " + dbMatch.meta().batchId());
                 return new BaselineResolution(cmp, null);
             }
-            EvalReport.SuiteReport diskSuite = EvalReport.readSuite(options.compareBaseline(), objectMapper);
+            EvalReport.SuiteReport diskSuite = EvalReportFiles.readSuite(options.compareBaseline(), objectMapper);
             List<EvalReport.AttemptReport> diskAttempts =
-                EvalReport.readAttemptsFromDir(options.compareBaseline(), objectMapper);
+                EvalReportFiles.readAttemptsFromDir(options.compareBaseline(), objectMapper);
             if (!diskAttempts.isEmpty()) {
                 EvalReport.BatchMeta diskMeta =
                     new EvalReport.BatchMeta(
@@ -386,7 +355,6 @@ public class EvalRunner {
         EvalModelConfig modelConfig) {
         long wallStart = System.nanoTime();
         List<Long> rootRunIds = new ArrayList<>();
-        Long lastRunId = null;
         String lastRunStatus = "UNKNOWN";
         int totalRounds = 0;
         AgentLoop.Metrics totalMetrics = AgentLoop.Metrics.ZERO;
@@ -439,7 +407,7 @@ public class EvalRunner {
                         timeoutTask.cancel(false);
                     }
                 }
-                lastRunId = outcome.runId();
+                Long lastRunId = outcome.runId();
                 if (lastRunId != null) {
                     rootRunIds.add(lastRunId);
                 }
@@ -478,28 +446,12 @@ public class EvalRunner {
                         timeoutCriteria.addAll(diag.criteria());
                         timeoutEvidence.addAll(diag.evidence());
                     }
-                    return buildAttemptReport(
-                        batchMeta,
-                        snapshot,
-                        attempt,
-                        lastRunId,
-                        rootRunIds,
-                        RunStatus.CANCELLED.name(),
-                        EvalReport.Verdict.TIMEOUT,
-                        "TIMEOUT",
-                        "超过运行时限 " + timeoutSec + "s，已触发取消",
-                        elapsedMs(wallStart),
-                        totalMetrics,
-                        totalRounds,
-                        allTools,
-                        finalResponse,
-                        timeoutCriteria,
-                        timeoutChecks,
-                        timeoutEvidence,
-                        evidencePath,
-                        modelConfig,
-                        options,
-                        true);
+                    var timeout = new EvalGrader.GradingResult(
+                        EvalReport.Verdict.TIMEOUT, "TIMEOUT", "超过运行时限 " + timeoutSec + "s，已触发取消",
+                        timeoutChecks, timeoutCriteria, timeoutEvidence);
+                    return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                        new AttemptRun(rootRunIds, RunStatus.CANCELLED.name(), elapsedMs(wallStart),
+                            totalMetrics, totalRounds, allTools, finalResponse), timeout);
                 }
                 if (i + 1 < turns.size()) {
                     appendHistory(
@@ -534,95 +486,38 @@ public class EvalRunner {
                         + graderException.getClass().getSimpleName()
                         + ": "
                         + graderException.getMessage();
-                return buildAttemptReport(
-                    batchMeta,
-                    snapshot,
-                    attempt,
-                    lastRunId,
-                    rootRunIds,
-                    lastRunStatus,
-                    EvalReport.Verdict.ERROR,
-                    "GRADER_ERROR",
-                    msg,
-                    elapsedMs(wallStart),
-                    totalMetrics,
-                    totalRounds,
-                    allTools,
-                    finalResponse,
-                    List.of(),
-                    List.of(),
-                    List.of(msg),
-                    evidencePath,
-                    modelConfig,
-                    options,
-                    !rootRunIds.isEmpty());
+                graded = new EvalGrader.GradingResult(EvalReport.Verdict.ERROR, "GRADER_ERROR", msg,
+                    List.of(), List.of(), List.of(msg));
             }
 
-            return buildAttemptReport(
-                batchMeta,
-                snapshot,
-                attempt,
-                lastRunId,
-                rootRunIds,
-                lastRunStatus,
-                graded.verdict(),
-                graded.failureCategory(),
-                graded.failureSummary(),
-                elapsedMs(wallStart),
-                totalMetrics,
-                totalRounds,
-                allTools,
-                finalResponse,
-                graded.criteria(),
-                graded.checks(),
-                graded.evidence(),
-                evidencePath,
-                modelConfig,
-                options,
-                true);
+            return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                new AttemptRun(rootRunIds, lastRunStatus, elapsedMs(wallStart),
+                    totalMetrics, totalRounds, allTools, finalResponse), graded);
         } catch (Exception exception) {
             log.error("Eval environment error on case={} attempt={}", evalCase.getId(), attempt, exception);
-            List<AgentRunToolEntity> allTools =
-                rootRunIds.isEmpty() ? List.of() : safeCollectTools(rootRunIds);
+            List<AgentRunToolEntity> allTools;
+            try {
+                allTools = collectDeduplicatedTools(rootRunIds);
+            } catch (org.springframework.dao.DataAccessException unavailable) {
+                log.error("评测异常后无法读取工具记录，批次 {}，用例 {}", batchMeta.batchId(), snapshot.caseId(), unavailable);
+                allTools = List.of();
+            }
             String msg =
                 "评测环境异常: "
                     + exception.getClass().getSimpleName()
                     + ": "
                     + exception.getMessage();
-            return buildAttemptReport(
-                batchMeta,
-                snapshot,
-                attempt,
-                lastRunId,
-                rootRunIds,
-                lastRunStatus,
-                EvalReport.Verdict.ERROR,
-                "ENVIRONMENT_ERROR",
-                msg,
-                elapsedMs(wallStart),
-                totalMetrics,
-                totalRounds,
-                allTools,
-                finalResponse,
-                List.of(),
-                List.of(),
-                List.of(msg),
-                evidencePath,
-                modelConfig,
-                options,
-                !rootRunIds.isEmpty());
+            return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
+                new AttemptRun(rootRunIds, lastRunStatus, elapsedMs(wallStart),
+                    totalMetrics, totalRounds, allTools, finalResponse),
+                new EvalGrader.GradingResult(EvalReport.Verdict.ERROR, "ENVIRONMENT_ERROR", msg,
+                    List.of(), List.of(), List.of(msg)));
         } finally {
             timer.shutdownNow();
         }
     }
 
-    private List<AgentRunToolEntity> safeCollectTools(List<Long> rootRunIds) {
-        try {
-            return collectDeduplicatedTools(rootRunIds);
-        } catch (RuntimeException ignored) {
-            return List.of();
-        }
-    }
+
 
     /**
      * 汇总多轮根运行及其所有子 Agent 运行的工具明细，按 (runId, toolCallId) 去重。
@@ -648,33 +543,24 @@ public class EvalRunner {
         return EvalToolStats.deduplicate(rows);
     }
 
+    private record AttemptRun(
+        List<Long> rootRunIds, String status, long wallMs, AgentLoop.Metrics metrics,
+        int rounds, List<AgentRunToolEntity> tools, String finalResponse) {}
+
     private EvalReport.AttemptReport buildAttemptReport(
         EvalReport.BatchMeta batchMeta,
         EvalCaseVersioner.CaseSnapshot snapshot,
         int attempt,
-        Long lastRunId,
-        List<Long> rootRunIds,
-        String runStatus,
-        EvalReport.Verdict verdict,
-        String failureCategory,
-        String failureSummary,
-        long wallMs,
-        AgentLoop.Metrics metrics,
-        int totalRounds,
-        List<AgentRunToolEntity> allTools,
-        String finalResponse,
-        List<EvalReport.CriterionResult> criteria,
-        List<EvalReport.CheckResult> checks,
-        List<String> evidence,
         String evidencePath,
         EvalModelConfig modelConfig,
-        Options options,
-        boolean hasRunData) {
-        EvalToolStats.ToolSummary toolSummary = EvalToolStats.summarize(allTools);
+        AttemptRun run,
+        EvalGrader.GradingResult grade) {
+        boolean hasRunData = !run.rootRunIds().isEmpty();
+        AgentLoop.Metrics metrics = run.metrics();
+        EvalToolStats.ToolSummary toolSummary = EvalToolStats.summarize(run.tools());
 
         boolean hasUsage =
             hasRunData
-                && metrics != null
                 && (metrics.promptTokens() > 0
                     || metrics.completionTokens() > 0
                     || metrics.cachedTokens() > 0
@@ -689,15 +575,15 @@ public class EvalRunner {
                 : null;
         Double estimatedCost =
             hasUsage
-                ? modelConfig.estimateCostOptional(batchMeta.model(), options.profileName(), metrics)
+                ? modelConfig.estimateCostOptional(batchMeta.model(), batchMeta.profileName(), metrics)
                 : null;
 
-        Long ttftMs = hasRunData && metrics != null ? metrics.ttftMs() : null;
-        Long modelTimeMs = hasRunData && metrics != null ? metrics.modelTimeMs() : null;
-        Long toolTimeMs = hasRunData && metrics != null ? metrics.toolTimeMs() : null;
-        Integer rounds = hasRunData ? totalRounds : null;
+        Long ttftMs = hasRunData ? metrics.ttftMs() : null;
+        Long modelTimeMs = hasRunData ? metrics.modelTimeMs() : null;
+        Long toolTimeMs = hasRunData ? metrics.toolTimeMs() : null;
+        Integer rounds = hasRunData ? run.rounds() : null;
 
-        List<EvalReport.CriterionResult> safeCriteria = criteria == null ? List.of() : criteria;
+        List<EvalReport.CriterionResult> safeCriteria = grade.criteria();
         int cPass =
             (int)
                 safeCriteria.stream()
@@ -723,18 +609,18 @@ public class EvalRunner {
             snapshot.caseVersion(),
             snapshot.suite(),
             attempt,
-            lastRunId,
-            List.copyOf(rootRunIds),
-            runStatus,
-            verdict,
-            failureCategory,
-            failureSummary,
+            hasRunData ? run.rootRunIds().getLast() : null,
+            List.copyOf(run.rootRunIds()),
+            run.status(),
+            grade.verdict(),
+            grade.failureCategory(),
+            grade.failureSummary(),
             batchMeta.model(),
             batchMeta.baseUrl(),
             batchMeta.codeVersion(),
             batchMeta.promptVersion(),
             batchMeta.toolVersion(),
-            wallMs,
+            run.wallMs(),
             ttftMs,
             modelTimeMs,
             toolTimeMs,
@@ -752,15 +638,15 @@ public class EvalRunner {
             reasoningTokens,
             estimatedCost,
             batchMeta.currency(),
-            finalResponse,
+            run.finalResponse(),
             cPass,
             cFail,
             cNotRun,
             cTotal,
             cRate,
             safeCriteria,
-            checks == null ? List.of() : checks,
-            evidence == null ? List.of() : evidence,
+            grade.checks(),
+            grade.evidence(),
             evidencePath);
     }
 
@@ -968,7 +854,11 @@ public class EvalRunner {
                 return new GitInfo(null, null);
             }
             return new GitInfo(sha.trim(), status != null && !status.isBlank());
-        } catch (Exception ignored) {
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("获取 Git 版本时被中断", interrupted);
+        } catch (IOException unavailable) {
+            log.warn("无法读取 Git 版本，评测版本信息将标记为未知", unavailable);
             return new GitInfo(null, null);
         }
     }
