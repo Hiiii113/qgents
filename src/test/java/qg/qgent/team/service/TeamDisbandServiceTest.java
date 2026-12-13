@@ -24,9 +24,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.mapper.AgentRunMapper;
@@ -58,7 +58,7 @@ class TeamDisbandServiceTest {
                 List.of(
                         ProjectEntity.class,
                         NotificationEntity.class,
-                        ChatGroupEntity.class,
+                        TopicEntity.class,
                         MessageEntity.class,
                         AgentRunEntity.class,
                         qg.qgent.agent.entity.AgentEntity.class,
@@ -71,7 +71,7 @@ class TeamDisbandServiceTest {
 
     private final ProjectMapper projectMapper = mock(ProjectMapper.class);
     private final NotificationMapper notificationMapper = mock(NotificationMapper.class);
-    private final ChatGroupMapper chatGroupMapper = mock(ChatGroupMapper.class);
+    private final TopicMapper chatTopicMapper = mock(TopicMapper.class);
     private final MessageMapper messageMapper = mock(MessageMapper.class);
     private final AgentRunMapper agentRuns = mock(AgentRunMapper.class);
     private final qg.qgent.agent.mapper.AgentMapper agentMapper =
@@ -92,7 +92,7 @@ class TeamDisbandServiceTest {
                 new TeamDisbandService(
                         projectMapper,
                         notificationMapper,
-                        chatGroupMapper,
+                        chatTopicMapper,
                         messageMapper,
                         agentRuns,
                         agentMapper,
@@ -130,17 +130,17 @@ class TeamDisbandServiceTest {
     void deleteTeamCleansProjectsInDependencyOrder() throws IOException {
         Long teamId = TestIds.next();
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
 
         ProjectEntity project = new ProjectEntity();
         project.setId(projectId);
         project.setTeamId(teamId);
         when(projectMapper.selectList(any())).thenReturn(List.of(project));
 
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        when(chatGroupMapper.selectList(any())).thenReturn(List.of(group));
+        when(chatTopicMapper.selectList(any())).thenReturn(List.of(group));
         when(workspaceMapper.selectList(any())).thenReturn(List.of());
 
         Path projectDirectory = projectDataRoot.resolve(projectId.toString());
@@ -169,7 +169,7 @@ class TeamDisbandServiceTest {
                         workspaceMapper,
                         skillMapper,
                         attachmentMapper,
-                        chatGroupMapper,
+                        chatTopicMapper,
                         agentMapper,
                         projectMapper,
                         teamMapper);
@@ -179,7 +179,7 @@ class TeamDisbandServiceTest {
         order.verify(workspaceMapper).delete(any());
         order.verify(skillMapper).delete(any());
         order.verify(attachmentMapper).delete(any());
-        order.verify(chatGroupMapper).delete(any());
+        order.verify(chatTopicMapper).delete(any());
         order.verify(agentMapper).delete(any());
         order.verify(projectMapper).deleteById(projectId);
         order.verify(teamMapper).deleteById(teamId);

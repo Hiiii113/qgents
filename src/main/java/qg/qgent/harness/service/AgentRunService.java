@@ -8,6 +8,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import qg.qgent.chat.service.MessageService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
@@ -30,6 +31,7 @@ public class AgentRunService {
 
     private final AgentRunMapper runs;
     private final MessageService messages;
+    private final TopicService topics;
     private final ProjectAccessService access;
     private final AgentStreamService streams;
     private final Map<Long, Runnable> cancellationSignals = new ConcurrentHashMap<>();
@@ -56,7 +58,7 @@ public class AgentRunService {
     }
 
     /**
-     * 一次根运行由一条已提交的用户消息触发；群聊与私聊共用同一条记录，group_id 就是会话 ID。
+     * 一次根运行由一条已提交的用户消息触发；Topic与私聊共用同一条记录，topic_id 就是会话 ID。
      */
     public AgentRunEntity startRoot(
         Long agentId,
@@ -67,7 +69,7 @@ public class AgentRunService {
         String instruction) {
         AgentRunEntity run = new AgentRunEntity();
         run.setProjectId(projectId);
-        run.setGroupId(conversationId);
+        run.setTopicId(conversationId);
         run.setAgentId(agentId);
         run.setTriggerMessageId(triggerMessageId);
         run.setCreatedBy(actor);
@@ -83,7 +85,7 @@ public class AgentRunService {
     public AgentRunEntity startChild(AgentRunEntity root, String instruction, Long workspaceId) {
         AgentRunEntity run = new AgentRunEntity();
         run.setProjectId(root.getProjectId());
-        run.setGroupId(root.getGroupId());
+        run.setTopicId(root.getTopicId());
         run.setAgentId(root.getAgentId());
         run.setTriggerMessageId(root.getTriggerMessageId());
         run.setParentRunId(root.getId());
@@ -238,15 +240,15 @@ public class AgentRunService {
         return cancelled;
     }
 
-    public int cancel(Long actor, Long projectId, Long groupId, Long messageId) {
-        var message = messages.getParticipantMessage(actor, projectId, groupId, messageId);
+    public int cancel(Long actor, Long projectId, Long topicId, Long messageId) {
+        var message = messages.getParticipantMessage(actor, projectId, topicId, messageId);
         if (!actor.toString().equals(message.getSenderId()))
             access.requireProjectAdmin(projectId, actor);
         List<AgentRunEntity> activeRoots =
             runs.selectList(
                 Wrappers.<AgentRunEntity>lambdaQuery()
                     .eq(AgentRunEntity::getProjectId, projectId)
-                    .eq(AgentRunEntity::getGroupId, groupId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
                     .eq(AgentRunEntity::getTriggerMessageId, messageId)
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
@@ -256,19 +258,50 @@ public class AgentRunService {
                 Wrappers.<AgentRunEntity>lambdaUpdate()
                     .set(AgentRunEntity::getStatus, RunStatus.CANCELLING)
                     .eq(AgentRunEntity::getProjectId, projectId)
-                    .eq(AgentRunEntity::getGroupId, groupId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
                     .eq(AgentRunEntity::getTriggerMessageId, messageId)
                     .isNull(AgentRunEntity::getParentRunId)
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
-        if (cancelled > 0 && activeRoots != null) {
-            activeRoots.forEach(run -> streams.statusChanged(run.getId(), RunStatus.CANCELLING));
-            activeRoots.stream()
-                .map(AgentRunEntity::getId)
-                .map(cancellationSignals::get)
-                .filter(java.util.Objects::nonNull)
-                .forEach(Runnable::run);
-        }
+        notifyCancelled(activeRoots, cancelled);
         return cancelled;
+    }
+
+    /**
+     * 任何当前 Topic 的人类成员都可直接取消目标 Agent 在本 Topic 内的活跃根运行，
+     * 不影响其他 Agent 或同一 Agent 在其他 Topic 的运行。
+     */
+    public int cancelTopicAgent(Long actor, Long projectId, Long topicId, Long agentId) {
+        topics.requireTopicMember(projectId, topicId, actor);
+        List<AgentRunEntity> activeRoots =
+            runs.selectList(
+                Wrappers.<AgentRunEntity>lambdaQuery()
+                    .eq(AgentRunEntity::getProjectId, projectId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
+                    .eq(AgentRunEntity::getAgentId, agentId)
+                    .isNull(AgentRunEntity::getParentRunId)
+                    .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
+        int cancelled =
+            runs.update(
+                null,
+                Wrappers.<AgentRunEntity>lambdaUpdate()
+                    .set(AgentRunEntity::getStatus, RunStatus.CANCELLING)
+                    .eq(AgentRunEntity::getProjectId, projectId)
+                    .eq(AgentRunEntity::getTopicId, topicId)
+                    .eq(AgentRunEntity::getAgentId, agentId)
+                    .isNull(AgentRunEntity::getParentRunId)
+                    .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
+        notifyCancelled(activeRoots, cancelled);
+        return cancelled;
+    }
+
+    private void notifyCancelled(List<AgentRunEntity> activeRoots, int cancelled) {
+        if (cancelled <= 0 || activeRoots == null) return;
+        activeRoots.forEach(run -> streams.statusChanged(run.getId(), RunStatus.CANCELLING));
+        activeRoots.stream()
+            .map(AgentRunEntity::getId)
+            .map(cancellationSignals::get)
+            .filter(java.util.Objects::nonNull)
+            .forEach(Runnable::run);
     }
 
     /**

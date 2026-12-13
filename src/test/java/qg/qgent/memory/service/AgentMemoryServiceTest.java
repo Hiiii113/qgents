@@ -92,7 +92,7 @@ class AgentMemoryServiceTest {
     }
 
     @Test
-    void simultaneousEditsFromTwoGroupsAreBothKept() throws Exception {
+    void simultaneousEditsFromTwoTopicsAreBothKept() throws Exception {
         ProjectMapper rowLocks = mock(ProjectMapper.class);
         ReentrantLock projectRow = new ReentrantLock();
         when(rowLocks.selectByIdForUpdate(projectId))
@@ -117,7 +117,7 @@ class AgentMemoryServiceTest {
 
         CountDownLatch start = new CountDownLatch(1);
         try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
-            Future<?> apiGroup =
+            Future<?> apiTopic =
                     threads.submit(
                             () ->
                                     edit(
@@ -125,7 +125,7 @@ class AgentMemoryServiceTest {
                                             start,
                                             "- 接口",
                                             "- 接口与文档"));
-            Future<?> testGroup =
+            Future<?> testTopic =
                     threads.submit(
                             () ->
                                     edit(
@@ -134,8 +134,8 @@ class AgentMemoryServiceTest {
                                             "- 测试",
                                             "- 测试与发布"));
             start.countDown();
-            apiGroup.get(10, TimeUnit.SECONDS);
-            testGroup.get(10, TimeUnit.SECONDS);
+            apiTopic.get(10, TimeUnit.SECONDS);
+            testTopic.get(10, TimeUnit.SECONDS);
         }
 
         assertThat(service.view(projectId, agentId))

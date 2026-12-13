@@ -12,12 +12,12 @@ import java.util.concurrent.ConcurrentHashMap;
 final class WorkContext {
     final Long actorId;
     final Long projectId;
-    final Long groupId;
+    final Long topicId;
     final Long agentId;
     // 当前运行的 Agent 配置：身份、职责与系统提示词来自它自己。
     final AgentEntity agent;
     final Long rootRunId;
-    // 本次运行是否发生在私聊里：私聊没有群记忆，也不写共享的项目记忆。
+    // 本次运行是否发生在私聊里：私聊没有Topic 记忆，也不写共享的项目记忆。
     final boolean direct;
     // 触发本次运行的真实发送者是否为项目管理员：只影响审批工具与对应规则的挂载。
     final boolean projectAdmin;
@@ -33,18 +33,18 @@ final class WorkContext {
     WorkContext(
         Long actorId,
         Long projectId,
-        Long groupId,
+        Long topicId,
         Long agentId,
         AgentEntity agent,
         Long rootRunId,
         boolean direct) {
-        this(actorId, projectId, groupId, agentId, agent, rootRunId, direct, false);
+        this(actorId, projectId, topicId, agentId, agent, rootRunId, direct, false);
     }
 
     WorkContext(
         Long actorId,
         Long projectId,
-        Long groupId,
+        Long topicId,
         Long agentId,
         AgentEntity agent,
         Long rootRunId,
@@ -52,7 +52,7 @@ final class WorkContext {
         boolean projectAdmin) {
         this.actorId = actorId;
         this.projectId = projectId;
-        this.groupId = groupId;
+        this.topicId = topicId;
         this.agentId = agentId;
         this.agent = agent;
         this.rootRunId = rootRunId;

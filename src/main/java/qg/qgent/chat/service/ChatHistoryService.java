@@ -13,24 +13,24 @@ import qg.qgent.common.web.ApiException;
 import java.util.*;
 
 /**
- * 按群成员权限读取近期消息、搜索聊天和转换结构化正文。
+ * 按Topic 成员权限读取近期消息、搜索聊天和转换结构化正文。
  */
 @Service
 @RequiredArgsConstructor
 public class ChatHistoryService {
     private final MessageMapper messageMapper;
-    private final GroupService groupService;
+    private final TopicService groupService;
     private final ObjectMapper mapper;
 
     public List<ContextMessage> recentMessages(
-        Long actor, Long projectId, Long groupId, Integer limit) {
-        groupService.requireGroupMember(projectId, groupId, actor);
+        Long actor, Long projectId, Long topicId, Integer limit) {
+        groupService.requireTopicMember(projectId, topicId, actor);
         int size = Math.min(Math.max(limit == null ? 50 : limit, 1), 200);
         List<MessageEntity> newest =
             new ArrayList<>(
                 messageMapper.selectList(
                     Wrappers.<MessageEntity>lambdaQuery()
-                        .eq(MessageEntity::getGroupId, groupId)
+                        .eq(MessageEntity::getTopicId, topicId)
                         .orderByDesc(MessageEntity::getSequenceNo)
                         .last("limit " + size)));
         Collections.reverse(newest);
@@ -38,12 +38,12 @@ public class ChatHistoryService {
     }
 
     /**
-     * 在指定项目群聊内按关键字检索历史聊天记录。Skill 与 Memory 不属于聊天检索范围。
+     * 在指定项目Topic内按关键字检索历史聊天记录。Skill 与 Memory 不属于聊天检索范围。
      * 多取一条判定是否还有更多命中，返回不超过有界 limit 的 messages 与 truncated。
      */
     public SearchResult searchChatHistory(
-        Long actor, Long projectId, Long groupId, String query, Integer limit) {
-        groupService.requireGroupMember(projectId, groupId, actor);
+        Long actor, Long projectId, Long topicId, String query, Integer limit) {
+        groupService.requireTopicMember(projectId, topicId, actor);
         if (query == null || query.isBlank()) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST, "CHAT_SEARCH_QUERY_REQUIRED", "聊天检索关键字不能为空");
@@ -51,7 +51,7 @@ public class ChatHistoryService {
         int count = Math.min(Math.max(limit == null ? 10 : limit, 1), 50);
         List<ContextMessage> found =
             messageMapper
-                .searchByQuery(projectId, List.of(groupId), query.trim(), count + 1)
+                .searchByQuery(projectId, List.of(topicId), query.trim(), count + 1)
                 .stream()
                 .map(this::toContextMessage)
                 .toList();
@@ -62,10 +62,10 @@ public class ChatHistoryService {
     public record SearchResult(List<ContextMessage> messages, boolean truncated) { }
 
     public ContextMessage readChatMessage(
-        Long actor, Long projectId, Long groupId, Long messageId) {
-        groupService.requireGroupMember(projectId, groupId, actor);
+        Long actor, Long projectId, Long topicId, Long messageId) {
+        groupService.requireTopicMember(projectId, topicId, actor);
         MessageEntity message = messageMapper.selectById(messageId);
-        if (message == null || !groupId.equals(message.getGroupId()))
+        if (message == null || !topicId.equals(message.getTopicId()))
             throw new ApiException(HttpStatus.NOT_FOUND, "MESSAGE_NOT_FOUND", "消息不存在或无权访问");
         return toContextMessage(message);
     }

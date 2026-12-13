@@ -15,7 +15,7 @@ public class AgentRunEntity {
     private Long id;
 
     private Long projectId;
-    private Long groupId;
+    private Long topicId;
     private Long agentId;
     private Long triggerMessageId;
     private Long parentRunId;

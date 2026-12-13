@@ -59,7 +59,7 @@ public class NotificationService {
     public void notify(
         Long recipientUserId,
         Long projectId,
-        Long groupId,
+        Long topicId,
         String kind,
         String title,
         String description,
@@ -67,7 +67,7 @@ public class NotificationService {
         NotificationEntity entity = new NotificationEntity();
         entity.setRecipientUserId(recipientUserId);
         entity.setProjectId(projectId);
-        entity.setGroupId(groupId);
+        entity.setTopicId(topicId);
         entity.setKind(kind);
         entity.setTitle(title);
         entity.setDescription(description);
@@ -92,7 +92,7 @@ public class NotificationService {
             n.getIsRead(),
             iso(n.getCreatedAt()),
             id(n.getProjectId()),
-            id(n.getGroupId()),
+            id(n.getTopicId()),
             n.getResourceId());
     }
 

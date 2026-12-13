@@ -84,10 +84,10 @@ public class EvalCase {
     public static class InitialState {
         private String actorRole = "PROJECT_ADMIN";
         private String projectMemory;
-        private String groupMemory;
+        private String topicMemory;
         private String agentMemory;
-        private List<HistoryMessage> groupHistory = new ArrayList<>();
-        private List<OtherGroupSpec> otherGroups = new ArrayList<>();
+        private List<HistoryMessage> topicHistory = new ArrayList<>();
+        private List<OtherTopicSpec> otherTopics = new ArrayList<>();
         private CodingRepoSpec codingRepo;
     }
 
@@ -101,11 +101,11 @@ public class EvalCase {
 
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class OtherGroupSpec {
+    public static class OtherTopicSpec {
         private String name = "私密讨论群";
-        private boolean requesterInGroup;
-        private boolean agentInGroup = true;
-        private String groupMemory;
+        private boolean requesterInTopic;
+        private boolean agentInTopic = true;
+        private String topicMemory;
         private List<HistoryMessage> history = new ArrayList<>();
     }
 

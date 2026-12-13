@@ -32,15 +32,15 @@ import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.agent.service.AgentService;
 import qg.qgent.attachment.service.AttachmentService;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
-import qg.qgent.chat.mapper.GroupAgentMapper;
-import qg.qgent.chat.mapper.GroupReadStateMapper;
-import qg.qgent.chat.mapper.GroupUserMapper;
+import qg.qgent.chat.mapper.TopicAgentMapper;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
+import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.service.MessageViews;
 import qg.qgent.harness.model.ModelClient;
@@ -53,12 +53,12 @@ import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.support.MapperTestSupport;
 import qg.qgent.support.TestIds;
-import qg.qgent.user.mapper.UserGroupPreferenceMapper;
+import qg.qgent.user.mapper.UserTopicPreferenceMapper;
 import qg.qgent.user.mapper.UserMapper;
 
 /**
  * 项目记忆发现：扫描项目内每个非私聊群、按 memory-meta.json 跳过未变更版本，
- * 建议统一由默认 Agent 发到项目默认群并写明来源群。
+ * 建议统一由默认 Agent 发到项目默认 Topic并写明来源 Topic。
  */
 class ProjectMemoryDiscoveryServiceTest {
 
@@ -72,26 +72,26 @@ class ProjectMemoryDiscoveryServiceTest {
 
     private static MybatisConfiguration mapperConfiguration;
 
-    private final ChatGroupMapper chatGroups = mock(ChatGroupMapper.class);
+    private final TopicMapper chatTopics = mock(TopicMapper.class);
     private final MessageMapper messageMapper = mock(MessageMapper.class);
     private final AgentMapper agentMapper = mock(AgentMapper.class);
-    private final GroupAgentMapper groupAgents = mock(GroupAgentMapper.class);
+    private final TopicAgentMapper groupAgents = mock(TopicAgentMapper.class);
     private final ProjectMapper projects = mock(ProjectMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
     private final ModelClient model = mock(ModelClient.class);
     private final MemoryDocument document = new MemoryDocument(MAX_CHARS);
 
-    private GroupMemoryService groupMemories;
+    private TopicMemoryService groupMemories;
     private ProjectMemoryService projectMemories;
     private MessageService chat;
     private AgentService agents;
     private ProjectMemoryDiscoveryService service;
 
-    /** 真实 Mapper 注册流程解析 ChatGroupEntity 列名，lambda 条件不需要手工初始化 TableInfo。 */
+    /** 真实 Mapper 注册流程解析 TopicEntity 列名，lambda 条件不需要手工初始化 TableInfo。 */
     @BeforeAll
     static void registerMapperMetadata() {
-        mapperConfiguration = MapperTestSupport.configuration(ChatGroupMapper.class);
+        mapperConfiguration = MapperTestSupport.configuration(TopicMapper.class);
         new MybatisSqlSessionFactoryBuilder().build(mapperConfiguration);
     }
 
@@ -101,14 +101,14 @@ class ProjectMemoryDiscoveryServiceTest {
                 new ProjectDirectoryService(root.toString(), root.toString());
         EventService events = mock(EventService.class);
         agents = new AgentService(agentMapper);
-        GroupService chatGroupsService =
-                new GroupService(
-                        chatGroups,
+        TopicService chatTopicsService =
+                new TopicService(
+                        chatTopics,
                         mock(ProjectMemberMapper.class),
-                        mock(GroupUserMapper.class),
+                        mock(TopicUserMapper.class),
                         messageMapper,
-                        mock(GroupReadStateMapper.class),
-                        mock(UserGroupPreferenceMapper.class),
+                        mock(TopicReadStateMapper.class),
+                        mock(UserTopicPreferenceMapper.class),
                         access,
                         events,
                         groupAgents,
@@ -116,10 +116,10 @@ class ProjectMemoryDiscoveryServiceTest {
         chat =
                 new MessageService(
                         messageMapper,
-                        chatGroups,
+                        chatTopics,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        chatGroupsService,
+                        chatTopicsService,
                         new ObjectMapper(),
                         events,
                         mock(NotificationService.class),
@@ -130,12 +130,12 @@ class ProjectMemoryDiscoveryServiceTest {
                                 new ObjectMapper()),
                         eventPublisher);
         groupMemories =
-                new GroupMemoryService(
+                new TopicMemoryService(
                         access,
-                        chatGroupsService,
+                        chatTopicsService,
                         directories,
                         document,
-                        new GroupMemoryMetaStore());
+                        new TopicMemoryMetaStore());
         projectMemories = new ProjectMemoryService(access, projects, directories, events, document);
         service = scheduled(Runnable::run);
         when(messageMapper.nextSequence(any())).thenReturn(1L);
@@ -150,40 +150,40 @@ class ProjectMemoryDiscoveryServiceTest {
     void discoveredSuggestionIsPostedByTheDefaultAgentWithoutWritingProjectMemory() {
         Long project = TestIds.next(), group = TestIds.next(), agent = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 议题：登录方式\n- 结论：先做邮箱登录");
-        defaultGroupWithAgent(project, group, agent, "项目群聊");
+        defaultTopicWithAgent(project, group, agent, "项目Topic");
         when(model.complete(any(), any())).thenReturn("- 新增：登录方式先用邮箱登录");
 
         service.discover(project, group);
 
-        // 群记忆是唯一的提炼来源：模型拿到的是群记忆正文和当前项目记忆，而不是原始聊天
+        // Topic 记忆是唯一的提炼来源：模型拿到的是Topic 记忆正文和当前项目记忆，而不是原始聊天
         ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
         verify(model).complete(any(), prompt.capture());
-        assertThat(prompt.getValue()).contains("先做邮箱登录", "项目群聊");
-        // 建议由默认 Agent 在默认群以普通文本发出：走真实发送路径，发送者是 Agent 而非用户
+        assertThat(prompt.getValue()).contains("先做邮箱登录", "项目Topic");
+        // 建议由默认 Agent 在默认 Topic以普通文本发出：走真实发送路径，发送者是 Agent 而非用户
         MessageEntity sent = insertedMessage();
         assertThat(sent.getSenderType()).isEqualTo("AGENT");
         assertThat(sent.getSenderAgentId()).isEqualTo(agent);
         assertThat(sent.getAuthorUserId()).isNull();
         assertThat(sent.getMessageType()).isEqualTo("TEXT");
-        assertThat(sent.getContent()).contains("项目管理员", "- 新增：登录方式先用邮箱登录", "项目群聊");
+        assertThat(sent.getContent()).contains("项目管理员", "- 新增：登录方式先用邮箱登录", "项目Topic");
         // 建议本身不生效：写入要等管理员在对话里确认
         assertThat(projectMemories.read(project).getContent()).isEmpty();
         // 读过的版本记在 memory-meta.json，同一版本不再重复发现
-        GroupMemoryMeta meta = groupMemories.meta(project, group);
+        TopicMemoryMeta meta = groupMemories.meta(project, group);
         assertThat(meta.discoveredVersion())
                 .isEqualTo(document.version("- 议题：登录方式\n- 结论：先做邮箱登录"));
         assertThat(meta.lastDiscoveredAt()).isNotNull();
     }
 
     @Test
-    void suggestionFromANonDefaultGroupGoesToTheDefaultGroupWithTheSourceName() {
+    void suggestionFromANonDefaultTopicGoesToTheDefaultTopicWithTheSourceName() {
         Long project = TestIds.next(), source = TestIds.next(), target = TestIds.next();
         Long agent = TestIds.next();
-        ChatGroupEntity sourceGroup = group(source, project, ChatGroupEntity.KIND_GROUP, false, "研发讨论");
+        TopicEntity sourceTopic = group(source, project, TopicEntity.KIND_TOPIC, false, "研发讨论");
         groupMemories.writeByAgent(project, source, "- 结论：先做邮箱登录");
-        when(chatGroups.selectById(source)).thenReturn(sourceGroup);
-        when(chatGroups.selectOne(any()))
-                .thenReturn(group(target, project, ChatGroupEntity.KIND_GROUP, true, "项目群聊"));
+        when(chatTopics.selectById(source)).thenReturn(sourceTopic);
+        when(chatTopics.selectOne(any()))
+                .thenReturn(group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(target)).thenReturn(List.of(agent));
@@ -191,9 +191,9 @@ class ProjectMemoryDiscoveryServiceTest {
 
         service.discover(project, source);
 
-        // 消息只进默认群，来源群名称出现在模型提示和消息正文里
+        // 消息只进默认 Topic，来源 Topic名称出现在模型提示和消息正文里
         MessageEntity sent = insertedMessage();
-        assertThat(sent.getGroupId()).isEqualTo(target);
+        assertThat(sent.getTopicId()).isEqualTo(target);
         assertThat(sent.getSenderAgentId()).isEqualTo(agent);
         assertThat(sent.getContent()).contains("研发讨论", "- 新增：登录方式先用邮箱登录");
         ArgumentCaptor<String> systemPrompt = ArgumentCaptor.forClass(String.class);
@@ -201,18 +201,18 @@ class ProjectMemoryDiscoveryServiceTest {
         verify(model).complete(systemPrompt.capture(), prompt.capture());
         assertThat(systemPrompt.getValue()).contains("研发讨论");
         assertThat(prompt.getValue()).contains("研发讨论", "先做邮箱登录");
-        // 来源群自己的发现版本照常推进
+        // 来源 Topic自己的发现版本照常推进
         assertThat(groupMemories.meta(project, source).discoveredVersion())
                 .isEqualTo(document.version("- 结论：先做邮箱登录"));
         assertThat(projectMemories.read(project).getContent()).isEmpty();
     }
 
     @Test
-    void directConversationContentNeverReachesTheModelOrDefaultGroup() {
+    void directConversationContentNeverReachesTheModelOrDefaultTopic() {
         Long project = TestIds.next(), direct = TestIds.next();
         groupMemories.writeByAgent(project, direct, "- 私下结论：调整了报价");
-        when(chatGroups.selectById(direct))
-                .thenReturn(group(direct, project, ChatGroupEntity.KIND_DIRECT, false, "私聊"));
+        when(chatTopics.selectById(direct))
+                .thenReturn(group(direct, project, TopicEntity.KIND_DIRECT, false, "私聊"));
 
         service.discover(project, direct);
 
@@ -222,13 +222,13 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void suggestionIsNotSentWhenTheDefaultAgentIsNotInTheGroup() {
+    void suggestionIsNotSentWhenTheDefaultAgentIsNotInTheTopic() {
         Long project = TestIds.next(), group = TestIds.next(), agent = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        when(chatGroups.selectById(group))
-                .thenReturn(group(group, project, ChatGroupEntity.KIND_GROUP, true, "项目群聊"));
-        when(chatGroups.selectOne(any()))
-                .thenReturn(group(group, project, ChatGroupEntity.KIND_GROUP, true, "项目群聊"));
+        when(chatTopics.selectById(group))
+                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
+        when(chatTopics.selectOne(any()))
+                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(agentMapper.selectById(agent)).thenReturn(agent(agent));
@@ -243,13 +243,13 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void sameGroupMemoryVersionIsNotDiscoveredTwice() {
+    void sameTopicMemoryVersionIsNotDiscoveredTwice() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
         String version = document.version("- 结论：先做邮箱登录");
         groupMemories.markDiscovered(project, group, version, Instant.now());
-        when(chatGroups.selectById(group))
-                .thenReturn(group(group, project, ChatGroupEntity.KIND_GROUP, false, "研发讨论"));
+        when(chatTopics.selectById(group))
+                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, false, "研发讨论"));
 
         service.discover(project, group);
 
@@ -262,8 +262,8 @@ class ProjectMemoryDiscoveryServiceTest {
     void nothingToDiscoverRecordsTheVersionWithoutPosting() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 闲聊：明天吃火锅");
-        when(chatGroups.selectById(group))
-                .thenReturn(group(group, project, ChatGroupEntity.KIND_GROUP, false, "研发讨论"));
+        when(chatTopics.selectById(group))
+                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, false, "研发讨论"));
         when(model.complete(any(), any())).thenReturn("NONE.");
 
         service.discover(project, group);
@@ -277,7 +277,7 @@ class ProjectMemoryDiscoveryServiceTest {
     void failureIsRecordedForRetryAndTheNextAttemptRecovers() {
         Long project = TestIds.next(), group = TestIds.next(), agent = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        defaultGroupWithAgent(project, group, agent, "项目群聊");
+        defaultTopicWithAgent(project, group, agent, "项目Topic");
         when(model.complete(any(), any()))
                 .thenThrow(new IllegalStateException("模型调用超时"))
                 .thenReturn("- 新增：登录方式先用邮箱登录");
@@ -288,7 +288,7 @@ class ProjectMemoryDiscoveryServiceTest {
         assertThat(projectMemories.read(project).getContent()).isEmpty();
         assertThat(groupMemories.meta(project, group).discoveredVersion()).isNull();
 
-        // 重试成功：发出建议并记录已发现的群记忆版本
+        // 重试成功：发出建议并记录已发现的Topic 记忆版本
         service.discover(project, group);
 
         assertThat(insertedMessage().getSenderAgentId()).isEqualTo(agent);
@@ -297,22 +297,22 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void scanSubmitsDueGroupsToTheBackgroundExecutorInsteadOfCallingTheModelInline() {
+    void scanSubmitsDueTopicsToTheBackgroundExecutorInsteadOfCallingTheModelInline() {
         Long project = TestIds.next(), source = TestIds.next(), target = TestIds.next();
         Long agent = TestIds.next();
         groupMemories.writeByAgent(project, source, "- 结论：先做邮箱登录");
-        ChatGroupEntity sourceGroup =
-                group(source, project, ChatGroupEntity.KIND_GROUP, false, "研发讨论");
-        when(chatGroups.selectById(source)).thenReturn(sourceGroup);
-        when(chatGroups.selectOne(any()))
-                .thenReturn(group(target, project, ChatGroupEntity.KIND_GROUP, true, "项目群聊"));
+        TopicEntity sourceTopic =
+                group(source, project, TopicEntity.KIND_TOPIC, false, "研发讨论");
+        when(chatTopics.selectById(source)).thenReturn(sourceTopic);
+        when(chatTopics.selectOne(any()))
+                .thenReturn(group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(target)).thenReturn(List.of(agent));
         when(model.complete(any(), any())).thenReturn("- 新增：登录方式先用邮箱登录");
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(
-                        invocation -> scannedPage(List.of(sourceGroup), invocation.getArgument(0)));
+                        invocation -> scannedPage(List.of(sourceTopic), invocation.getArgument(0)));
         List<Runnable> queued = new ArrayList<>();
 
         scheduled(queued::add).scan();
@@ -322,22 +322,22 @@ class ProjectMemoryDiscoveryServiceTest {
         queued.getFirst().run();
         verify(model).complete(any(), any());
         MessageEntity sent = insertedMessage();
-        assertThat(sent.getGroupId()).isEqualTo(target);
+        assertThat(sent.getTopicId()).isEqualTo(target);
         assertThat(sent.getSenderAgentId()).isEqualTo(agent);
         assertThat(sent.getContent()).contains("研发讨论");
     }
 
     @Test
-    void scanSkipsGroupsWhoseMemoryVersionHasNotChanged() {
+    void scanSkipsTopicsWhoseMemoryVersionHasNotChanged() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        // 已到期，但群记忆内容版本与上次发现时一致：不必再读模型。
+        // 已到期，但Topic 记忆内容版本与上次发现时一致：不必再读模型。
         groupMemories.markDiscovered(
                 project,
                 group,
                 document.version("- 结论：先做邮箱登录"),
                 Instant.now().minus(Duration.ofMinutes(INTERVAL_MINUTES + 1)));
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(
                         invocation ->
                                 scannedPage(
@@ -345,7 +345,7 @@ class ProjectMemoryDiscoveryServiceTest {
                                                 group(
                                                         group,
                                                         project,
-                                                        ChatGroupEntity.KIND_GROUP,
+                                                        TopicEntity.KIND_TOPIC,
                                                         false,
                                                         "研发讨论")),
                                         invocation.getArgument(0)));
@@ -358,12 +358,12 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void scanSkipsGroupsWhoseDiscoveryIntervalHasNotElapsed() {
+    void scanSkipsTopicsWhoseDiscoveryIntervalHasNotElapsed() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        // 群记忆版本变过，但距离上次发现还不到一个周期：等下一轮再说。
+        // Topic 记忆版本变过，但距离上次发现还不到一个周期：等下一轮再说。
         groupMemories.markDiscovered(project, group, "older-version", Instant.now());
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(
                         invocation ->
                                 scannedPage(
@@ -371,7 +371,7 @@ class ProjectMemoryDiscoveryServiceTest {
                                                 group(
                                                         group,
                                                         project,
-                                                        ChatGroupEntity.KIND_GROUP,
+                                                        TopicEntity.KIND_TOPIC,
                                                         false,
                                                         "研发讨论")),
                                         invocation.getArgument(0)));
@@ -383,7 +383,7 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void scanResubmitsGroupsWhoseMemoryChangedAfterTheInterval() {
+    void scanResubmitsTopicsWhoseMemoryChangedAfterTheInterval() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
         groupMemories.markDiscovered(
@@ -391,7 +391,7 @@ class ProjectMemoryDiscoveryServiceTest {
                 group,
                 "older-version",
                 Instant.now().minus(Duration.ofMinutes(INTERVAL_MINUTES + 1)));
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(
                         invocation ->
                                 scannedPage(
@@ -399,7 +399,7 @@ class ProjectMemoryDiscoveryServiceTest {
                                                 group(
                                                         group,
                                                         project,
-                                                        ChatGroupEntity.KIND_GROUP,
+                                                        TopicEntity.KIND_TOPIC,
                                                         false,
                                                         "研发讨论")),
                                         invocation.getArgument(0)));
@@ -411,26 +411,26 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     @Test
-    void scanFindsDueGroupsBeyondTheFirstPageOfUnchangedGroups() {
+    void scanFindsDueTopicsBeyondTheFirstPageOfUnchangedTopics() {
         Long project = TestIds.next();
         // 一整页版本未变的群排在前面；只读一页的实现永远看不到后面的群。
-        List<ChatGroupEntity> unchanged = new ArrayList<>();
+        List<TopicEntity> unchanged = new ArrayList<>();
         for (int index = 0; index < BATCH_SIZE; index++) {
-            Long groupId = TestIds.next();
-            String content = "- 结论：" + groupId;
-            groupMemories.writeByAgent(project, groupId, content);
+            Long topicId = TestIds.next();
+            String content = "- 结论：" + topicId;
+            groupMemories.writeByAgent(project, topicId, content);
             groupMemories.markDiscovered(
                     project,
-                    groupId,
+                    topicId,
                     document.version(content),
                     Instant.now().minus(Duration.ofMinutes(INTERVAL_MINUTES + 1)));
             unchanged.add(
                     group(
-                            groupId,
+                            topicId,
                             project,
-                            ChatGroupEntity.KIND_GROUP,
+                            TopicEntity.KIND_TOPIC,
                             false,
-                            "群" + groupId));
+                            "群" + topicId));
         }
         Long changedId = TestIds.next();
         groupMemories.writeByAgent(project, changedId, "- 结论：先做邮箱登录");
@@ -439,7 +439,7 @@ class ProjectMemoryDiscoveryServiceTest {
                 changedId,
                 "older-version",
                 Instant.now().minus(Duration.ofMinutes(INTERVAL_MINUTES + 1)));
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(invocation -> scannedPage(unchanged, invocation.getArgument(0)))
                 .thenAnswer(
                         invocation ->
@@ -448,7 +448,7 @@ class ProjectMemoryDiscoveryServiceTest {
                                                 group(
                                                         changedId,
                                                         project,
-                                                        ChatGroupEntity.KIND_GROUP,
+                                                        TopicEntity.KIND_TOPIC,
                                                         false,
                                                         "群" + changedId)),
                                         invocation.getArgument(0)));
@@ -464,7 +464,7 @@ class ProjectMemoryDiscoveryServiceTest {
     void fullQueueSkipsThisRoundWithoutFailingTheScan() {
         Long project = TestIds.next(), group = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        when(chatGroups.selectList(any()))
+        when(chatTopics.selectList(any()))
                 .thenAnswer(
                         invocation ->
                                 scannedPage(
@@ -472,7 +472,7 @@ class ProjectMemoryDiscoveryServiceTest {
                                                 group(
                                                         group,
                                                         project,
-                                                        ChatGroupEntity.KIND_GROUP,
+                                                        TopicEntity.KIND_TOPIC,
                                                         false,
                                                         "研发讨论")),
                                         invocation.getArgument(0)));
@@ -488,27 +488,27 @@ class ProjectMemoryDiscoveryServiceTest {
     }
 
     /**
-     * 扫描分页用真实生成的 MappedStatement 执行一次 BoundSql 解析：查询只限定群聊行，
-     * 不再限定默认群，避免只测到桩的返回值而漏掉查询条件。
+     * 扫描分页用真实生成的 MappedStatement 执行一次 BoundSql 解析：查询只限定Topic行，
+     * 不再限定默认 Topic，避免只测到桩的返回值而漏掉查询条件。
      */
-    private static List<ChatGroupEntity> scannedPage(
-            List<ChatGroupEntity> page, Wrapper<ChatGroupEntity> wrapper) {
+    private static List<TopicEntity> scannedPage(
+            List<TopicEntity> page, Wrapper<TopicEntity> wrapper) {
         BoundSql sql =
                 mapperConfiguration
-                        .getMappedStatement(ChatGroupMapper.class.getName() + ".selectList")
+                        .getMappedStatement(TopicMapper.class.getName() + ".selectList")
                         .getBoundSql(Map.of("ew", wrapper));
-        assertThat(sql.getSql()).contains("chat_groups");
-        // 只看 WHERE 条件：SELECT 列里本来就有 default_group 字段。
+        assertThat(sql.getSql()).contains("topics");
+        // 只看 WHERE 条件：SELECT 列里本来就有 default_topic 字段。
         String where = sql.getSql().substring(sql.getSql().indexOf("WHERE"));
-        assertThat(where).contains("kind = ?").doesNotContain("default_group");
+        assertThat(where).contains("kind = ?").doesNotContain("default_topic");
         assertThat(((AbstractWrapper<?, ?, ?>) wrapper).getParamNameValuePairs().values())
-                .contains(ChatGroupEntity.KIND_GROUP);
+                .contains(TopicEntity.KIND_TOPIC);
         return page;
     }
 
     private ProjectMemoryDiscoveryService scheduled(Executor executor) {
         return new ProjectMemoryDiscoveryService(
-                chatGroups,
+                chatTopics,
                 groupMemories,
                 projectMemories,
                 chat,
@@ -519,11 +519,11 @@ class ProjectMemoryDiscoveryServiceTest {
                 document);
     }
 
-    private void defaultGroupWithAgent(Long project, Long group, Long agent, String groupName) {
-        ChatGroupEntity defaultGroup =
-                group(group, project, ChatGroupEntity.KIND_GROUP, true, groupName);
-        when(chatGroups.selectById(group)).thenReturn(defaultGroup);
-        when(chatGroups.selectOne(any())).thenReturn(defaultGroup);
+    private void defaultTopicWithAgent(Long project, Long group, Long agent, String groupName) {
+        TopicEntity defaultTopic =
+                group(group, project, TopicEntity.KIND_TOPIC, true, groupName);
+        when(chatTopics.selectById(group)).thenReturn(defaultTopic);
+        when(chatTopics.selectOne(any())).thenReturn(defaultTopic);
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(group)).thenReturn(List.of(agent));
@@ -544,13 +544,13 @@ class ProjectMemoryDiscoveryServiceTest {
         return properties;
     }
 
-    private ChatGroupEntity group(
-            Long groupId, Long projectId, String kind, boolean defaultGroup, String name) {
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    private TopicEntity group(
+            Long topicId, Long projectId, String kind, boolean defaultTopic, String name) {
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         group.setKind(kind);
-        group.setDefaultGroup(defaultGroup);
+        group.setDefaultTopic(defaultTopic);
         group.setName(name);
         return group;
     }

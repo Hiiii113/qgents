@@ -12,7 +12,7 @@ import java.net.URI;
 import java.util.Base64;
 
 /**
- * 按需读取群聊附件：文本和代码分段返回，图片暂存到当前 Agent 会话。
+ * 按需读取Topic附件：文本和代码分段返回，图片暂存到当前 Agent 会话。
  */
 public class ReadAttachmentTool {
     public static final int TEXT_CHUNK_BYTES = 64 * 1024;

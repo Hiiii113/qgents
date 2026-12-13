@@ -5,16 +5,16 @@ import static org.mockito.Mockito.*;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.chat.dto.Mention;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.support.TestIds;
 
 class UserMentionListenerTest {
     private final MessageMapper messages = mock(MessageMapper.class);
-    private final ChatGroupMapper groups = mock(ChatGroupMapper.class);
+    private final TopicMapper groups = mock(TopicMapper.class);
     private final MessageService service = mock(MessageService.class);
     private final UserMentionListener listener = new UserMentionListener(messages, groups, service);
 
@@ -23,10 +23,10 @@ class UserMentionListenerTest {
         var event =
                 event(List.of(mention("USER", TestIds.next()), mention("AGENT", TestIds.next())));
         var message = new MessageEntity();
-        var group = new ChatGroupEntity();
+        var group = new TopicEntity();
         group.setName("项目讨论");
         when(messages.selectById(event.messageId())).thenReturn(message);
-        when(groups.selectById(event.groupId())).thenReturn(group);
+        when(groups.selectById(event.topicId())).thenReturn(group);
         when(service.extractTextPreview(message)).thenReturn("看一下这个需求");
 
         listener.onMessageSent(event);

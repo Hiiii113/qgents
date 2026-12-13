@@ -13,7 +13,7 @@ import qg.qgent.support.TestIds;
 
 class ChatHistoryServiceTest {
     private final MessageMapper messages = mock(MessageMapper.class);
-    private final GroupService groups = mock(GroupService.class);
+    private final TopicService groups = mock(TopicService.class);
     private final ChatHistoryService service =
             new ChatHistoryService(messages, groups, new ObjectMapper());
 
@@ -22,7 +22,7 @@ class ChatHistoryServiceTest {
         Long group = TestIds.next();
         MessageEntity message = new MessageEntity();
         message.setId(TestIds.next());
-        message.setGroupId(group);
+        message.setTopicId(group);
         message.setMessageType("CODE");
         message.setContent("{\"language\":\"java\",\"code\":\"return 42;\"}");
         when(messages.selectById(message.getId())).thenReturn(message);
@@ -54,7 +54,7 @@ class ChatHistoryServiceTest {
         Long id = TestIds.next(), original = TestIds.next();
         MessageEntity message = new MessageEntity();
         message.setId(id);
-        message.setGroupId(group);
+        message.setTopicId(group);
         message.setReplyToMessageId(original);
         message.setMessageType("TEXT");
         message.setContent("{\"text\":\"" + "需求".repeat(500) + "\"}");
@@ -63,7 +63,7 @@ class ChatHistoryServiceTest {
         assertThat(result.getId()).isEqualTo(id.toString());
         assertThat(result.getReplyToId()).isEqualTo(original.toString());
         assertThat(result.getText()).isEqualTo("需求".repeat(500));
-        verify(groups).requireGroupMember(project, group, actor);
+        verify(groups).requireTopicMember(project, group, actor);
     }
 
     @Test
@@ -71,7 +71,7 @@ class ChatHistoryServiceTest {
         Long group = TestIds.next(), agentId = TestIds.next();
         MessageEntity message = new MessageEntity();
         message.setId(TestIds.next());
-        message.setGroupId(group);
+        message.setTopicId(group);
         message.setMessageType("TEXT");
         message.setSenderType("AGENT");
         message.setSenderAgentId(agentId);
@@ -90,14 +90,14 @@ class ChatHistoryServiceTest {
         Long id = TestIds.next();
         MessageEntity message = new MessageEntity();
         message.setId(id);
-        message.setGroupId(TestIds.next());
+        message.setTopicId(TestIds.next());
         message.setMessageType("TEXT");
         message.setContent("{not json");
         when(messages.selectById(id)).thenReturn(message);
 
         assertThatThrownBy(() ->
                         service.readChatMessage(
-                                TestIds.next(), TestIds.next(), message.getGroupId(), id))
+                                TestIds.next(), TestIds.next(), message.getTopicId(), id))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining(id.toString())
                 .hasCauseInstanceOf(Exception.class);
@@ -123,14 +123,14 @@ class ChatHistoryServiceTest {
 
         assertThat(complete.messages()).hasSize(3);
         assertThat(complete.truncated()).isFalse();
-        verify(groups, times(2)).requireGroupMember(project, group, actor);
+        verify(groups, times(2)).requireTopicMember(project, group, actor);
     }
 
     @Test
-    void messageFromAnotherGroupIsNotReturned() {
+    void messageFromAnotherTopicIsNotReturned() {
         Long id = TestIds.next();
         MessageEntity message = new MessageEntity();
-        message.setGroupId(TestIds.next());
+        message.setTopicId(TestIds.next());
         when(messages.selectById(id)).thenReturn(message);
         assertThatThrownBy(() ->
                         service.readChatMessage(TestIds.next(), TestIds.next(), TestIds.next(), id))
@@ -140,7 +140,7 @@ class ChatHistoryServiceTest {
     private MessageEntity message(Long id, Long group) {
         MessageEntity message = new MessageEntity();
         message.setId(id);
-        message.setGroupId(group);
+        message.setTopicId(group);
         message.setMessageType("TEXT");
         message.setSenderType("USER");
         message.setContent("{\"text\":\"命中\"}");

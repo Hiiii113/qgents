@@ -12,7 +12,7 @@ import java.util.Map;
 /**
  * 发送消息请求。
  * <p>
- * content 为按类型校验的结构化对象，如 {@code {"text":"..."}}；client_message_id 在同一群内唯一，
+ * content 为按类型校验的结构化对象，如 {@code {"text":"..."}}；client_message_id 在同一Topic 内唯一，
  * 断线重试命中时返回原消息。
  */
 @Data
@@ -41,8 +41,8 @@ public class MessageSendRequest {
     @Schema(description = "回复或引用的原消息 ID，必须属于同一群", type = "string")
     private Long replyToId;
 
-    // 客户端幂等 ID（≤128，可空），同一群内唯一。
+    // 客户端幂等 ID（≤128，可空），同一Topic 内唯一。
     @Size(max = 128)
-    @Schema(description = "客户端幂等 ID，同一群内唯一，断线重试返回原消息", maxLength = 128)
+    @Schema(description = "客户端幂等 ID，同一Topic 内唯一，断线重试返回原消息", maxLength = 128)
     private String clientMessageId;
 }

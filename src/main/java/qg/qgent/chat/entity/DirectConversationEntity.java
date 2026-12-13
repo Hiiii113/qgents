@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 /**
  * 私聊会话的参与者：两位，按类型（USER 在前）与 ID 升序规范化存储。
  * <p>
- * 主键就是会话所在的 chat_groups 行；同一项目同一对端由唯一键保证只有一条会话。
+ * 主键就是会话所在的 topics 行；同一项目同一对端由唯一键保证只有一条会话。
  */
 @Data
 @TableName("direct_conversations")
@@ -18,8 +18,8 @@ public class DirectConversationEntity {
     public static final String TYPE_USER = "USER";
     public static final String TYPE_AGENT = "AGENT";
 
-    @TableId(value = "group_id", type = IdType.INPUT)
-    private Long groupId;
+    @TableId(value = "topic_id", type = IdType.INPUT)
+    private Long topicId;
 
     private Long projectId;
     private String participantAType;

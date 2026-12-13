@@ -48,7 +48,7 @@ public class FrontendOpenApiConfiguration {
         if (path.contains("/integrations/github") || path.contains("/repositories"))
             return "GitHub App 与仓库导入";
         if (path.startsWith("/api/v1/notifications")) return "通知中心";
-        if (path.contains("/groups") || path.contains("/messages") || path.contains("/attachments"))
+        if (path.contains("/topics") || path.contains("/messages") || path.contains("/attachments"))
             return "群组与消息";
         if (path.contains("/skills")) return "共享 Skill";
         if (path.contains("/memories")) return "共享 Memory";

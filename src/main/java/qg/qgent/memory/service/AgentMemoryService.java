@@ -6,7 +6,7 @@ import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.storage.ProjectDirectoryService;
 
 /**
- * Agent 私有记忆：每个 Agent 在项目目录下只有一篇，它所在的各个群共享这一篇，只能由它自己维护。
+ * Agent 私有记忆：每个 Agent 在项目目录下只有一篇，它所在的各个 Topic共享这一篇，只能由它自己维护。
  * <p>
  * 写入持有项目行锁：同一 Agent 在两个群并发改时，两次读改写串行执行，后一次能读到前一次的结果。
  */

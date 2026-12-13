@@ -20,15 +20,27 @@ import java.util.Map;
 public class AgentCancellationController {
     private final AgentRunService runs;
 
-    @PostMapping("/api/v1/projects/{projectId}/groups/{groupId}/messages/{messageId}/cancel-agent")
+    @PostMapping("/api/v1/projects/{projectId}/topics/{topicId}/messages/{messageId}/cancel-agent")
     public ApiResponse<?> cancel(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long groupId,
+        @PathVariable Long topicId,
         @PathVariable Long messageId,
         HttpServletRequest request) {
         return ApiResponse.ok(
-            Map.of("cancelledRuns", runs.cancel(actor, projectId, groupId, messageId)),
+            Map.of("cancelledRuns", runs.cancel(actor, projectId, topicId, messageId)),
+            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+    }
+
+    @PostMapping("/api/v1/projects/{projectId}/topics/{topicId}/agents/{agentId}/cancel")
+    public ApiResponse<?> cancelAgent(
+        @AuthenticationPrincipal Long actor,
+        @PathVariable Long projectId,
+        @PathVariable Long topicId,
+        @PathVariable Long agentId,
+        HttpServletRequest request) {
+        return ApiResponse.ok(
+            Map.of("cancelledRuns", runs.cancelTopicAgent(actor, projectId, topicId, agentId)),
             (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
     }
 }

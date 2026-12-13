@@ -23,7 +23,7 @@ public class AgentRunSnapshot {
     private String rootRunId;
 
     private String projectId;
-    private String groupId;
+    private String topicId;
     private String agentId;
     private String triggerMessageId;
 

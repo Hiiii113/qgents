@@ -27,10 +27,10 @@ import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.chat.dto.Mention;
 import qg.qgent.chat.dto.MessageResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.event.MessageSentEvent;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.ApiException;
@@ -40,7 +40,7 @@ import qg.qgent.support.TestIds;
 import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 
-/** 群聊消息的发送、引用与 Agent 身份验证。 */
+/** Topic消息的发送、引用与 Agent 身份验证。 */
 class MessageServiceTest {
 
     @BeforeEach
@@ -49,10 +49,10 @@ class MessageServiceTest {
     }
 
     private static void initializeMybatisMetadata() {
-        if (TableInfoHelper.getTableInfo(ChatGroupEntity.class) == null) {
+        if (TableInfoHelper.getTableInfo(TopicEntity.class) == null) {
             TableInfoHelper.initTableInfo(
                     new MapperBuilderAssistant(new MybatisConfiguration(), "MessageServiceTest"),
-                    ChatGroupEntity.class);
+                    TopicEntity.class);
         }
         if (TableInfoHelper.getTableInfo(MessageEntity.class) == null) {
             TableInfoHelper.initTableInfo(
@@ -62,22 +62,22 @@ class MessageServiceTest {
     }
 
     @Test
-    void agentCannotReplyInGroupItHasNotJoined() {
-        Long groupId = TestIds.next(), agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    void agentCannotReplyInTopicItHasNotJoined() {
+        Long topicId = TestIds.next(), agentId = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(TestIds.next());
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        GroupService groupService = mock(GroupService.class);
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicService groupService = mock(TopicService.class);
         when(groups.selectOne(any())).thenReturn(group);
         doThrow(
                         new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
-                                "AGENT_NOT_IN_GROUP",
-                                "Agent 未加入当前群聊"))
+                                "AGENT_NOT_IN_TOPIC",
+                                "Agent 未加入当前Topic"))
                 .when(groupService)
-                .requireGroupAgent(groupId, agentId);
+                .requireTopicAgent(topicId, agentId);
         MessageService service =
                 new MessageService(
                         messages,
@@ -94,25 +94,25 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
-        assertThatThrownBy(() -> service.sendAsAgent(agentId, groupId, new MessageSendRequest()))
+        assertThatThrownBy(() -> service.sendAsAgent(agentId, topicId, new MessageSendRequest()))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_GROUP"));
+                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_TOPIC"));
         verifyNoInteractions(messages);
     }
 
     @Test
-    void replyInAnotherProjectsGroupFailsBeforeWriting() {
-        Long groupId = TestIds.next();
+    void replyInAnotherProjectsTopicFailsBeforeWriting() {
+        Long topicId = TestIds.next();
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
+        TopicMapper groups = mock(TopicMapper.class);
         MessageService service =
                 new MessageService(
                         messages,
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -124,34 +124,34 @@ class MessageServiceTest {
                         mock(ApplicationEventPublisher.class));
 
         assertThatThrownBy(() ->
-                        service.sendAsAgent(TestIds.next(), groupId, new MessageSendRequest()))
+                        service.sendAsAgent(TestIds.next(), topicId, new MessageSendRequest()))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("GROUP_NOT_FOUND"));
+                        error -> assertThat(error.code()).isEqualTo("TOPIC_NOT_FOUND"));
         verifyNoInteractions(messages);
     }
 
     @Test
-    void mentioningAgentOutsideTheGroupIsRejectedBeforeSaving() {
+    void mentioningAgentOutsideTheTopicIsRejectedBeforeSaving() {
         Long projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 actor = TestIds.next(),
                 agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        GroupService groupService = mock(GroupService.class);
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicService groupService = mock(TopicService.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         when(groups.selectOne(any())).thenReturn(group);
         doThrow(
                         new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
-                                "AGENT_NOT_IN_GROUP",
-                                "Agent 未加入当前群聊"))
+                                "AGENT_NOT_IN_TOPIC",
+                                "Agent 未加入当前Topic"))
                 .when(groupService)
-                .requireActiveGroupAgent(projectId, groupId, agentId);
+                .requireActiveTopicAgent(projectId, topicId, agentId);
         MessageService service =
                 new MessageService(
                         messages,
@@ -176,10 +176,10 @@ class MessageServiceTest {
         agent.setId(agentId);
         request.setMentions(List.of(agent));
 
-        assertThatThrownBy(() -> service.send(actor, projectId, groupId, request))
+        assertThatThrownBy(() -> service.send(actor, projectId, topicId, request))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_GROUP"));
+                        error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_TOPIC"));
         verify(messages, never()).insert(any(MessageEntity.class));
         verifyNoInteractions(publisher);
     }
@@ -187,15 +187,15 @@ class MessageServiceTest {
     @Test
     void mentioningDisabledAgentIsRejectedBeforeSaving() {
         Long projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 actor = TestIds.next(),
                 agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        GroupService groupService = mock(GroupService.class);
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicService groupService = mock(TopicService.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         when(groups.selectOne(any())).thenReturn(group);
         doThrow(
@@ -204,7 +204,7 @@ class MessageServiceTest {
                                 "AGENT_NOT_ACTIVE",
                                 "Agent 未启用或不属于本项目"))
                 .when(groupService)
-                .requireActiveGroupAgent(projectId, groupId, agentId);
+                .requireActiveTopicAgent(projectId, topicId, agentId);
         MessageService service =
                 new MessageService(
                         messages,
@@ -229,7 +229,7 @@ class MessageServiceTest {
         agent.setId(agentId);
         request.setMentions(List.of(agent));
 
-        assertThatThrownBy(() -> service.send(actor, projectId, groupId, request))
+        assertThatThrownBy(() -> service.send(actor, projectId, topicId, request))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("AGENT_NOT_ACTIVE"));
@@ -240,10 +240,10 @@ class MessageServiceTest {
     @Test
     void agentReplyCarriesItsOwnIdentityAndStructuredSender() {
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
         Long agentId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         AgentEntity agent = new AgentEntity();
         agent.setId(agentId);
@@ -251,9 +251,9 @@ class MessageServiceTest {
         AgentMapper agentMapper = mock(AgentMapper.class);
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent));
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
+        TopicMapper groups = mock(TopicMapper.class);
         when(groups.selectOne(any())).thenReturn(group);
-        when(messages.nextSequence(groupId)).thenReturn(1L);
+        when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
                 .thenAnswer(invocation -> {
@@ -268,7 +268,7 @@ class MessageServiceTest {
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -282,7 +282,7 @@ class MessageServiceTest {
         request.setType("TEXT");
         request.setContent(Map.of("text", "任务更新"));
 
-        MessageResponse response = service.sendAsAgent(agentId, groupId, request);
+        MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
         ArgumentCaptor<MessageEntity> captured = ArgumentCaptor.forClass(MessageEntity.class);
         verify(messages).insert(captured.capture());
@@ -297,15 +297,15 @@ class MessageServiceTest {
     @ValueSource(booleans = {true, false})
     void userMessageRetryDoesNotRepeatAgentOrUserMentionEvents(boolean originallyMentioned) {
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
         Long actor = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
+        TopicMapper groups = mock(TopicMapper.class);
         when(groups.selectOne(any())).thenReturn(group);
-        when(messages.nextSequence(groupId)).thenReturn(1L);
+        when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> stored = new AtomicReference<>();
         when(messages.selectOne(any())).thenAnswer(invocation -> stored.get());
         when(messages.insert(any(MessageEntity.class)))
@@ -322,7 +322,7 @@ class MessageServiceTest {
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -342,10 +342,10 @@ class MessageServiceTest {
         request.setMentions(originallyMentioned ? List.of(agent, user) : List.of());
         request.setClientMessageId("message-" + TestIds.next());
 
-        MessageResponse first = service.send(actor, projectId, groupId, request);
-        MessageResponse second = service.send(actor, projectId, groupId, request);
+        MessageResponse first = service.send(actor, projectId, topicId, request);
+        MessageResponse second = service.send(actor, projectId, topicId, request);
         request.setMentions(List.of(agent));
-        MessageResponse changedRetry = service.send(actor, projectId, groupId, request);
+        MessageResponse changedRetry = service.send(actor, projectId, topicId, request);
 
         assertThat(second.getId()).isEqualTo(first.getId());
         assertThat(changedRetry.getId()).isEqualTo(first.getId());
@@ -360,8 +360,9 @@ class MessageServiceTest {
                 new MessageSentEvent(
                         actor,
                         projectId,
-                        groupId,
+                        topicId,
                         Long.valueOf(first.getId()),
+                        first.getSequence(),
                         List.of(agent, user));
         verify(publisher).publishEvent(event);
         verifyNoMoreInteractions(publisher);
@@ -370,22 +371,22 @@ class MessageServiceTest {
     @Test
     void duplicateInsertReturnsExistingMessageWithoutMentionEvent() {
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        Long topicId = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         MessageEntity existing = new MessageEntity();
         existing.setId(TestIds.next());
-        existing.setGroupId(groupId);
+        existing.setTopicId(topicId);
         existing.setSequenceNo(1L);
         existing.setMessageType("TEXT");
         existing.setContent("{\"text\":\"原消息\"}");
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
+        TopicMapper groups = mock(TopicMapper.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         when(groups.selectOne(any())).thenReturn(group);
         when(messages.selectOne(any())).thenReturn(null, existing);
-        when(messages.nextSequence(groupId)).thenReturn(2L);
+        when(messages.nextSequence(topicId)).thenReturn(2L);
         when(messages.insert(any(MessageEntity.class)))
                 .thenThrow(new DuplicateKeyException("duplicate"));
         MessageService service =
@@ -394,7 +395,7 @@ class MessageServiceTest {
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -411,7 +412,7 @@ class MessageServiceTest {
         Mention agent = new Mention();
         request.setMentions(List.of(agent));
 
-        MessageResponse response = service.send(TestIds.next(), projectId, groupId, request);
+        MessageResponse response = service.send(TestIds.next(), projectId, topicId, request);
 
         assertThat(response.getId()).isEqualTo(existing.getId().toString());
         verifyNoInteractions(publisher);
@@ -420,14 +421,14 @@ class MessageServiceTest {
     @Test
     void replyStoresOnlyTextAndOriginalMessageId() {
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        ChatGroupEntity group = new ChatGroupEntity();
-        Long groupId = TestIds.next();
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicEntity group = new TopicEntity();
+        Long topicId = TestIds.next();
         Long agentId = TestIds.next();
-        group.setId(groupId);
+        group.setId(topicId);
         group.setProjectId(TestIds.next());
         when(groups.selectOne(any())).thenReturn(group);
-        when(messages.nextSequence(groupId)).thenReturn(1L);
+        when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
                 .thenAnswer(invocation -> {
@@ -442,7 +443,7 @@ class MessageServiceTest {
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -458,10 +459,10 @@ class MessageServiceTest {
         request.setContent(Map.of("text", "这里回复正文"));
         request.setReplyToId(TestIds.next());
         MessageEntity quoted = new MessageEntity();
-        quoted.setGroupId(groupId);
+        quoted.setTopicId(topicId);
         when(messages.selectById(request.getReplyToId())).thenReturn(quoted);
 
-        MessageResponse response = service.sendAsAgent(agentId, groupId, request);
+        MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
         ArgumentCaptor<MessageEntity> captured = ArgumentCaptor.forClass(MessageEntity.class);
         verify(messages).insert(captured.capture());
@@ -475,14 +476,14 @@ class MessageServiceTest {
     @Test
     void plainJsonTextIsNotInterpretedAsAnExecutionEnvelope() {
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        ChatGroupEntity group = new ChatGroupEntity();
-        Long groupId = TestIds.next();
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicEntity group = new TopicEntity();
+        Long topicId = TestIds.next();
         Long agentId = TestIds.next();
-        group.setId(groupId);
+        group.setId(topicId);
         group.setProjectId(TestIds.next());
         when(groups.selectOne(any())).thenReturn(group);
-        when(messages.nextSequence(groupId)).thenReturn(1L);
+        when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
                 .thenAnswer(invocation -> {
@@ -497,7 +498,7 @@ class MessageServiceTest {
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -515,7 +516,7 @@ class MessageServiceTest {
                         "text",
                         "{\"quotedMessageId\":\"example\",\"quotedText\":\"text\",\"replyText\":\"reply\"}"));
 
-        MessageResponse response = service.sendAsAgent(agentId, groupId, request);
+        MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
         assertThat(response.getContent()).isEqualTo(request.getContent());
         assertThat(response.getReplyToId()).isNull();
@@ -524,18 +525,18 @@ class MessageServiceTest {
     @Test
     void incrementalMessagesAreReadAfterCursorInAscendingOrder() {
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
+        Long topicId = TestIds.next();
         Long actor = TestIds.next();
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        GroupService groupService = mock(GroupService.class);
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        TopicMapper groups = mock(TopicMapper.class);
+        TopicService groupService = mock(TopicService.class);
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
-        when(groups.selectById(groupId)).thenReturn(group);
-        MessageEntity first = message(groupId, 11L, "第一条");
-        MessageEntity second = message(groupId, 12L, "第二条");
-        when(messages.selectAfterSequence(groupId, 10L, 3)).thenReturn(List.of(first, second));
+        when(groups.selectById(topicId)).thenReturn(group);
+        MessageEntity first = message(topicId, 11L, "第一条");
+        MessageEntity second = message(topicId, 12L, "第二条");
+        when(messages.selectAfterSequence(topicId, 10L, 3)).thenReturn(List.of(first, second));
 
         MessageService service =
                 new MessageService(
@@ -554,33 +555,33 @@ class MessageServiceTest {
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
 
-        var page = service.listAfterSequence(actor, projectId, groupId, 10L, 2);
+        var page = service.listAfterSequence(actor, projectId, topicId, 10L, 2);
 
         assertThat(page.getData())
                 .extracting(MessageResponse::getSequence)
                 .containsExactly(11L, 12L);
         assertThat(page.getPage().isHasMore()).isFalse();
-        verify(groupService).requireChatGroup(projectId, groupId, actor);
-        verify(messages).selectAfterSequence(groupId, 10L, 3);
+        verify(groupService).requireTopic(projectId, topicId, actor);
+        verify(messages).selectAfterSequence(topicId, 10L, 3);
     }
 
     @Test
     void incrementalMessagesRejectNegativeCursorBeforeQuery() {
         Long projectId = TestIds.next();
-        Long groupId = TestIds.next();
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+        Long topicId = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
-        ChatGroupMapper groups = mock(ChatGroupMapper.class);
-        when(groups.selectById(groupId)).thenReturn(group);
+        TopicMapper groups = mock(TopicMapper.class);
+        when(groups.selectById(topicId)).thenReturn(group);
         MessageService service =
                 new MessageService(
                         messages,
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -592,7 +593,7 @@ class MessageServiceTest {
                         mock(ApplicationEventPublisher.class));
 
         assertThatThrownBy(() ->
-                        service.listAfterSequence(TestIds.next(), projectId, groupId, -1, 100))
+                        service.listAfterSequence(TestIds.next(), projectId, topicId, -1, 100))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("INVALID_MESSAGE_CURSOR"));
@@ -600,18 +601,18 @@ class MessageServiceTest {
     }
 
     @Test
-    void historyPageBatchesPreviewsAndBindsCursorToGroup() {
-        Long projectId = TestIds.next(), groupId = TestIds.next(), actor = TestIds.next();
+    void historyPageBatchesPreviewsAndBindsCursorToTopic() {
+        Long projectId = TestIds.next(), topicId = TestIds.next(), actor = TestIds.next();
         MessageMapper messages = mock(MessageMapper.class);
-        GroupService groupService = mock(GroupService.class);
+        TopicService groupService = mock(TopicService.class);
         UserMapper users = mock(UserMapper.class);
         AttachmentService attachments = mock(AttachmentService.class);
-        MessageEntity first = message(groupId, 12L, "第二条");
+        MessageEntity first = message(topicId, 12L, "第二条");
         first.setAuthorUserId(actor);
-        MessageEntity image = message(groupId, 11L, "");
+        MessageEntity image = message(topicId, 11L, "");
         image.setMessageType("IMAGE");
         image.setContent("{\"attachmentId\":\"9\"}");
-        MessageEntity last = message(groupId, 10L, "第一条");
+        MessageEntity last = message(topicId, 10L, "第一条");
         when(messages.selectList(any())).thenReturn(List.of(first, image, last));
         UserEntity user = new UserEntity();
         user.setId(actor);
@@ -628,7 +629,7 @@ class MessageServiceTest {
         MessageService service =
                 new MessageService(
                         messages,
-                        mock(ChatGroupMapper.class),
+                        mock(TopicMapper.class),
                         mock(DirectConversationMapper.class),
                         users,
                         groupService,
@@ -638,7 +639,7 @@ class MessageServiceTest {
                         views,
                         mock(ApplicationEventPublisher.class));
 
-        var page = service.list(actor, projectId, groupId, null, 2);
+        var page = service.list(actor, projectId, topicId, null, 2);
 
         assertThat(page.getData())
                 .extracting(MessageResponse::getSequence)
@@ -650,7 +651,7 @@ class MessageServiceTest {
                 .containsEntry("previewType", "IMAGE");
         verify(attachments).messagePreviews(projectId, java.util.Set.of("9"));
         // 游标绑定群：同一群可续页，换一个群按无效游标拒绝
-        service.list(actor, projectId, groupId, page.getPage().getNextCursor(), 2);
+        service.list(actor, projectId, topicId, page.getPage().getNextCursor(), 2);
         assertThatThrownBy(() ->
                         service.list(
                                 actor,
@@ -661,16 +662,113 @@ class MessageServiceTest {
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("INVALID_CURSOR"));
-        assertThatThrownBy(() -> service.list(actor, projectId, groupId, null, 0))
+        assertThatThrownBy(() -> service.list(actor, projectId, topicId, null, 0))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("INVALID_PAGE_LIMIT"));
     }
 
-    private MessageEntity message(Long groupId, long sequence, String text) {
+    @Test
+    void agentMessageWithMentionsValidatesAgentsPublishesEventAndNotifiesUsersAsAgent() {
+        Long projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                initiatingUserId = TestIds.next(),
+                senderAgentId = TestIds.next(),
+                targetAgentId = TestIds.next();
+        TopicEntity topic = new TopicEntity();
+        topic.setId(topicId);
+        topic.setProjectId(projectId);
+        topic.setName("登录联调");
+        topic.setCreatedBy(initiatingUserId);
+        TopicMapper groupMapper = mock(TopicMapper.class);
+        when(groupMapper.selectOne(any())).thenReturn(topic);
+        MessageMapper messages = mock(MessageMapper.class);
+        when(messages.nextSequence(topicId)).thenReturn(5L, 6L);
+        doAnswer(invocation -> {
+                    MessageEntity entity = invocation.getArgument(0);
+                    entity.setId(TestIds.next());
+                    return 1;
+                })
+                .when(messages)
+                .insert(any(MessageEntity.class));
+        TopicService groupService = mock(TopicService.class);
+        UserMapper users = mock(UserMapper.class);
+        AgentMapper agentMapper = mock(AgentMapper.class);
+        qg.qgent.agent.entity.AgentEntity backend = new qg.qgent.agent.entity.AgentEntity();
+        backend.setId(senderAgentId);
+        backend.setName("后端 Agent");
+        when(agentMapper.selectBatchIds(any())).thenReturn(List.of(backend));
+        when(agentMapper.selectById(senderAgentId)).thenReturn(backend);
+        NotificationService notifications = mock(NotificationService.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        MessageViews views =
+                new MessageViews(users, agentMapper, mock(AttachmentService.class), new ObjectMapper());
+        MessageService service =
+                new MessageService(
+                        messages,
+                        groupMapper,
+                        mock(DirectConversationMapper.class),
+                        users,
+                        groupService,
+                        new ObjectMapper(),
+                        mock(EventService.class),
+                        notifications,
+                        views,
+                        publisher);
+
+        Mention userMention = new Mention();
+        userMention.setType("USER");
+        userMention.setId(initiatingUserId);
+        Mention agentMention = new Mention();
+        agentMention.setType("AGENT");
+        agentMention.setId(targetAgentId);
+        MessageSendRequest withMentions = new MessageSendRequest();
+        withMentions.setType("TEXT");
+        withMentions.setContent(Map.of("text", "接口已就绪，请联调"));
+        withMentions.setMentions(List.of(userMention, agentMention));
+
+        MessageResponse sent =
+                service.sendAsAgent(senderAgentId, topicId, initiatingUserId, withMentions);
+
+        assertThat(sent.getSenderType()).isEqualTo("AGENT");
+        assertThat(sent.getSenderId()).isEqualTo(senderAgentId.toString());
+        verify(groupService).requireActiveTopicAgent(projectId, topicId, targetAgentId);
+        MessageSentEvent expectedEvent =
+                new MessageSentEvent(
+                        initiatingUserId,
+                        projectId,
+                        topicId,
+                        Long.valueOf(sent.getId()),
+                        5L,
+                        "AGENT",
+                        senderAgentId,
+                        List.of(userMention, agentMention));
+        verify(publisher).publishEvent(expectedEvent);
+
+        service.notifyMentionedUsersAfterCommit(expectedEvent, "登录联调", "接口已就绪，请联调");
+        verify(notifications)
+                .notify(
+                        initiatingUserId,
+                        projectId,
+                        topicId,
+                        "MESSAGE_MENTION",
+                        "有人在Topic中提到了你",
+                        "后端 Agent 在 Topic「登录联调」中提到了你：接口已就绪，请联调",
+                        sent.getId());
+        verify(users, never()).selectById(senderAgentId);
+
+        // 无提及的 Agent 主动发言不发布提及事件
+        MessageSendRequest plain = new MessageSendRequest();
+        plain.setType("TEXT");
+        plain.setContent(Map.of("text", "普通同步"));
+        service.sendAsAgent(senderAgentId, topicId, initiatingUserId, plain);
+        verifyNoMoreInteractions(publisher);
+    }
+
+    private MessageEntity message(Long topicId, long sequence, String text) {
         MessageEntity entity = new MessageEntity();
         entity.setId(TestIds.next());
-        entity.setGroupId(groupId);
+        entity.setTopicId(topicId);
         entity.setSequenceNo(sequence);
         entity.setMessageType("TEXT");
         entity.setContent("{\"text\":\"" + text + "\"}");

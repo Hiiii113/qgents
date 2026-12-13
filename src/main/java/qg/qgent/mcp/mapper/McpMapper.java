@@ -5,7 +5,6 @@ import org.apache.ibatis.annotations.Param;
 import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.mcp.entity.McpServer.Scope;
 
 import java.time.Instant;
 import java.util.List;
@@ -32,8 +31,8 @@ public interface McpMapper {
      * 新建连接并返回数据库生成的自增 ID。MyBatis 的生成键需要可写的参数对象，
      * 因此用内部草稿对象承接 {@code useGeneratedKeys} 的结果。
      */
-    default long create(long projectId, String name, String endpoint, Scope scope, AuthMode authMode) {
-        var draft = new McpServerDraft(projectId, name, endpoint, scope.name(), authMode.name());
+    default long create(long projectId, String name, String endpoint, AuthMode authMode) {
+        var draft = new McpServerDraft(projectId, name, endpoint, authMode.name());
         insertServer(draft);
         return draft.getId();
     }
@@ -48,20 +47,19 @@ public interface McpMapper {
 
     Optional<McpCredential> credential(
         @Param("serverId") long serverId,
-        @Param("owner") Long owner,
         @Param("lock") boolean lock);
 
     Optional<McpCredential> lockCredential(@Param("id") long id);
 
     /**
-     * 确保凭证行存在（共享连接占 0 槽位，个人连接占用户槽位），再在事务内加锁读取。
+     * 确保凭证行存在，再在事务内加锁读取。
      */
-    default McpCredential ensureCredential(long serverId, Long owner) {
-        insertCredential(serverId, owner);
-        return credential(serverId, owner, true).orElseThrow();
+    default McpCredential ensureCredential(long serverId) {
+        insertCredential(serverId);
+        return credential(serverId, true).orElseThrow();
     }
 
-    int insertCredential(@Param("serverId") long serverId, @Param("owner") Long owner);
+    int insertCredential(@Param("serverId") long serverId);
 
     int saveCredential(
         @Param("id") long id,
@@ -89,12 +87,10 @@ public interface McpMapper {
 
     List<McpServer> assignedServers(
         @Param("projectId") long projectId,
-        @Param("agentId") long agentId,
-        @Param("actor") long actor);
+        @Param("agentId") long agentId);
 
     Optional<McpCredential> assignedCredential(
         @Param("serverId") long serverId,
-        @Param("owner") Long owner,
         @Param("agentId") long agentId);
 
     /**
@@ -105,14 +101,12 @@ public interface McpMapper {
         private final long projectId;
         private final String name;
         private final String endpoint;
-        private final String scope;
         private final String authMode;
 
-        McpServerDraft(long projectId, String name, String endpoint, String scope, String authMode) {
+        McpServerDraft(long projectId, String name, String endpoint, String authMode) {
             this.projectId = projectId;
             this.name = name;
             this.endpoint = endpoint;
-            this.scope = scope;
             this.authMode = authMode;
         }
 
@@ -134,10 +128,6 @@ public interface McpMapper {
 
         public String getEndpoint() {
             return endpoint;
-        }
-
-        public String getScope() {
-            return scope;
         }
 
         public String getAuthMode() {

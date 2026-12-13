@@ -4,11 +4,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.dto.TopicMemberResponse;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.GroupMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.service.SkillService;
@@ -21,9 +22,9 @@ import java.util.List;
  * 一次运行开始时模型看到的全部文字：系统提示词与带标签的群上下文正文。
  * <p>
  * 主运行与它派发的子 Agent 共用同一套渲染，区别只在 {@link Scope}：主运行代表 Agent 在群里回复，
- * 因此带群名、群 ID 和近期消息；子 Agent 只拿到与任务相关的记忆和 Skill 目录。
+ * 因此带群名、Topic ID 和近期消息；子 Agent 只拿到与任务相关的记忆和 Skill 目录。
  * 上下文把跨运行稳定的背景（项目记忆、Agent 私有记忆、Skill 目录）放在最前，动态内容（会话头部、
- * 群记忆快照、近期消息、当前任务）放在后面，让相同项目与 Agent 的多次运行共享稳定前缀。
+ * Topic 记忆快照、近期消息、当前任务）放在后面，让相同项目与 Agent 的多次运行共享稳定前缀。
  * 各领域已完成权限过滤的数据在这里组装，不实现领域检索或内容管理。
  */
 @Service
@@ -51,23 +52,17 @@ public class BriefingService {
             + "需要某个已导入仓库的代码时用 prepare_workspace 按需准备 worktree，重复准备会复用已有工作树；"
             + "创建 Workspace 或准备仓库都不会自动 commit、push 或创建 PR，这些只按用户具体任务要求执行。";
 
-    private static final String GROUP_MEMORY_RULES =
-        "当前群记忆由后台根据群消息自动提炼，上下文中的是最近一次提炼结果；你可以在本群直接读取和修正它。"
-            + "修改前先调用 read_memory(scope=group) 读取最新正文；局部增删改用 edit_memory(scope=group)，"
-            + "只有整篇重写或首次创建才用 write_memory(scope=group)。用户指出群记忆记错时直接按用户说法改正，不要等后台。"
-            + "群记忆固定使用三个二级分区：## 群内决策与规范（每条带 [YYYY-MM-DD]，新决策直接覆盖旧决策）、"
+    private static final String TOPIC_MEMORY_RULES =
+        "当前Topic 记忆由后台根据Topic 消息自动提炼，上下文中的是最近一次提炼结果；你可以在本 Topic直接读取和修正它。"
+            + "修改前先调用 read_memory(scope=topic) 读取最新正文；局部增删改用 edit_memory(scope=topic)，"
+            + "只有整篇重写或首次创建才用 write_memory(scope=topic)。用户指出Topic 记忆记错时直接按用户说法改正，不要等后台。"
+            + "Topic 记忆固定使用三个二级分区：## Topic 内决策与规范（每条带 [YYYY-MM-DD]，新决策直接覆盖旧决策）、"
             + "## 成员要求与偏好（每条带 [YYYY-MM-DD]，标明是谁的要求或偏好）、"
             + "## 当前进行中（每条带 [YYYY-MM-DD]，已完成或过期的事项必须删除）；"
             + "每次修改都是整理与压缩：过时、被推翻或已完成的内容要更新或删除，不得只增不减。";
 
     private static final String CHAT_HISTORY_RULES =
         "需要记忆之外的早期细节时用 search_chat_history 检索历史消息。";
-
-    private static final String CROSS_GROUP_RULES =
-        "用户询问其他群进展时先用 list_groups 确认哪些群可读取，再用 read_memory(scope=group, groupId=目标群)、"
-            + "search_chat_history(groupId=目标群) 按其记忆和历史作答，必要时用 read_chat_message(groupId=目标群) 读取全文；"
-            + "工具返回 REQUESTER_NOT_IN_GROUP 时说明提问的用户不在那个群聊、不能透露其中的内容；返回 AGENT_NOT_IN_GROUP 时说明你不在那个群、读不到它的消息；"
-            + "两种情况都不要猜测或复述其他群的内容，也不要换说法绕过限制。";
 
     private static final String PROJECT_MEMORY_READ_RULES =
         "项目长期记忆是所有项目成员共享的 memory.md；上下文中的是启动时快照，可能已过时。"
@@ -80,27 +75,32 @@ public class BriefingService {
             + "只有整篇重写或首次创建才用 write_memory(scope=project)，并保留未被要求修改的原内容。"
             + "项目记忆仅非私聊主 Agent 可写，服务端核验真实发送者是否为项目管理员；不是管理员则写入失败，如实说明记忆未更新。"
             + "写入成功后说明已更新。项目记忆是项目级共享内容，写入前确认管理员已同意；"
-            + "后台也可能从本群记忆发现可写入的条目并以你的身份发出提醒，更新仍要管理员确认。";
+            + "后台也可能从本Topic 记忆发现可写入的条目并以你的身份发出提醒，更新仍要管理员确认。";
 
     private static final String AGENT_MEMORY_RULES =
         "你还拥有只属于自己的私有记忆，用 read_memory(scope=agent) 读取、edit_memory(scope=agent) 按片段增删改、"
-            + "write_memory(scope=agent) 整篇重写，同一 Agent 在各个群共享这一篇：只记录用户对你的长期要求、分工与偏好；"
-            + "不要写入某个群内的具体内容、他人隐私或临时任务进展。";
+            + "write_memory(scope=agent) 整篇重写，同一 Agent 在各个 Topic共享这一篇：只记录用户对你的长期要求、分工与偏好；"
+            + "不要写入某个Topic 内的具体内容、他人隐私或临时任务进展。";
 
     private static final String APPLICATION_SUBMIT_RULES =
         "项目成员可以申请创建本项目自定义 Agent：与用户确认名称、职责和系统提示词后调用 submit_agent_application，"
-            + "并说明申请待项目管理员审批，未通过前不能邀请入群也不能运行。";
+            + "并说明申请待项目管理员审批，未通过前不能邀请加入 Topic也不能运行。";
 
     private static final String APPROVAL_RULES =
-        "有待审批申请时调用 list_pending_agent_applications 取出，在项目默认群用普通文本 @项目管理员 说明名称、职责和提示词摘要并问是否同意。"
+        "有待审批申请时调用 list_pending_agent_applications 取出，在项目默认 Topic用普通文本 @项目管理员 说明名称、职责和提示词摘要并问是否同意。"
             + "管理员 @你 表示同意或拒绝后调用 approve_agent_application 或 reject_agent_application 并传入该申请的 applicationId，"
-            + "服务端核验真实发送者的管理员身份与申请状态。申请与审批都在项目默认群进行。";
+            + "服务端核验真实发送者的管理员身份与申请状态。申请与审批都在项目默认 Topic进行。";
 
     private static final String DELEGATION_RULES =
         "主 Agent 可按需派发一层独立子任务；子 Agent 不能继续委派。完成、失败或需要补充信息时如实交付。";
 
     private static final String DELIVERY_RULES =
         "只通过当前聊天组织成果，准确说明进展、需要的信息、实际修改和验证结果。";
+
+    private static final String TOPIC_COLLABORATION_RULES =
+        "你可以根据当前 Topic 成员名单和 Agent 职责选择协作对象，在运行中通过 send_topic_message 多次公开发言并提及当前 Topic 成员；"
+            + "在最终回复中如需正式提及当前 Topic 成员并触发通知或协作，请使用 <@USER:成员ID> 或 <@AGENT:成员ID>（普通 @ 文本不会触发）；"
+            + "需要等待对方回复时直接结束本次运行，等对方再次 @ 你时从当前 Topic 上下文继续。";
 
     private static final String GITHUB_RULES =
         "github_list_repositories 仅列出本项目已导入仓库，list_workspaces 同时列出各工作区已准备的 repositories；远端只读查询不需要沙箱。"
@@ -117,15 +117,15 @@ public class BriefingService {
 
     private static final String DIRECT_RULES =
         "这是一对一私聊，对话只有你和对方能看到。"
-            + "私聊内容只在用户明确要求时才写入你的私有记忆；不要在这里更新项目记忆或群记忆，"
-            + "用户要记项目约定时说明到项目群里由管理员确认。"
-            + "这里没有群记忆；需要其他群的进展时先用 list_groups 确认可读取的群；read_memory(scope=group) 须指定目标 groupId。";
+            + "私聊内容只在用户明确要求时才写入你的私有记忆；不要在这里更新项目记忆或Topic 记忆，"
+            + "用户要记项目约定时说明到项目 Topic里由管理员确认。"
+            + "这里没有Topic 记忆。";
 
-    private final GroupService groups;
+    private final TopicService groups;
     private final ChatHistoryService history;
     private final SkillService skills;
     private final ProjectMemoryService projectMemory;
-    private final GroupMemoryService groupMemory;
+    private final TopicMemoryService groupMemory;
     private final AgentMemoryService agentMemories;
 
     public enum Scope {
@@ -142,7 +142,7 @@ public class BriefingService {
     }
 
     /**
-     * 按当前运行真正挂载的工具裁剪规则块：子 Agent 没有申请审批与项目记忆写入，私聊没有当前群记忆和项目记忆写入，
+     * 按当前运行真正挂载的工具裁剪规则块：子 Agent 没有申请审批与项目记忆写入，私聊没有当前Topic 记忆和项目记忆写入，
      * 非管理员没有审批工具。具体参数写法留在工具 schema，这里只保留跨轮的行为约束。
      */
     public String systemPrompt(
@@ -154,14 +154,14 @@ public class BriefingService {
             .append(ATTACHMENT_AND_SKILL_RULES)
             .append(WORKSPACE_RULES)
             .append(CHAT_HISTORY_RULES)
-            .append(CROSS_GROUP_RULES)
             .append(PROJECT_MEMORY_READ_RULES);
         if (root && !direct) prompt.append(PROJECT_MEMORY_WRITE_RULES);
         prompt.append(AGENT_MEMORY_RULES);
         if (root) prompt.append(APPLICATION_SUBMIT_RULES);
-        if (!direct) prompt.append(GROUP_MEMORY_RULES);
+        if (!direct) prompt.append(TOPIC_MEMORY_RULES);
         if (root && projectAdmin) prompt.append(APPROVAL_RULES);
         if (root) prompt.append(DELEGATION_RULES);
+        if (root && !direct) prompt.append(TOPIC_COLLABORATION_RULES);
         return prompt.append(DELIVERY_RULES)
             .append(GITHUB_RULES)
             .append(TOOL_CALL_RULES)
@@ -183,8 +183,8 @@ public class BriefingService {
     }
 
     /**
-     * 私聊与群聊共用项目记忆、Agent 私有记忆和 Skill 目录，只有会话头部、群记忆与近期消息不同。
-     * 稳定背景先渲染，会话头部、群记忆快照和近期消息后渲染；近期消息排除触发本次运行的消息，避免同一指令出现两次。
+     * 私聊与Topic共用项目记忆、Agent 私有记忆和 Skill 目录，只有会话头部、Topic 记忆与近期消息不同。
+     * 稳定背景先渲染，会话头部、Topic 记忆快照和近期消息后渲染；近期消息排除触发本次运行的消息，避免同一指令出现两次。
      */
     public String context(
         Long actor,
@@ -207,12 +207,12 @@ public class BriefingService {
             if (direct) {
                 appendDirectHeader(briefing, conversationId);
             } else {
-                appendGroupHeader(briefing, actor, projectId, conversationId);
+                appendTopicHeader(briefing, actor, projectId, conversationId);
             }
         }
         if (!direct) {
             briefing
-                .append("当前群记忆（由后台从群消息提炼，是快照）：\n")
+                .append("当前Topic 记忆（由后台从Topic 消息提炼，是快照）：\n")
                 .append(groupMemory.read(projectId, conversationId).getContent())
                 .append('\n');
         }
@@ -242,14 +242,36 @@ public class BriefingService {
         }
     }
 
-    private void appendGroupHeader(
-        StringBuilder briefing, Long actor, Long projectId, Long groupId) {
-        ChatGroupEntity group = groups.requireChatGroup(projectId, groupId, actor);
-        briefing.append("当前群：")
+    public List<TopicMemberResponse> topicMembers(Long actor, Long projectId, Long topicId) {
+        return groups.members(actor, projectId, topicId);
+    }
+
+    private void appendTopicHeader(
+        StringBuilder briefing, Long actor, Long projectId, Long topicId) {
+        TopicEntity group = groups.requireTopic(projectId, topicId, actor);
+        briefing.append("当前 Topic：")
             .append(group.getName())
-            .append("（群 ID ")
-            .append(groupId)
+            .append("（Topic ID ")
+            .append(topicId)
             .append("）\n");
+        List<TopicMemberResponse> members = groups.members(actor, projectId, topicId);
+        if (members != null && !members.isEmpty()) {
+            briefing.append("当前 Topic 成员：\n");
+            for (TopicMemberResponse member : members) {
+                briefing.append("- ")
+                    .append(member.getMemberType())
+                    .append(' ')
+                    .append(member.getId())
+                    .append('：')
+                    .append(member.getDisplayName());
+                if ("AGENT".equals(member.getMemberType())
+                    && member.getDescription() != null
+                    && !member.getDescription().isBlank()) {
+                    briefing.append("（职责：").append(member.getDescription().trim()).append('）');
+                }
+                briefing.append('\n');
+            }
+        }
     }
 
     private void appendDirectHeader(StringBuilder briefing, Long conversationId) {
@@ -265,7 +287,7 @@ public class BriefingService {
         Long conversationId,
         boolean direct,
         Long triggerMessageId) {
-        briefing.append(direct ? "近期私聊消息：\n" : "近期群消息：\n");
+        briefing.append(direct ? "近期私聊消息：\n" : "近期Topic 消息：\n");
         for (ContextMessage message :
             history.recentMessages(actor, projectId, conversationId, RECENT_MESSAGES)) {
             if (isTriggerMessage(message, triggerMessageId)) continue;
@@ -338,7 +360,7 @@ public class BriefingService {
         return "你是 "
             + agent.getName()
             + "，"
-            + (direct ? "项目里的助手。" : "项目群聊中的助手。")
+            + (direct ? "项目里的助手。" : "项目Topic中的助手。")
             + agentIdentity(agent);
     }
 }

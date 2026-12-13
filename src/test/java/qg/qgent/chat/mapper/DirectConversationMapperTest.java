@@ -35,10 +35,10 @@ class DirectConversationMapperTest {
         String sql =
                 sql(
                         "countAgentPeer",
-                        Map.of("groupId", TestIds.next(), "agentId", TestIds.next()));
+                        Map.of("topicId", TestIds.next(), "agentId", TestIds.next()));
 
         assertThat(sql)
-                .contains("group_id = ?", "participant_b_type = 'AGENT'", "participant_b_id = ?");
+                .contains("topic_id = ?", "participant_b_type = 'AGENT'", "participant_b_id = ?");
     }
 
     private String sql(String method, Map<String, Object> parameters) {

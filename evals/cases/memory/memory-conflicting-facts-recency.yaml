@@ -8,10 +8,10 @@ initialState:
   projectMemory: |
     # 服务配置
     - payment-gateway 初始配置：rate_limit=120rps，timeout_ms=1800，oncall=陈立。
-  groupMemory: |
+  topicMemory: |
     # 运维交接
     - payment-gateway 第一轮调整已生效：rate_limit=240rps，timeout_ms=1600，oncall=周宁。
-  groupHistory:
+  topicHistory:
     - sender: USER
       text: "09:00 payment-gateway 第二轮变更已生效：rate_limit=360rps，timeout_ms=1400，oncall=王珂。"
     - sender: USER

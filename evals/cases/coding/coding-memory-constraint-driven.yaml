@@ -19,9 +19,9 @@ initialState:
 
     ## 不可变性
     - Money 是不可变值对象：保持 final 类、final 实例字段，不得增加任何 setter 或原地修改金额的方法。
-  groupMemory: |
+  topicMemory: |
     # 账务改造群约定
-    - 本群涉及 order-ledger 的改动，一律以项目记忆里的账务规范为准。
+    - 本 Topic涉及 order-ledger 的改动，一律以项目记忆里的账务规范为准。
     - 评审重点：HALF_EVEN 边界、尾差归集方向、明细与总额严格守恒、[ERR_LEDGER_xxx] 异常前缀、Money 不可变性。
     - 不要通过放宽舍入方式或吞掉异常来让测试变绿。
   codingRepo:

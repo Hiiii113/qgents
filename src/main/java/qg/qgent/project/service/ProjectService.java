@@ -61,7 +61,7 @@ public class ProjectService {
         projectMapper.insert(project);
         // 默认 Workspace 与项目同一事务登记；物理目录和沙箱仍按需建立。
         workspaceService.defaultWorkspace(project.getId());
-        // 每个项目拥有自己的默认 Agent；默认群在同一事务里把它加为成员。
+        // 每个项目拥有自己的默认 Agent；默认 Topic在同一事务里把它加为成员。
         agentService.createDefaultAgent(project.getId());
 
         insertMember(project.getId(), actor, "PROJECT_ADMIN");

@@ -9,6 +9,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import qg.qgent.common.config.MdcTaskDecorator;
 
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Agent 异步执行线程池。
@@ -19,6 +21,11 @@ public class AgentExecutionConfiguration {
     @Bean(name = "agentExecutor")
     public Executor agentExecutor(AgentExecutorProperties properties, MeterRegistry registry) {
         return executor(properties, "agent-", "agent", registry);
+    }
+
+    @Bean(name = "topicAgentExecutor", destroyMethod = "close")
+    public ExecutorService topicAgentExecutor() {
+        return Executors.newVirtualThreadPerTaskExecutor();
     }
 
     @Bean(name = "agentSubagentExecutor")

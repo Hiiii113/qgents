@@ -45,7 +45,7 @@ public class AgentApplicationTools {
             "帮当前用户向项目管理员申请创建自定义 Agent。"
                 + "先根据对话整理名称、职责描述和系统提示词，向用户确认后再提交；头像 URL 可省略。"
                 + "提交后用普通文本把名称、职责和系统提示词摘要告诉用户，说明申请待项目管理员审批，"
-                + "通过后才能邀请入群；管理员 @你 表示同意或拒绝时再审批。")
+                + "通过后才能邀请加入 Topic；管理员 @你 表示同意或拒绝时再审批。")
     public ToolResult submitAgentApplication(
         @ToolParam(description = "Agent 名称，最多 120 字符") String name,
         @ToolParam(description = "Agent 职责描述，可省略", required = false) String description,
@@ -79,7 +79,7 @@ public class AgentApplicationTools {
         description =
             "取出本项目全部待审批的自定义 Agent 申请，每项含 applicationId、名称、职责和系统提示词摘要。"
                 + "提示词超过 400 字时截断并标 systemPromptTruncated。"
-                + "在项目默认群用普通文本 @项目管理员，说明名称、职责和提示词摘要并问是否同意；"
+                + "在项目默认 Topic用普通文本 @项目管理员，说明名称、职责和提示词摘要并问是否同意；"
                 + "不要声称申请已经生效。")
     public ToolResult listPendingAgentApplications() {
         return call(() -> {

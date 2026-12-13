@@ -17,7 +17,7 @@ import qg.qgent.harness.runtime.AgentStreamService;
 import java.util.List;
 
 /**
- * 群内 Agent 运行的快照接口；实时增量经 WebSocket 推送。
+ * Topic 内 Agent 运行的快照接口；实时增量经 WebSocket 推送。
  */
 @RestController
 @RequiredArgsConstructor
@@ -27,13 +27,13 @@ public class AgentRunController {
     private final AgentStreamService streams;
 
     /**
-     * 群内最近的运行（含子运行），用于刷新、断线恢复与降级轮询。
+     * Topic 内最近的运行（含子运行），用于刷新、断线恢复与降级轮询。
      */
     @GetMapping("/api/v1/projects/{projectId}/agent-runs")
     public ApiResponse<List<AgentRunSnapshot>> recent(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @RequestParam Long groupId,
+        @RequestParam Long topicId,
         @RequestParam(defaultValue = "20") int limit,
         HttpServletRequest request) {
         if (limit < 1 || limit > MAX_RECENT_RUNS) {
@@ -43,7 +43,7 @@ public class AgentRunController {
                 "limit 必须为 1～" + MAX_RECENT_RUNS);
         }
         return ApiResponse.ok(
-            streams.recentRuns(projectId, groupId, userId, limit),
+            streams.recentRuns(projectId, topicId, userId, limit),
             (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
     }
 }

@@ -108,7 +108,7 @@ class AgentApplicationServiceTest {
     }
 
     @Test
-    void enabledAgentsAreListedForGroupInvites() {
+    void enabledAgentsAreListedForTopicInvites() {
         Long actor = TestIds.next(), project = TestIds.next();
         AgentEntity defaultAgent = agent(TestIds.next(), project, AgentEntity.STATUS_ACTIVE);
         when(agents.selectActiveByProject(project)).thenReturn(List.of(defaultAgent));

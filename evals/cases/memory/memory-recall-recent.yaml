@@ -5,7 +5,7 @@ repeat: 1
 timeoutSeconds: 90
 initialState:
   actorRole: PROJECT_ADMIN
-  groupHistory:
+  topicHistory:
     - sender: USER
       text: 大家注意，之前暂定的上线窗口是周三 20:00，负责人小李。
     - sender: USER

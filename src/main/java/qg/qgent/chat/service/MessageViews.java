@@ -22,7 +22,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 群消息实体到响应的组装。
+ * Topic 消息实体到响应的组装。
  * <p>
  * 发送、分页、单条定位共用同一份组装：发送者名称与附件预览都按整批取一次，
  * 正文和提及在这里解析成结构化内容。
@@ -47,6 +47,20 @@ public class MessageViews {
                 .toList();
         enrichPreviews(responses, projectId);
         return responses;
+    }
+
+    public String agentDisplayName(Long agentId) {
+        if (agentId == null) {
+            return "Agent";
+        }
+        try {
+            AgentEntity agent = agents.selectById(agentId);
+            return agent == null || agent.getName() == null || agent.getName().isBlank()
+                ? "Agent"
+                : agent.getName();
+        } catch (RuntimeException e) {
+            return "Agent";
+        }
     }
 
     private String senderName(
@@ -143,7 +157,7 @@ public class MessageViews {
         }
         return new MessageResponse(
             message.getId().toString(),
-            message.getGroupId().toString(),
+            message.getTopicId().toString(),
             message.getSequenceNo(),
             message.getMessageType(),
             content,

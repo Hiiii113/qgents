@@ -12,11 +12,11 @@ import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.Test;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.attachment.mapper.AttachmentMapper;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
-import qg.qgent.chat.mapper.GroupAgentMapper;
-import qg.qgent.chat.mapper.GroupReadStateMapper;
-import qg.qgent.chat.mapper.GroupUserMapper;
+import qg.qgent.chat.mapper.TopicAgentMapper;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
+import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.github.mapper.GitHubInstallationMapper;
 import qg.qgent.github.mapper.GitHubInstallationStateMapper;
@@ -33,7 +33,7 @@ import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.mapper.TeamInvitationMapper;
 import qg.qgent.team.mapper.TeamMapper;
 import qg.qgent.team.mapper.TeamMemberMapper;
-import qg.qgent.user.mapper.UserGroupPreferenceMapper;
+import qg.qgent.user.mapper.UserTopicPreferenceMapper;
 import qg.qgent.user.mapper.UserMapper;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 
@@ -45,11 +45,11 @@ class MapperXmlConventionTest {
     private static final List<Class<?>> MAPPERS = List.of(
         AgentMapper.class,
         AttachmentMapper.class,
-        ChatGroupMapper.class,
+        TopicMapper.class,
         DirectConversationMapper.class,
-        GroupAgentMapper.class,
-        GroupReadStateMapper.class,
-        GroupUserMapper.class,
+        TopicAgentMapper.class,
+        TopicReadStateMapper.class,
+        TopicUserMapper.class,
         MessageMapper.class,
         GitHubInstallationMapper.class,
         GitHubInstallationStateMapper.class,
@@ -66,7 +66,7 @@ class MapperXmlConventionTest {
         TeamInvitationMapper.class,
         TeamMapper.class,
         TeamMemberMapper.class,
-        UserGroupPreferenceMapper.class,
+        UserTopicPreferenceMapper.class,
         UserMapper.class,
         WorkspaceMapper.class
     );
