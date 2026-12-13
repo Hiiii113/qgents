@@ -244,42 +244,67 @@ public class AgentChatService {
      * Runs one conversation for a committed @Agent message and replies as that same Agent.
      */
     public void replyToMention(MessageSentEvent event, Long agentId, String instruction) {
+        Runnable worker = admitMention(event, agentId, instruction);
+        if (worker != null) {
+            worker.run();
+        }
+    }
+
+    /**
+     * 在事件源头同步完成 (topicId, agentId) 准入与入队，避免异步线程调度打乱消息顺序；
+     * 仅首个占槽的调用返回可执行任务，其余同键消息直接入队由当前运行消费。
+     */
+    public Runnable admitMention(MessageSentEvent event, Long agentId, String instruction) {
         TopicAgent key = new TopicAgent(event.topicId(), agentId);
         PendingMention incoming =
             new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
         if (!claimOrEnqueue(key, incoming)) {
-            return;
+            return null;
         }
+        return () -> runClaimed(key, incoming);
+    }
+
+    private void runClaimed(TopicAgent key, PendingMention incoming) {
         PendingMention current = incoming;
-        while (current != null) {
-            RuntimeException failure = null;
-            try {
-                reply(
-                    new TaskRun(
-                        current.agentId(),
-                        current.event().projectId(),
+        RuntimeException firstFailure = null;
+        try {
+            while (current != null) {
+                try {
+                    reply(
+                        new TaskRun(
+                            current.agentId(),
+                            current.event().projectId(),
+                            current.event().topicId(),
+                            current.event().actor(),
+                            current.event().messageId(),
+                            false,
+                            current.event().isAgentSender()),
+                        current.instruction(),
+                        key);
+                } catch (RuntimeException exception) {
+                    log.error(
+                        "topic agent run failed, topicId={}, agentId={}, messageId={}",
                         current.event().topicId(),
-                        current.event().actor(),
+                        current.agentId(),
                         current.event().messageId(),
-                        false,
-                        current.event().isAgentSender()),
-                    current.instruction(),
-                    key);
-            } catch (RuntimeException exception) {
-                failure = exception;
+                        exception);
+                    if (firstFailure == null) {
+                        firstFailure = exception;
+                    } else {
+                        firstFailure.addSuppressed(exception);
+                    }
+                    enterFinishing(key);
+                    settleInRunQueue(key, false);
+                }
+                current = nextRunOrRelease(key);
             }
-            beginFinishing(key);
-            PendingMention next = nextRunOrRelease(key);
-            if (failure != null) {
-                if (next == null) throw failure;
-                log.warn(
-                    "topic agent run failed before queued follow-up, topicId={}, agentId={}, messageId={}: {}",
-                    current.event().topicId(),
-                    current.agentId(),
-                    current.event().messageId(),
-                    failure.getMessage());
+        } finally {
+            if (current != null) {
+                mentionSlots.remove(key);
             }
-            current = next;
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
         }
     }
 
@@ -423,8 +448,9 @@ public class AgentChatService {
                 root.addMetrics(failure.snapshot().metrics(), loop.modelName());
             }
         } finally {
-            if (slotKey != null) beginFinishing(slotKey);
+            if (slotKey != null) enterFinishing(slotKey);
             RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
+            if (slotKey != null) settleInRunQueue(slotKey, finalStatus == RunStatus.CANCELLED);
             metrics.runFinished(
                 true,
                 finalStatus,
@@ -606,12 +632,28 @@ public class AgentChatService {
         return formatAppendedMentions(drained);
     }
 
-    private void beginFinishing(TopicAgent key) {
+    private void enterFinishing(TopicAgent key) {
         mentionSlots.computeIfPresent(
             key,
             (ignored, slot) -> {
                 if (slot.state == SlotState.RUNNING) {
                     slot.state = SlotState.FINISHING;
+                }
+                return slot;
+            });
+    }
+
+    /**
+     * 正常结束时把收尾前尚未消费的 inRunQueue 转入 nextRunQueue，确保并发到达的提及不丢失；
+     * 主动取消时直接丢弃属于本次被停止运行的待消费追加，避免停止后立刻重启。
+     */
+    private void settleInRunQueue(TopicAgent key, boolean cancelled) {
+        mentionSlots.computeIfPresent(
+            key,
+            (ignored, slot) -> {
+                if (cancelled) {
+                    slot.inRunQueue.clear();
+                } else {
                     while (!slot.inRunQueue.isEmpty()) {
                         slot.nextRunQueue.add(slot.inRunQueue.poll());
                     }

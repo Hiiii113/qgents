@@ -48,10 +48,13 @@ class MessageSentListenerTest {
         when(groupService.groupAgentIds(event.topicId()))
                 .thenReturn(List.of(firstAgent, secondAgent));
 
+        when(agents.admitMention(any(), anyLong(), anyString()))
+                .thenReturn(() -> {});
+
         listener.onMessageSent(event);
 
-        verify(agents).replyToMention(event, firstAgent, "你好");
-        verify(agents).replyToMention(event, secondAgent, "你好");
+        verify(agents).admitMention(event, firstAgent, "你好");
+        verify(agents).admitMention(event, secondAgent, "你好");
         verifyNoMoreInteractions(agents);
     }
 
@@ -65,14 +68,15 @@ class MessageSentListenerTest {
         when(messageService.agentInstruction(message)).thenReturn("你好");
         when(groupService.groupAgentIds(event.topicId()))
                 .thenReturn(List.of(failingAgent, otherAgent));
-        doThrow(new IllegalStateException("沙箱不可用"))
-                .when(agents)
-                .replyToMention(event, failingAgent, "你好");
+        when(agents.admitMention(event, failingAgent, "你好"))
+                .thenThrow(new IllegalStateException("沙箱不可用"));
+        when(agents.admitMention(event, otherAgent, "你好"))
+                .thenReturn(() -> {});
 
         listener.onMessageSent(event);
 
         // 一个 Agent 起不来不能连坐其余被提及的 Agent。
-        verify(agents).replyToMention(event, otherAgent, "你好");
+        verify(agents).admitMention(event, otherAgent, "你好");
     }
 
     @Test
@@ -100,10 +104,13 @@ class MessageSentListenerTest {
         when(messageService.agentInstruction(message)).thenReturn("补充要求");
         when(groupService.groupAgentIds(event.topicId())).thenReturn(List.of(agentId));
 
+        when(agents.admitMention(any(), eq(agentId), eq("补充要求")))
+                .thenReturn(() -> {});
+
         listener.onMessageSent(event);
 
         verify(agents)
-                .replyToMention(
+                .admitMention(
                         new MessageSentEvent(
                                 event.actor(),
                                 event.projectId(),

@@ -363,6 +363,258 @@ class LoginCollaborationFlowTest {
         assertThat(nlStopSeenByFe.get()).contains("先停下来");
     }
 
+    @Test
+    void orderedAdmissionPreventsLaterSequenceFromOvertakingDelayedEarlierDispatchWhileKeepingOtherKeysParallel()
+            throws Exception {
+        CountDownLatch firstTaskSubmitted = new CountDownLatch(1);
+        CountDownLatch releaseFirstTask = new CountDownLatch(1);
+        CountDownLatch beParallelDone = new CountDownLatch(1);
+        CountDownLatch feAllDone = new CountDownLatch(1);
+        AtomicInteger submittedCount = new AtomicInteger();
+        CopyOnWriteArrayList<String> feObservedOrder = new CopyOnWriteArrayList<>();
+
+        Executor delayedFirstExecutor =
+                command -> {
+                    int idx = submittedCount.incrementAndGet();
+                    dispatchExecutor.execute(
+                            () -> {
+                                if (idx == 1) {
+                                    firstTaskSubmitted.countDown();
+                                    try {
+                                        assertTrue(releaseFirstTask.await(5, TimeUnit.SECONDS));
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }
+                                command.run();
+                            });
+                };
+
+        var harness = new CollaborationHarness(delayedFirstExecutor);
+        when(harness.model.stream(any(), any()))
+                .thenAnswer(invocation -> {
+                    ModelClient.Request req = invocation.getArgument(0);
+                    String sys = text(req.messages().getFirst());
+                    if (sys.contains("你是后端 Agent")) {
+                        beParallelDone.countDown();
+                        return reply("后端并行完成");
+                    }
+                    if (sys.contains("你是前端 Agent")) {
+                        req.messages().stream()
+                                .filter(ModelMessage.UserMessage.class::isInstance)
+                                .map(LoginCollaborationFlowTest::text)
+                                .forEach(feObservedOrder::add);
+                        feAllDone.countDown();
+                        return reply("按序处理完成");
+                    }
+                    return reply("ok");
+                });
+
+        // 1. 发送 seq=1 给前端 Agent，其异步任务被执行器延迟启动
+        MessageResponse firstMsg =
+                harness.sendUserMessage(
+                        harness.pmUserId,
+                        harness.loginTopicId,
+                        "第一步：初始化登录页",
+                        List.of(mention("AGENT", harness.feAgentId)));
+        assertTrue(firstTaskSubmitted.await(5, TimeUnit.SECONDS));
+
+        // 2. 在 seq=1 尚未开始执行前，立刻发送 seq=2 给同一前端 Agent，并同时触发另一键后端 Agent
+        harness.sendUserMessage(
+                harness.feUserId,
+                harness.loginTopicId,
+                "第二步：补充验证码",
+                List.of(mention("AGENT", harness.feAgentId)));
+        harness.sendUserMessage(
+                harness.pmUserId,
+                harness.loginTopicId,
+                "后端独立并行任务",
+                List.of(mention("AGENT", harness.beAgentId)));
+
+        // 另一键后端 Agent 不受阻塞，立即并行完成；前端同键只提交了 1 个 worker（seq=2 在源头直接入队）
+        assertTrue(beParallelDone.await(5, TimeUnit.SECONDS));
+        assertThat(submittedCount.get()).isEqualTo(2);
+
+        // 3. 放行被延迟的 seq=1 任务，验证 seq=1 先作为根运行启动，seq=2 排在其后被消费
+        releaseFirstTask.countDown();
+        assertTrue(feAllDone.await(5, TimeUnit.SECONDS));
+        assertThat(feObservedOrder).hasSize(2);
+        assertThat(feObservedOrder.get(0)).contains("第一步：初始化登录页").doesNotContain("第二步：补充验证码");
+        assertThat(feObservedOrder.get(1)).contains("第二步：补充验证码");
+        assertThat(
+                        harness.runStore.allRuns().stream()
+                                .filter(r -> r.getAgentId().equals(harness.feAgentId))
+                                .findFirst()
+                                .orElseThrow()
+                                .getTriggerMessageId())
+                .isEqualTo(Long.valueOf(firstMsg.getId()));
+    }
+
+    @Test
+    void directStopDiscardsPendingInRunFollowUpsAndAllowsFreshMentionToStartNewRun()
+            throws Exception {
+        CountDownLatch firstRunBlocked = new CountDownLatch(1);
+        CountDownLatch freshRunDone = new CountDownLatch(1);
+        AtomicInteger beCalls = new AtomicInteger();
+        AtomicReference<String> freshRunInput = new AtomicReference<>();
+
+        var harness = new CollaborationHarness();
+        when(harness.model.stream(any(), any()))
+                .thenAnswer(invocation -> {
+                    ModelClient.Request req = invocation.getArgument(0);
+                    String userText = text(req.messages().get(1));
+                    if (beCalls.incrementAndGet() == 1) {
+                        firstRunBlocked.countDown();
+                        return Mono.create(sink -> sink.onCancel(() -> {}));
+                    }
+                    freshRunInput.set(userText);
+                    freshRunDone.countDown();
+                    return reply("新任务已完成");
+                });
+
+        harness.sendUserMessage(
+                harness.pmUserId,
+                harness.loginTopicId,
+                "旧任务：开发登录",
+                List.of(mention("AGENT", harness.beAgentId)));
+        assertTrue(firstRunBlocked.await(5, TimeUnit.SECONDS));
+
+        // 在旧运行期间追加一条未消费的提及
+        harness.sendUserMessage(
+                harness.feUserId,
+                harness.loginTopicId,
+                "旧运行期间的追问：顺便加审计",
+                List.of(mention("AGENT", harness.beAgentId)));
+
+        // 直接停止该 Agent：旧运行取消，且未消费的追问不得触发自动重启
+        assertThat(
+                        harness.runStore.cancelTopicAgent(
+                                harness.feUserId,
+                                harness.projectId,
+                                harness.loginTopicId,
+                                harness.beAgentId))
+                .isEqualTo(1);
+        waitUntil(
+                () ->
+                        harness.runStore.allRuns().stream()
+                                .allMatch(r -> r.getStatus() == RunStatus.CANCELLED));
+        Thread.sleep(200);
+        assertThat(harness.runStore.allRuns()).hasSize(1);
+        assertThat(beCalls.get()).isEqualTo(1);
+
+        // 停止之后发来全新的提及：必须能启动新的独立根运行
+        harness.sendUserMessage(
+                harness.pmUserId,
+                harness.loginTopicId,
+                "重新开工：只做手机号登录",
+                List.of(mention("AGENT", harness.beAgentId)));
+        assertTrue(freshRunDone.await(5, TimeUnit.SECONDS));
+        waitUntil(
+                () ->
+                        harness.runStore.allRuns().stream()
+                                .filter(r -> r.getStatus() == RunStatus.SUCCEEDED)
+                                .count()
+                                == 1);
+        assertThat(harness.runStore.allRuns()).hasSize(2);
+        assertThat(freshRunInput.get())
+                .contains("重新开工：只做手机号登录")
+                .doesNotContain("旧运行期间的追问");
+    }
+
+    @Test
+    void failureWithQueuedFollowUpRemainsObservableAndSubsequentWorkStillDispatches()
+            throws Exception {
+        CountDownLatch failingReplyEntered = new CountDownLatch(1);
+        CountDownLatch releaseFailingReply = new CountDownLatch(1);
+        AtomicInteger beCalls = new AtomicInteger();
+
+        var harness = new CollaborationHarness();
+        when(harness.model.stream(any(), any()))
+                .thenAnswer(invocation -> {
+                    int call = beCalls.incrementAndGet();
+                    if (call == 1) {
+                        return reply("第一轮完成但落库将失败");
+                    }
+                    return reply("后续有效任务成功");
+                });
+
+        // 先落库三条普通用户消息作为真实触发消息（不自动触发监听）
+        MessageResponse m1 =
+                harness.sendUserMessage(harness.pmUserId, harness.loginTopicId, "首次任务", List.of());
+        MessageResponse m2 =
+                harness.sendUserMessage(harness.feUserId, harness.loginTopicId, "后续有效任务", List.of());
+        MessageResponse m3 =
+                harness.sendUserMessage(harness.pmUserId, harness.loginTopicId, "第三轮正常任务", List.of());
+
+        // 在首次 Agent 回复写库前暂停，方便在 FINISHING 状态下入队 secondEvent，再抛出异常
+        harness.onBeforeAgentInsert.set(
+                () -> {
+                    failingReplyEntered.countDown();
+                    try {
+                        assertTrue(releaseFailingReply.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    throw new IllegalStateException("simulated agent reply write failure");
+                });
+
+        MessageSentEvent firstEvent =
+                new MessageSentEvent(
+                        harness.pmUserId,
+                        harness.projectId,
+                        harness.loginTopicId,
+                        Long.valueOf(m1.getId()),
+                        m1.getSequence(),
+                        "USER",
+                        harness.pmUserId,
+                        List.of(mention("AGENT", harness.beAgentId)));
+        MessageSentEvent secondEvent =
+                new MessageSentEvent(
+                        harness.feUserId,
+                        harness.projectId,
+                        harness.loginTopicId,
+                        Long.valueOf(m2.getId()),
+                        m2.getSequence(),
+                        "USER",
+                        harness.feUserId,
+                        List.of(mention("AGENT", harness.beAgentId)));
+
+        Future<?> firstFuture =
+                dispatchExecutor.submit(
+                        () ->
+                                harness.agentChatService.replyToMention(
+                                        firstEvent, harness.beAgentId, "首次任务"));
+        assertTrue(failingReplyEntered.await(5, TimeUnit.SECONDS));
+
+        // 此时第一轮 runTask 已进入 FINISHING，入队后续有效提及到 nextRunQueue
+        harness.agentChatService.replyToMention(secondEvent, harness.beAgentId, "后续有效任务");
+        releaseFailingReply.countDown();
+
+        // 首次失败不得被静默吞掉：调用方必须收到异常
+        Throwable thrown =
+                org.assertj.core.api.Assertions.catchThrowable(
+                        () -> firstFuture.get(5, TimeUnit.SECONDS));
+        assertThat(thrown)
+                .isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(thrown.getCause()).hasMessageContaining("simulated agent reply write failure");
+
+        // 后续排队的有效任务已正常完成，且槽位已释放，新提及可继续正常调度
+        assertThat(harness.sentMessages()).anyMatch(m -> m.contains("后续有效任务成功"));
+        MessageSentEvent thirdEvent =
+                new MessageSentEvent(
+                        harness.pmUserId,
+                        harness.projectId,
+                        harness.loginTopicId,
+                        Long.valueOf(m3.getId()),
+                        m3.getSequence(),
+                        "USER",
+                        harness.pmUserId,
+                        List.of(mention("AGENT", harness.beAgentId)));
+        harness.agentChatService.replyToMention(thirdEvent, harness.beAgentId, "第三轮正常任务");
+        assertThat(beCalls.get()).isEqualTo(3);
+    }
+
     private final class CollaborationHarness {
         final Long projectId = TestIds.next();
         final Long loginTopicId = TestIds.next();
@@ -385,8 +637,13 @@ class LoginCollaborationFlowTest {
         private final Map<Long, MessageEntity> storedMessages = new ConcurrentHashMap<>();
         private final Map<Long, AtomicLong> sequences = new ConcurrentHashMap<>();
         private final CopyOnWriteArrayList<String> sentTexts = new CopyOnWriteArrayList<>();
+        final AtomicReference<Runnable> onBeforeAgentInsert = new AtomicReference<>();
 
         CollaborationHarness() {
+            this(dispatchExecutor);
+        }
+
+        CollaborationHarness(Executor listenerExecutor) {
             TopicEntity loginTopic = topic(loginTopicId, "完成登录功能");
             TopicEntity otherTopic = topic(otherTopicId, "支付模块");
             TopicMapper topicMapper = mock(TopicMapper.class);
@@ -407,6 +664,10 @@ class LoginCollaborationFlowTest {
             when(messageMapper.insert(any(MessageEntity.class)))
                     .thenAnswer(invocation -> {
                         MessageEntity entity = invocation.getArgument(0);
+                        if ("AGENT".equals(entity.getSenderType())) {
+                            Runnable hook = onBeforeAgentInsert.getAndSet(null);
+                            if (hook != null) hook.run();
+                        }
                         if (entity.getId() == null) entity.setId(TestIds.next());
                         storedMessages.put(entity.getId(), entity);
                         sentTexts.add(entity.getContent());
@@ -556,7 +817,7 @@ class LoginCollaborationFlowTest {
 
             agentListenerRef.set(
                     new MessageSentListener(
-                            messageMapper, agentChatService, messageService, topics, dispatchExecutor));
+                            messageMapper, agentChatService, messageService, topics, listenerExecutor));
             userListenerRef.set(new UserMentionListener(messageMapper, topicMapper, messageService));
         }
 
