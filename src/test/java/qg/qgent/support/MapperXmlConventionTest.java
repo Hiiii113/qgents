@@ -21,6 +21,7 @@ import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.github.mapper.GitHubInstallationMapper;
 import qg.qgent.github.mapper.GitHubInstallationStateMapper;
 import qg.qgent.github.mapper.ProjectRepositoryMapper;
+import qg.qgent.harness.mapper.AgentPlanMapper;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.mcp.mapper.McpMapper;
@@ -54,6 +55,7 @@ class MapperXmlConventionTest {
         GitHubInstallationMapper.class,
         GitHubInstallationStateMapper.class,
         ProjectRepositoryMapper.class,
+        AgentPlanMapper.class,
         AgentRunMapper.class,
         AgentRunToolMapper.class,
         McpMapper.class,
