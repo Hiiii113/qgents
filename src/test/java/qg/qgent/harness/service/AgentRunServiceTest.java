@@ -38,11 +38,13 @@ class AgentRunServiceTest {
     private final Long topicId = TestIds.next(), messageId = TestIds.next();
     private final AgentRunMapper runs = mock(AgentRunMapper.class);
     private final MessageService messages = mock(MessageService.class);
+    private final TopicService topics = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final RealtimeHub realtime = mock(RealtimeHub.class);
     private final AgentStreamService streams = new AgentStreamService(
-            runs, mock(AgentRunToolMapper.class), mock(TopicService.class), realtime);
-    private final AgentRunService service = new AgentRunService(runs, messages, access, streams);
+            runs, mock(AgentRunToolMapper.class), topics, realtime);
+    private final AgentRunService service =
+            new AgentRunService(runs, messages, topics, access, streams);
 
     @BeforeAll
     static void initTableInfo() {
@@ -91,7 +93,7 @@ class AgentRunServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"message", "root", "child"})
+    @ValueSource(strings = {"message", "topicAgent", "root", "child"})
     void acceptedCancellationImmediatelyPublishesStoppingActivity(String target) {
         AgentRunEntity run = runningRoot();
         run.setAgentId(TestIds.next());
@@ -105,6 +107,9 @@ class AgentRunServiceTest {
 
         switch (target) {
             case "message" -> assertThat(service.cancel(actor, projectId, topicId, messageId))
+                    .isEqualTo(1);
+            case "topicAgent" -> assertThat(
+                    service.cancelTopicAgent(actor, projectId, topicId, run.getAgentId()))
                     .isEqualTo(1);
             case "root" -> assertThat(service.cancelRoot(run.getId())).isEqualTo(1);
             case "child" -> assertThat(service.requestChildCancellation(
@@ -149,6 +154,56 @@ class AgentRunServiceTest {
         assertThatThrownBy(() -> service.cancel(actor, projectId, topicId, messageId))
                 .isInstanceOf(ApiException.class);
         verifyNoInteractions(access, runs);
+    }
+
+    @Test
+    void anyTopicMemberCanCancelTargetAgentRunInCurrentTopicWithoutAdmin() {
+        Long agentId = TestIds.next();
+        AgentRunEntity run = runningRoot();
+        run.setAgentId(agentId);
+        AtomicInteger signalTriggered = new AtomicInteger();
+        service.registerCancellationSignal(run.getId(), signalTriggered::incrementAndGet);
+        when(runs.selectList(any())).thenReturn(java.util.List.of(run));
+        when(runs.update(isNull(), any())).thenReturn(1);
+
+        int cancelled = service.cancelTopicAgent(actor, projectId, topicId, agentId);
+
+        assertThat(cancelled).isEqualTo(1);
+        assertThat(signalTriggered.get()).isEqualTo(1);
+        verify(topics).requireTopicMember(projectId, topicId, actor);
+        verifyNoInteractions(access);
+        ArgumentCaptor<Wrapper<AgentRunEntity>> wrapper = ArgumentCaptor.forClass(Wrapper.class);
+        verify(runs).update(isNull(), wrapper.capture());
+        assertThat(wrapper.getValue().getSqlSegment())
+                .contains("project_id", "topic_id", "agent_id", "parent_run_id IS NULL", "status");
+        assertThat(updateValues(wrapper.getValue()))
+                .contains(projectId, topicId, agentId, "RUNNING", "CANCELLING");
+    }
+
+    @Test
+    void nonTopicMemberCannotCancelTopicAgentRun() {
+        Long agentId = TestIds.next();
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "TOPIC_FORBIDDEN", "无权访问该 Topic"))
+                .when(topics)
+                .requireTopicMember(projectId, topicId, actor);
+
+        assertThatThrownBy(() -> service.cancelTopicAgent(actor, projectId, topicId, agentId))
+                .isInstanceOf(ApiException.class);
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void cancellingIdleTopicAgentReturnsZeroWithoutFiringSignals() {
+        Long agentId = TestIds.next();
+        AgentRunEntity otherRun = runningRoot();
+        otherRun.setAgentId(TestIds.next());
+        AtomicInteger signalTriggered = new AtomicInteger();
+        service.registerCancellationSignal(otherRun.getId(), signalTriggered::incrementAndGet);
+        when(runs.selectList(any())).thenReturn(java.util.List.of());
+        when(runs.update(isNull(), any())).thenReturn(0);
+
+        assertThat(service.cancelTopicAgent(actor, projectId, topicId, agentId)).isZero();
+        assertThat(signalTriggered.get()).isZero();
     }
 
     @Test

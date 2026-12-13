@@ -31,4 +31,16 @@ public class AgentCancellationController {
             Map.of("cancelledRuns", runs.cancel(actor, projectId, topicId, messageId)),
             (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
     }
+
+    @PostMapping("/api/v1/projects/{projectId}/topics/{topicId}/agents/{agentId}/cancel")
+    public ApiResponse<?> cancelAgent(
+        @AuthenticationPrincipal Long actor,
+        @PathVariable Long projectId,
+        @PathVariable Long topicId,
+        @PathVariable Long agentId,
+        HttpServletRequest request) {
+        return ApiResponse.ok(
+            Map.of("cancelledRuns", runs.cancelTopicAgent(actor, projectId, topicId, agentId)),
+            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+    }
 }
