@@ -97,26 +97,40 @@ public class MessageSentListener {
     }
 
     private void dispatch(MessageSentEvent event, Long agentId, String instruction) {
+        Runnable worker;
         try {
-            topicAgentExecutor.execute(() -> runOne(event, agentId, instruction));
+            worker = agentChatService.admitMention(event, agentId, instruction);
+        } catch (RuntimeException e) {
+            log.error(
+                "agent mention admission failed, topicId={}, agentId={}",
+                event.topicId(),
+                agentId,
+                e);
+            return;
+        }
+        if (worker == null) {
+            return;
+        }
+        try {
+            topicAgentExecutor.execute(() -> runOne(event, agentId, worker));
         } catch (RejectedExecutionException exception) {
             log.warn("agent executor rejected dispatch; running on caller thread", exception);
-            runOne(event, agentId, instruction);
+            runOne(event, agentId, worker);
         }
     }
 
     /**
-     * 一个 Agent 的运行失败不能连坐其余被提及的 Agent，每个提及各自兜住异常。
+     * 一个 Agent 的运行失败不能连坐其余被提及的 Agent，每个提及各自兜住异常并保留完整错误日志。
      */
-    private void runOne(MessageSentEvent event, Long agentId, String instruction) {
+    private void runOne(MessageSentEvent event, Long agentId, Runnable worker) {
         try {
-            agentChatService.replyToMention(event, agentId, instruction);
+            worker.run();
         } catch (RuntimeException e) {
-            log.warn(
-                "agent run skipped, topicId={}, agentId={}: {}",
+            log.error(
+                "agent run failed, topicId={}, agentId={}",
                 event.topicId(),
                 agentId,
-                e.getMessage());
+                e);
         }
     }
 }
