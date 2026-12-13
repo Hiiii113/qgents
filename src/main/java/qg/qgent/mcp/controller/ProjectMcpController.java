@@ -15,7 +15,6 @@ import qg.qgent.common.web.ApiResponse;
 import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.mcp.dto.McpConnectionView;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.mcp.entity.McpServer.Scope;
 import qg.qgent.mcp.service.McpConnections;
 import qg.qgent.mcp.service.McpOAuthFlow;
 import qg.qgent.mcp.service.McpOperations;
@@ -41,7 +40,7 @@ public class ProjectMcpController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<McpConnectionView> create(@PathVariable Long projectId, @AuthenticationPrincipal Long actor,
                                                  @Valid @RequestBody Create body, HttpServletRequest request) {
-        return ok(connections.create(projectId, actor, body.name(), body.url(), body.scope(), body.authMode()), request);
+        return ok(connections.create(projectId, actor, body.name(), body.url(), body.authMode()), request);
     }
 
     @PutMapping("/{id}")
@@ -101,7 +100,7 @@ public class ProjectMcpController {
     }
 
     public record Create(@NotBlank @Size(max = 120) String name, @NotBlank @Size(max = 2048) String url,
-                         @NotNull Scope scope, @NotNull AuthMode authMode) {}
+                         @NotNull AuthMode authMode) {}
     public record Update(@NotBlank @Size(max = 120) String name, @NotNull Boolean enabled) {}
     public record Assign(@NotNull List<@NotNull @Positive Long> agentIds) {}
     public record Bearer(@NotBlank @Size(max = 16384) @Pattern(regexp = "[A-Za-z0-9._~+/-]+=*") String token) {}

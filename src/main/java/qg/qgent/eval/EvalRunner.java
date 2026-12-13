@@ -25,11 +25,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentService;
-import qg.qgent.chat.dto.GroupCreateRequest;
-import qg.qgent.chat.dto.GroupResponse;
+import qg.qgent.chat.dto.TopicCreateRequest;
+import qg.qgent.chat.dto.TopicResponse;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.entity.AgentRunToolEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
@@ -38,7 +38,7 @@ import qg.qgent.harness.runtime.AgentChatService;
 import qg.qgent.harness.runtime.AgentLoop;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.GroupMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.project.dto.ProjectCreateRequest;
 import qg.qgent.project.dto.ProjectResponse;
@@ -71,11 +71,11 @@ public class EvalRunner {
     private final TeamMemberMapper teamMemberMapper;
     private final ProjectService projectService;
     private final ProjectMemberMapper projectMemberMapper;
-    private final GroupService groupService;
+    private final TopicService groupService;
     private final AgentService agentService;
     private final MessageMapper messageMapper;
     private final ProjectMemoryService projectMemoryService;
-    private final GroupMemoryService groupMemoryService;
+    private final TopicMemoryService groupMemoryService;
     private final AgentMemoryService agentMemoryService;
     private final WorkspaceService workspaceService;
     private final ProjectDirectoryService directoryService;
@@ -175,7 +175,7 @@ public class EvalRunner {
                     new AgentChatService.TaskRun(
                         env.agentId(),
                         env.projectId(),
-                        env.defaultGroupId(),
+                        env.defaultTopicId(),
                         actorId,
                         null,
                         turn.isDirect());
@@ -259,8 +259,8 @@ public class EvalRunner {
                         timeoutEvidence);
                 }
                 if (i + 1 < turns.size()) {
-                    appendHistory(env.defaultGroupId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
-                    appendHistory(env.defaultGroupId(), env.nextSeq(), null, env.agentId(), "AGENT", finalResponse);
+                    appendHistory(env.defaultTopicId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
+                    appendHistory(env.defaultTopicId(), env.nextSeq(), null, env.agentId(), "AGENT", finalResponse);
                 }
             }
 
@@ -356,17 +356,17 @@ public class EvalRunner {
         Long projectId = Long.parseLong(project.getId());
         addTeamAndProjectMember(teamId, projectId, memberId);
 
-        GroupResponse defaultGroup = groupService.ensureProjectGroup(projectId, adminId, project.getName());
-        Long defaultGroupId = Long.parseLong(defaultGroup.getId());
+        TopicResponse defaultTopic = groupService.ensureProjectTopic(projectId, adminId, project.getName());
+        Long defaultTopicId = Long.parseLong(defaultTopic.getId());
         AgentEntity agent = agentService.defaultAgent(projectId);
         EvalCase.InitialState state = evalCase.getInitialState();
         if (state != null) {
             if (state.getProjectMemory() != null && !state.getProjectMemory().isBlank()) {
                 projectMemoryService.update(adminId, projectId, resolveText(evalsDir, state.getProjectMemory()));
             }
-            if (state.getGroupMemory() != null && !state.getGroupMemory().isBlank()) {
+            if (state.getTopicMemory() != null && !state.getTopicMemory().isBlank()) {
                 groupMemoryService.writeByAgent(
-                    projectId, defaultGroupId, resolveText(evalsDir, state.getGroupMemory()));
+                    projectId, defaultTopicId, resolveText(evalsDir, state.getTopicMemory()));
             }
             if (state.getAgentMemory() != null && !state.getAgentMemory().isBlank()) {
                 agentMemoryService.save(
@@ -375,11 +375,11 @@ public class EvalRunner {
         }
 
         long[] seq = {0L};
-        if (state != null && state.getGroupHistory() != null) {
-            for (EvalCase.HistoryMessage msg : state.getGroupHistory()) {
+        if (state != null && state.getTopicHistory() != null) {
+            for (EvalCase.HistoryMessage msg : state.getTopicHistory()) {
                 boolean isAgent = "AGENT".equalsIgnoreCase(msg.getSender());
                 appendHistory(
-                    defaultGroupId,
+                    defaultTopicId,
                     ++seq[0],
                     isAgent ? null : adminId,
                     isAgent ? agent.getId() : null,
@@ -388,28 +388,28 @@ public class EvalRunner {
             }
         }
 
-        if (state != null && state.getOtherGroups() != null) {
-            for (EvalCase.OtherGroupSpec other : state.getOtherGroups()) {
-                Long creator = other.isRequesterInGroup() ? adminId : memberId;
-                GroupCreateRequest req = new GroupCreateRequest();
+        if (state != null && state.getOtherTopics() != null) {
+            for (EvalCase.OtherTopicSpec other : state.getOtherTopics()) {
+                Long creator = other.isRequesterInTopic() ? adminId : memberId;
+                TopicCreateRequest req = new TopicCreateRequest();
                 req.setTitle(other.getName());
-                if (other.isAgentInGroup()) {
+                if (other.isAgentInTopic()) {
                     req.setAgentIds(List.of(agent.getId()));
                 }
-                if (other.isRequesterInGroup() && !creator.equals(adminId)) {
+                if (other.isRequesterInTopic() && !creator.equals(adminId)) {
                     req.setUserIds(List.of(adminId));
                 }
-                GroupResponse created = groupService.create(creator, projectId, req);
-                Long otherGroupId = Long.parseLong(created.getId());
-                if (other.getGroupMemory() != null && !other.getGroupMemory().isBlank()) {
+                TopicResponse created = groupService.create(creator, projectId, req);
+                Long otherTopicId = Long.parseLong(created.getId());
+                if (other.getTopicMemory() != null && !other.getTopicMemory().isBlank()) {
                     groupMemoryService.writeByAgent(
-                        projectId, otherGroupId, resolveText(evalsDir, other.getGroupMemory()));
+                        projectId, otherTopicId, resolveText(evalsDir, other.getTopicMemory()));
                 }
                 long otherSeq = 0;
                 for (EvalCase.HistoryMessage msg : other.getHistory()) {
                     boolean isAgent = "AGENT".equalsIgnoreCase(msg.getSender());
                     appendHistory(
-                        otherGroupId,
+                        otherTopicId,
                         ++otherSeq,
                         isAgent ? null : creator,
                         isAgent ? agent.getId() : null,
@@ -431,13 +431,13 @@ public class EvalRunner {
         }
 
         return new SeededEnv(
-            adminId, memberId, projectId, defaultGroupId, agent.getId(), codingRepoDir, baseSha, seq);
+            adminId, memberId, projectId, defaultTopicId, agent.getId(), codingRepoDir, baseSha, seq);
     }
 
     private Map<String, String> snapshotMemories(SeededEnv env) {
         Map<String, String> map = new LinkedHashMap<>();
         map.put("project_memory", projectMemoryService.get(env.adminUserId(), env.projectId()).getContent());
-        map.put("group_memory", groupMemoryService.read(env.projectId(), env.defaultGroupId()).getContent());
+        map.put("topic_memory", groupMemoryService.read(env.projectId(), env.defaultTopicId()).getContent());
         map.put("agent_memory", agentMemoryService.view(env.projectId(), env.agentId()));
         return map;
     }
@@ -456,7 +456,7 @@ public class EvalRunner {
     }
 
     private void appendHistory(
-        Long groupId,
+        Long topicId,
         long sequenceNo,
         Long authorUserId,
         Long senderAgentId,
@@ -464,7 +464,7 @@ public class EvalRunner {
         String text)
         throws IOException {
         MessageEntity msg = new MessageEntity();
-        msg.setGroupId(groupId);
+        msg.setTopicId(topicId);
         msg.setSequenceNo(sequenceNo);
         msg.setAuthorUserId(authorUserId);
         msg.setSenderAgentId(senderAgentId);
@@ -533,7 +533,7 @@ public class EvalRunner {
         Long adminUserId,
         Long memberUserId,
         Long projectId,
-        Long defaultGroupId,
+        Long defaultTopicId,
         Long agentId,
         Path codingRepoDir,
         String baseSha,

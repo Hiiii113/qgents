@@ -12,18 +12,18 @@ import qg.qgent.chat.dto.DirectConversationCreateRequest;
 import qg.qgent.chat.dto.DirectConversationResponse;
 import qg.qgent.chat.dto.DirectPeer;
 import qg.qgent.chat.dto.DirectReadResponse;
-import qg.qgent.chat.dto.GroupLatestMessage;
-import qg.qgent.chat.dto.GroupReadResponse;
+import qg.qgent.chat.dto.TopicLatestMessage;
+import qg.qgent.chat.dto.TopicReadResponse;
 import qg.qgent.chat.dto.MessageResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.DirectConversationEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
-import qg.qgent.chat.mapper.GroupUserMapper;
+import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
-import qg.qgent.chat.mapper.view.GroupLatestMessageRow;
-import qg.qgent.chat.mapper.view.GroupUnreadRow;
+import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
+import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.dto.PageSlice;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
@@ -47,7 +47,7 @@ import java.util.stream.Collectors;
 /**
  * 私聊：同一项目内两位用户或一位用户与一个 Agent 的一对一会话。
  * <p>
- * 会话与群聊共用 chat_groups/messages 行（会话 ID 就是 chat_groups.id），因此序号、幂等、
+ * 会话与Topic共用 chat_topics/messages 行（会话 ID 就是 topics.id），因此序号、幂等、
  * 分页、已读和 Agent 运行记录都不必重写；参与者记录在 direct_conversations，只有双方能读写。
  */
 @Service
@@ -56,11 +56,11 @@ public class DirectMessageService {
     private static final String CONVERSATION_NAME = "私聊";
 
     private final DirectConversationMapper conversations;
-    private final ChatGroupMapper groups;
-    private final GroupUserMapper groupUsers;
+    private final TopicMapper groups;
+    private final TopicUserMapper groupUsers;
     private final MessageMapper messages;
     private final MessageService messageService;
-    private final GroupService groupService;
+    private final TopicService groupService;
     private final ProjectAccessService access;
     private final ProjectMemberMapper projectMembers;
     private final ProjectMapper projects;
@@ -77,30 +77,30 @@ public class DirectMessageService {
         if (found.isEmpty()) {
             return List.of();
         }
-        List<Long> ids = found.stream().map(DirectConversationEntity::getGroupId).toList();
-        Map<Long, ChatGroupEntity> groupsById =
+        List<Long> ids = found.stream().map(DirectConversationEntity::getTopicId).toList();
+        Map<Long, TopicEntity> groupsById =
             groups.selectBatchIds(ids).stream()
-                .collect(Collectors.toMap(ChatGroupEntity::getId, Function.identity()));
-        Map<Long, GroupLatestMessageRow> latestById =
-            messages.selectLatestByGroupIds(ids).stream()
-                .collect(Collectors.toMap(GroupLatestMessageRow::getGroupId, Function.identity()));
+                .collect(Collectors.toMap(TopicEntity::getId, Function.identity()));
+        Map<Long, TopicLatestMessageRow> latestById =
+            messages.selectLatestByTopicIds(ids).stream()
+                .collect(Collectors.toMap(TopicLatestMessageRow::getTopicId, Function.identity()));
         Map<Long, Long> unreadById =
-            messages.countUnreadByGroupIds(ids, actor).stream()
-                .collect(Collectors.toMap(row -> row.getGroupId(), row -> row.getUnread()));
+            messages.countUnreadByTopicIds(ids, actor).stream()
+                .collect(Collectors.toMap(row -> row.getTopicId(), row -> row.getUnread()));
         Map<Long, DirectPeer> peers = peers(found, actor);
         return found.stream()
             .sorted(
                 Comparator.comparing(
-                        (DirectConversationEntity row) -> activity(groupOf(groupsById, row.getGroupId())))
+                        (DirectConversationEntity row) -> activity(groupOf(groupsById, row.getTopicId())))
                     .reversed())
             .map(row -> {
-                ChatGroupEntity group = groupOf(groupsById, row.getGroupId());
+                TopicEntity group = groupOf(groupsById, row.getTopicId());
                 return response(
                     row,
                     group,
-                    peers.get(row.getGroupId()),
-                    latestById.get(row.getGroupId()),
-                    unreadById.getOrDefault(row.getGroupId(), 0L));
+                    peers.get(row.getTopicId()),
+                    latestById.get(row.getTopicId()),
+                    unreadById.getOrDefault(row.getTopicId(), 0L));
             })
             .toList();
     }
@@ -111,7 +111,7 @@ public class DirectMessageService {
             conversation.row(),
             conversation.group(),
             peers(List.of(conversation.row()), actor).get(conversationId),
-            messages.selectLatestByGroupIds(List.of(conversationId)).stream().findFirst().orElse(null),
+            messages.selectLatestByTopicIds(List.of(conversationId)).stream().findFirst().orElse(null),
             unreadCount(actor, conversationId));
     }
 
@@ -128,26 +128,26 @@ public class DirectMessageService {
         projects.selectByIdForUpdate(projectId);
         DirectConversationEntity existing = find(projectId, pair);
         if (existing != null) {
-            return get(actor, projectId, existing.getGroupId());
+            return get(actor, projectId, existing.getTopicId());
         }
-        return get(actor, projectId, persist(projectId, actor, pair).getGroupId());
+        return get(actor, projectId, persist(projectId, actor, pair).getTopicId());
     }
 
     public PageSlice<MessageResponse> messages(
         Long actor, Long projectId, Long conversationId, String cursor, int limit) {
-        ChatGroupEntity conversation = requireParticipant(actor, projectId, conversationId).group();
+        TopicEntity conversation = requireParticipant(actor, projectId, conversationId).group();
         return messageService.listConversation(conversation, cursor, limit);
     }
 
     public PageSlice<MessageResponse> messagesAfter(
         Long actor, Long projectId, Long conversationId, long afterSequence, int limit) {
-        ChatGroupEntity conversation = requireParticipant(actor, projectId, conversationId).group();
+        TopicEntity conversation = requireParticipant(actor, projectId, conversationId).group();
         return messageService.listConversationAfterSequence(conversation, afterSequence, limit);
     }
 
     public MessageResponse message(
         Long actor, Long projectId, Long conversationId, Long messageId) {
-        ChatGroupEntity conversation = requireParticipant(actor, projectId, conversationId).group();
+        TopicEntity conversation = requireParticipant(actor, projectId, conversationId).group();
         return messageService.getConversationMessage(conversation, messageId);
     }
 
@@ -169,7 +169,7 @@ public class DirectMessageService {
     @Transactional
     public DirectReadResponse markRead(Long actor, Long projectId, Long conversationId) {
         requireParticipant(actor, projectId, conversationId);
-        GroupReadResponse read = groupService.advanceRead(actor, conversationId);
+        TopicReadResponse read = groupService.advanceRead(actor, conversationId);
         return new DirectReadResponse(
             conversationId.toString(), read.getLastReadSequenceNo(), read.getUnreadCount());
     }
@@ -183,7 +183,7 @@ public class DirectMessageService {
         if (row == null || !projectId.equals(row.getProjectId()) || !row.involves(actor)) {
             throw notFound();
         }
-        ChatGroupEntity group = groups.selectById(conversationId);
+        TopicEntity group = groups.selectById(conversationId);
         if (group == null || !group.isDirect() || !projectId.equals(group.getProjectId())) {
             throw new IllegalStateException("私聊会话行不一致, conversationId=" + conversationId);
         }
@@ -242,21 +242,21 @@ public class DirectMessageService {
     }
 
     private DirectConversationEntity persist(Long projectId, Long actor, Pair pair) {
-        ChatGroupEntity group = new ChatGroupEntity();
+        TopicEntity group = new TopicEntity();
         group.setProjectId(projectId);
         group.setCreatedBy(actor);
-        group.setDefaultGroup(false);
-        group.setKind(ChatGroupEntity.KIND_DIRECT);
+        group.setDefaultTopic(false);
+        group.setKind(TopicEntity.KIND_DIRECT);
         group.setName(CONVERSATION_NAME);
         group.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         groups.insert(group);
-        // 私聊的群成员就是用户参与者：消息可见范围、实时推送和已读游标都沿用这一关系。
+        // 私聊的Topic 成员就是用户参与者：消息可见范围、实时推送和已读游标都沿用这一关系。
         groupUsers.insertUser(group.getId(), pair.aId());
         if (DirectConversationEntity.TYPE_USER.equals(pair.bType())) {
             groupUsers.insertUser(group.getId(), pair.bId());
         }
         DirectConversationEntity conversation = new DirectConversationEntity();
-        conversation.setGroupId(group.getId());
+        conversation.setTopicId(group.getId());
         conversation.setProjectId(projectId);
         conversation.setParticipantAType(pair.aType());
         conversation.setParticipantAId(pair.aId());
@@ -276,7 +276,7 @@ public class DirectMessageService {
         Set<Long> agentIds = new HashSet<>();
         for (DirectConversationEntity row : found) {
             DirectConversationEntity.Peer peer = row.peerOf(actor);
-            peerOf.put(row.getGroupId(), peer);
+            peerOf.put(row.getTopicId(), peer);
             if (DirectConversationEntity.TYPE_AGENT.equals(peer.type())) {
                 agentIds.add(peer.id());
             } else {
@@ -326,17 +326,17 @@ public class DirectMessageService {
 
     private DirectConversationResponse response(
         DirectConversationEntity conversation,
-        ChatGroupEntity group,
+        TopicEntity group,
         DirectPeer peer,
-        GroupLatestMessageRow latest,
+        TopicLatestMessageRow latest,
         Long unreadCount) {
         return new DirectConversationResponse(
-            conversation.getGroupId().toString(),
+            conversation.getTopicId().toString(),
             conversation.getProjectId().toString(),
             peer,
             latest == null
                 ? null
-                : new GroupLatestMessage(
+                : new TopicLatestMessage(
                     latest.getSenderName(), latest.getText(), latest.getMessageType()),
             iso(group.getLastMessageAt()),
             iso(activity(group)),
@@ -344,8 +344,8 @@ public class DirectMessageService {
             unreadCount == null ? 0L : unreadCount);
     }
 
-    private ChatGroupEntity groupOf(Map<Long, ChatGroupEntity> groupsById, Long conversationId) {
-        ChatGroupEntity group = groupsById.get(conversationId);
+    private TopicEntity groupOf(Map<Long, TopicEntity> groupsById, Long conversationId) {
+        TopicEntity group = groupsById.get(conversationId);
         if (group == null) {
             throw new IllegalStateException("私聊缺少会话行, conversationId=" + conversationId);
         }
@@ -353,8 +353,8 @@ public class DirectMessageService {
     }
 
     private long unreadCount(Long actor, Long conversationId) {
-        return messages.countUnreadByGroupIds(List.of(conversationId), actor).stream()
-            .mapToLong(GroupUnreadRow::getUnread)
+        return messages.countUnreadByTopicIds(List.of(conversationId), actor).stream()
+            .mapToLong(TopicUnreadRow::getUnread)
             .findFirst()
             .orElse(0L);
     }
@@ -362,7 +362,7 @@ public class DirectMessageService {
     /**
      * 会话列表的活跃时间：最近消息时间，从未发言时回退到创建时间。
      */
-    private LocalDateTime activity(ChatGroupEntity group) {
+    private LocalDateTime activity(TopicEntity group) {
         return group.getLastMessageAt() == null ? group.getCreatedAt() : group.getLastMessageAt();
     }
 
@@ -385,6 +385,6 @@ public class DirectMessageService {
     private record Pair(String aType, Long aId, String bType, Long bId) {
     }
 
-    private record Conversation(DirectConversationEntity row, ChatGroupEntity group) {
+    private record Conversation(DirectConversationEntity row, TopicEntity group) {
     }
 }

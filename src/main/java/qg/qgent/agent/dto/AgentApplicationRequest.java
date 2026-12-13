@@ -9,7 +9,7 @@ import lombok.Data;
 @Data
 public class AgentApplicationRequest {
 
-    // Agent 名称，在群成员与消息发送者中展示。
+    // Agent 名称，在Topic 成员与消息发送者中展示。
     @Schema(description = "Agent 名称，最多 120 字符")
     private String name;
 

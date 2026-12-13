@@ -194,7 +194,7 @@ class ProjectServiceTest {
 
         var created = service.create(owner, teamId, request);
 
-        // 默认 Agent 与项目同一事务创建；默认群的成员列表也依赖它。
+        // 默认 Agent 与项目同一事务创建；默认 Topic的成员列表也依赖它。
         verify(agents).createDefaultAgent(Long.valueOf(created.getId()));
     }
 

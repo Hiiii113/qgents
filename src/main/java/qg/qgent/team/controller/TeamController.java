@@ -75,7 +75,7 @@ public class TeamController {
     }
 
     /**
-     * Team Owner 解散团队：级联删除团队下所有项目、项目群聊、消息与成员关系（不可恢复）。
+     * Team Owner 解散团队：级联删除团队下所有项目、项目Topic、消息与成员关系（不可恢复）。
      */
     @DeleteMapping("/{teamId}")
     public ApiResponse<TeamResponse> disband(

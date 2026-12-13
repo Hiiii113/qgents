@@ -8,7 +8,7 @@ import qg.qgent.chat.entity.DirectConversationEntity;
 import java.util.List;
 
 /**
- * 私聊会话参与者数据访问；会话本身的消息与已读仍走群聊表。
+ * 私聊会话参与者数据访问；会话本身的消息与已读仍走Topic表。
  */
 @Mapper
 public interface DirectConversationMapper extends BaseMapper<DirectConversationEntity> {
@@ -22,5 +22,5 @@ public interface DirectConversationMapper extends BaseMapper<DirectConversationE
     /**
      * 该 Agent 是否为这条私聊的对端；Agent 只能回复自己作为参与者的会话。
      */
-    int countAgentPeer(@Param("groupId") Long groupId, @Param("agentId") Long agentId);
+    int countAgentPeer(@Param("topicId") Long topicId, @Param("agentId") Long agentId);
 }

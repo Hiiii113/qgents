@@ -14,8 +14,8 @@ public class ContextMessage {
     private String id;
     private String replyToId;
 
-    // 群内单调递增序号。
-    @Schema(description = "群内单调递增序号")
+    // Topic 内单调递增序号。
+    @Schema(description = "Topic 内单调递增序号")
     private Long sequence;
 
     // 消息类型：TEXT/CODE/IMAGE/FILE 等。

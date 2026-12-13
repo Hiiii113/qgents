@@ -74,10 +74,8 @@ __pycache__/
 # Windows 下误建的空文件，别进版本库。
 nul
 
-# 内部文档只在本地保留，不公开；只有 docs/adr 的架构决策随代码发布。
+# 调研、待办与外部项目对照只在本地保留；规则、领域词、ADR 与 issue 约定随代码发布。
 docs/*
 !docs/adr/
+!docs/agents/
 
-# 内部规范与领域词只在本地保留，不公开。
-AGENTS.md
-GLOSSARY.md

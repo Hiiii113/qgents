@@ -12,14 +12,14 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.briefing.BriefingService.Scope;
-import qg.qgent.memory.dto.GroupMemoryResponse;
+import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.GroupMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.service.SkillService;
@@ -28,25 +28,25 @@ import qg.qgent.support.TestIds;
 /** 主运行与子 Agent 看到同一套标签正文，区别只在群信息与近期消息。 */
 class BriefingServiceTest {
 
-    private final GroupService groups = mock(GroupService.class);
+    private final TopicService groups = mock(TopicService.class);
     private final ChatHistoryService history = mock(ChatHistoryService.class);
     private final SkillService skills = mock(SkillService.class);
     private final ProjectMemoryService projectMemories = mock(ProjectMemoryService.class);
-    private final GroupMemoryService groupMemories = mock(GroupMemoryService.class);
+    private final TopicMemoryService groupMemories = mock(TopicMemoryService.class);
     private final AgentMemoryService agentMemories = mock(AgentMemoryService.class);
     private final BriefingService service =
             new BriefingService(
                     groups, history, skills, projectMemories, groupMemories, agentMemories);
 
     @Test
-    void rootBriefingRendersGroupMessagesMemoriesAndSkillCatalogAsLabelledText() {
+    void rootBriefingRendersTopicMessagesMemoriesAndSkillCatalogAsLabelledText() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 agentId = TestIds.next(),
                 skillId = TestIds.next();
-        givenContext(actor, projectId, groupId, agentId);
-        when(history.recentMessages(actor, projectId, groupId, 30))
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30))
                 .thenReturn(
                         List.of(
                                 new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录"),
@@ -65,7 +65,7 @@ class BriefingServiceTest {
         when(skills.publishedCatalog(actor, projectId))
                 .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
 
-        String briefing = service.context(actor, projectId, groupId, agentId, Scope.ROOT);
+        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
 
         assertThat(briefing)
                 .isEqualTo(
@@ -76,33 +76,63 @@ class BriefingServiceTest {
                         # 分工
                         当前项目可激活的 Skill 目录（包含 ID、名称和用途描述；需要时调用 activate_skill 读取正文）：
                         - 登录（ID %d）：登录规范
-                        当前群：登录改造（群 ID %d）
-                        当前群记忆（由后台从群消息提炼，是快照）：
-                        # 群记忆
-                        近期群消息：
+                        当前 Topic：登录改造（Topic ID %d）
+                        当前Topic 记忆（由后台从Topic 消息提炼，是快照）：
+                        # Topic 记忆
+                        近期Topic 消息：
                         [1] USER 7：先做邮箱登录
                         [2] USER 8：[图片 photo.png，附件 ID 9，类型 image/png，2048 字节]
                         [3] AGENT 9：[文件 附件 ID 11]
                         """
-                                .formatted(skillId, groupId));
+                                .formatted(skillId, topicId));
     }
 
     @Test
-    void childBriefingKeepsMemoriesAndSkillsWithoutGroupNameOrRecentMessages() {
+    void childBriefingKeepsMemoriesAndSkillsWithoutTopicNameOrRecentMessages() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 agentId = TestIds.next(),
                 skillId = TestIds.next();
-        givenContext(actor, projectId, groupId, agentId);
+        givenContext(actor, projectId, topicId, agentId);
         when(skills.publishedCatalog(actor, projectId))
                 .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
 
-        String briefing = service.context(actor, projectId, groupId, agentId, Scope.CHILD);
+        String briefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
 
         assertThat(briefing)
-                .doesNotContain("登录改造", "近期群消息", "附件 ID")
-                .contains("# 项目记忆", "# 群记忆", "# 分工", "- 登录（ID " + skillId + "）：登录规范");
+                .doesNotContain("登录改造", "近期Topic 消息", "附件 ID")
+                .contains("# 项目记忆", "# Topic 记忆", "# 分工", "- 登录（ID " + skillId + "）：登录规范");
+    }
+
+    @Test
+    void rootBriefingIncludesTopicMembersAndAgentResponsibilities() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next(),
+                userId = TestIds.next(),
+                frontendAgentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(groups.members(actor, projectId, topicId))
+                .thenReturn(
+                        List.of(
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        userId.toString(), "产品经理", null, null, "USER", null),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        agentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口与数据库"),
+                                new qg.qgent.chat.dto.TopicMemberResponse(
+                                        frontendAgentId.toString(), "前端 Agent", null, null, "AGENT", "负责登录页面与联调")));
+
+        String rootBriefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
+        String childBriefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
+
+        assertThat(rootBriefing)
+                .contains("当前 Topic 成员：")
+                .contains("USER " + userId + "：产品经理")
+                .contains("AGENT " + agentId + "：后端 Agent（职责：负责登录接口与数据库）")
+                .contains("AGENT " + frontendAgentId + "：前端 Agent（职责：负责登录页面与联调）");
+        assertThat(childBriefing).doesNotContain("当前 Topic 成员：");
     }
 
     @Test
@@ -113,7 +143,7 @@ class BriefingServiceTest {
         agent.setSystemPrompt("你只评审 Pull Request");
 
         assertThat(service.systemPrompt(agent, Scope.ROOT))
-                .startsWith("你是 评审助手，项目群聊中的助手。你的职责：负责代码评审")
+                .startsWith("你是 评审助手，项目Topic中的助手。你的职责：负责代码评审")
                 .contains("你只评审 Pull Request")
                 .contains("当回复不含工具调用且没有待处理的子 Agent 时，本轮 loop 结束");
         assertThat(service.systemPrompt(agent, Scope.CHILD))
@@ -139,7 +169,7 @@ class BriefingServiceTest {
     }
 
     @Test
-    void directContextRendersTheConversationWithoutGroupMemory() {
+    void directContextRendersTheConversationWithoutTopicMemory() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
                 conversationId = TestIds.next(),
@@ -154,7 +184,7 @@ class BriefingServiceTest {
 
         assertThat(briefing)
                 .contains("当前私聊", "# 项目记忆", "# 分工", "近期私聊消息")
-                .doesNotContain("当前群", "当前群记忆", "# 群记忆");
+                .doesNotContain("当前 Topic", "当前Topic 记忆", "# Topic 记忆");
         verify(groupMemories, never()).read(any(), any());
     }
 
@@ -167,9 +197,9 @@ class BriefingServiceTest {
 
         assertThat(prompt)
                 .startsWith("你是 评审助手，项目里的助手。")
-                .contains("这是一对一私聊", "用户明确要求时才写入你的私有记忆", "不要在这里更新项目记忆或群记忆");
+                .contains("这是一对一私聊", "用户明确要求时才写入你的私有记忆", "不要在这里更新项目记忆或Topic 记忆");
         assertThat(service.systemPrompt(agent, Scope.ROOT))
-                .startsWith("你是 评审助手，项目群聊中的助手。")
+                .startsWith("你是 评审助手，项目Topic中的助手。")
                 .doesNotContain("这是一对一私聊");
     }
 
@@ -177,34 +207,34 @@ class BriefingServiceTest {
     void stableBackgroundStaysAheadOfDynamicSessionContent() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 agentId = TestIds.next(),
                 skillId = TestIds.next();
-        givenContext(actor, projectId, groupId, agentId);
+        givenContext(actor, projectId, topicId, agentId);
         when(skills.publishedCatalog(actor, projectId))
                 .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
-        when(history.recentMessages(actor, projectId, groupId, 30))
+        when(history.recentMessages(actor, projectId, topicId, 30))
                 .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录")));
 
-        String briefing = service.context(actor, projectId, groupId, agentId, Scope.ROOT);
+        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
 
         assertThat(briefing.indexOf("当前项目记忆"))
                 .isLessThan(briefing.indexOf("当前 Agent 私有记忆"));
         assertThat(briefing.indexOf("当前 Agent 私有记忆"))
                 .isLessThan(briefing.indexOf("当前项目可激活的 Skill 目录"));
         assertThat(briefing.indexOf("当前项目可激活的 Skill 目录"))
-                .isLessThan(briefing.indexOf("当前群："));
-        assertThat(briefing.indexOf("当前群：")).isLessThan(briefing.indexOf("当前群记忆"));
-        assertThat(briefing.indexOf("当前群记忆")).isLessThan(briefing.indexOf("近期群消息"));
+                .isLessThan(briefing.indexOf("当前 Topic："));
+        assertThat(briefing.indexOf("当前 Topic：")).isLessThan(briefing.indexOf("当前Topic 记忆"));
+        assertThat(briefing.indexOf("当前Topic 记忆")).isLessThan(briefing.indexOf("近期Topic 消息"));
     }
 
     @Test
     void skillCatalogRendersInIdOrderEvenWhenTheSourceOrderChanges() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 agentId = TestIds.next();
-        givenContext(actor, projectId, groupId, agentId);
+        givenContext(actor, projectId, topicId, agentId);
         Long earlierId = 10L, laterId = 20L;
         when(skills.publishedCatalog(actor, projectId))
                 .thenReturn(
@@ -212,7 +242,7 @@ class BriefingServiceTest {
                                 new ContextSkill(laterId, "后发布的 Skill", "后"),
                                 new ContextSkill(earlierId, "先发布的 Skill", "先")));
 
-        String briefing = service.context(actor, projectId, groupId, agentId, Scope.ROOT);
+        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
 
         assertThat(briefing.indexOf("先发布的 Skill"))
                 .isLessThan(briefing.indexOf("后发布的 Skill"));
@@ -222,23 +252,23 @@ class BriefingServiceTest {
     void recentMessagesSkipTheTriggerMessageThatCarriesTheSameInstruction() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
-                groupId = TestIds.next(),
+                topicId = TestIds.next(),
                 agentId = TestIds.next(),
                 triggerMessageId = TestIds.next();
-        givenContext(actor, projectId, groupId, agentId);
+        givenContext(actor, projectId, topicId, agentId);
         ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", "8", "先看历史");
         earlier.setId(Long.toString(TestIds.next()));
         ContextMessage trigger = new ContextMessage(2L, "TEXT", "USER", "7", "检查登录");
         trigger.setId(triggerMessageId.toString());
         when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
-        when(history.recentMessages(actor, projectId, groupId, 30))
+        when(history.recentMessages(actor, projectId, topicId, 30))
                 .thenReturn(List.of(earlier, trigger));
 
         String briefing =
                 service.context(
                         actor,
                         projectId,
-                        groupId,
+                        topicId,
                         agentId,
                         Scope.ROOT,
                         false,
@@ -265,10 +295,10 @@ class BriefingServiceTest {
                         "list_pending_agent_applications",
                         "submit_agent_application",
                         "项目记忆更新前")
-                .contains("edit_memory(scope=group)", "search_chat_history");
+                .contains("edit_memory(scope=topic)", "search_chat_history");
         assertThat(service.systemPrompt(agent, Scope.ROOT, true, true))
-                .doesNotContain("项目记忆更新前", "当前群记忆由后台")
-                .contains("这是一对一私聊", "read_memory(scope=group) 须指定目标 groupId");
+                .doesNotContain("项目记忆更新前", "当前Topic 记忆由后台")
+                .contains("这是一对一私聊", "这里没有Topic 记忆");
     }
 
     @Test
@@ -281,20 +311,20 @@ class BriefingServiceTest {
                 .doesNotContain("存在依赖的操作按顺序分轮执行");
     }
 
-    private void givenContext(Long actor, Long projectId, Long groupId, Long agentId) {
-        ChatGroupEntity group = new ChatGroupEntity();
-        group.setId(groupId);
+    private void givenContext(Long actor, Long projectId, Long topicId, Long agentId) {
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
         group.setProjectId(projectId);
         group.setName("登录改造");
-        when(groups.requireChatGroup(projectId, groupId, actor)).thenReturn(group);
+        when(groups.requireTopic(projectId, topicId, actor)).thenReturn(group);
         when(projectMemories.get(actor, projectId))
                 .thenReturn(
                         new ProjectMemoryResponse(
                                 projectId.toString(), "# 项目记忆", LocalDateTime.now()));
-        when(groupMemories.read(projectId, groupId))
+        when(groupMemories.read(projectId, topicId))
                 .thenReturn(
-                        new GroupMemoryResponse(
-                                projectId.toString(), groupId.toString(), "# 群记忆", null));
+                        new TopicMemoryResponse(
+                                projectId.toString(), topicId.toString(), "# Topic 记忆", null));
         when(agentMemories.view(projectId, agentId)).thenReturn("# 分工");
     }
 }

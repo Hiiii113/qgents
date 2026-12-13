@@ -5,8 +5,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import qg.qgent.chat.entity.ChatGroupEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.entity.TopicEntity;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.team.mapper.TeamMemberMapper;
@@ -26,13 +26,13 @@ public class EventService {
 
     private final ProjectMemberMapper projectMemberMapper;
     private final TeamMemberMapper teamMemberMapper;
-    private final ChatGroupMapper groupMapper;
+    private final TopicMapper groupMapper;
     private final RealtimeHub realtimeHub;
 
     public EventService(
         ProjectMemberMapper projectMemberMapper,
         TeamMemberMapper teamMemberMapper,
-        ChatGroupMapper groupMapper,
+        TopicMapper groupMapper,
         RealtimeHub realtimeHub) {
         this.projectMemberMapper = projectMemberMapper;
         this.teamMemberMapper = teamMemberMapper;
@@ -41,11 +41,11 @@ public class EventService {
     }
 
     /**
-     * 发布项目级事件：群聊事件只发给该群成员，其它事件发给全部项目成员。
+     * 发布项目级事件：Topic事件只发给该Topic 成员，其它事件发给全部项目成员。
      */
     public void publish(
         Long projectId,
-        Long groupId,
+        Long topicId,
         String eventType,
         String resourceId,
         Map<String, Object> payload) {
@@ -54,9 +54,9 @@ public class EventService {
                 dispatch(
                     "project",
                     eventType,
-                    () -> projectRecipients(projectId, groupId),
+                    () -> projectRecipients(projectId, topicId),
                     id(projectId),
-                    id(groupId),
+                    id(topicId),
                     null,
                     null,
                     resourceId,
@@ -111,13 +111,13 @@ public class EventService {
     }
 
     /**
-     * 群会话按群成员推送，默认群与不属于任何群的事件按项目成员推送。
+     * 群会话按Topic 成员推送，默认 Topic与不属于任何群的事件按项目成员推送。
      */
-    private Set<Long> projectRecipients(Long projectId, Long groupId) {
-        if (groupId != null) {
-            ChatGroupEntity group = groupMapper.selectById(groupId);
-            if (group != null && Boolean.FALSE.equals(group.getDefaultGroup())) {
-                return Set.copyOf(groupMapper.selectUserIds(groupId));
+    private Set<Long> projectRecipients(Long projectId, Long topicId) {
+        if (topicId != null) {
+            TopicEntity group = groupMapper.selectById(topicId);
+            if (group != null && Boolean.FALSE.equals(group.getDefaultTopic())) {
+                return Set.copyOf(groupMapper.selectUserIds(topicId));
             }
         }
         return projectMemberMapper.selectMembers(projectId).stream()
@@ -156,7 +156,7 @@ public class EventService {
         String eventType,
         Supplier<Set<Long>> recipients,
         String projectId,
-        String groupId,
+        String topicId,
         String teamId,
         String recipientUserId,
         String resourceId,
@@ -168,7 +168,7 @@ public class EventService {
                     eventType,
                     scope,
                     projectId,
-                    groupId,
+                    topicId,
                     teamId,
                     recipientUserId,
                     resourceId,

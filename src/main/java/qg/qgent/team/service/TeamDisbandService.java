@@ -10,8 +10,8 @@ import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
-import qg.qgent.chat.entity.ChatGroupEntity;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.entity.TopicEntity;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.attachment.storage.AvatarStorageService;
 import qg.qgent.harness.entity.AgentRunEntity;
@@ -39,7 +39,7 @@ import java.util.List;
 public class TeamDisbandService {
     private final ProjectMapper projectMapper;
     private final NotificationMapper notificationMapper;
-    private final ChatGroupMapper chatGroupMapper;
+    private final TopicMapper chatTopicMapper;
     private final MessageMapper messageMapper;
     private final AgentRunMapper agentRuns;
     private final AgentMapper agentMapper;
@@ -105,17 +105,17 @@ public class TeamDisbandService {
      * 按外键依赖顺序删除项目及其数据。
      */
     private void deleteProject(Long projectId) {
-        // 引用 chat_groups 且无级联的行须在 chat_groups 删除前清理
+        // 引用 topics 且无级联的行须在 topics 删除前清理
         notificationMapper.delete(
             Wrappers.<NotificationEntity>lambdaQuery()
                 .eq(NotificationEntity::getProjectId, projectId));
-        List<Long> groupIds =
-            chatGroupMapper
+        List<Long> topicIds =
+            chatTopicMapper
                 .selectList(
-                    Wrappers.<ChatGroupEntity>lambdaQuery()
-                        .eq(ChatGroupEntity::getProjectId, projectId))
+                    Wrappers.<TopicEntity>lambdaQuery()
+                        .eq(TopicEntity::getProjectId, projectId))
                 .stream()
-                .map(ChatGroupEntity::getId)
+                .map(TopicEntity::getId)
                 .toList();
 
         agentRuns.delete(
@@ -124,9 +124,9 @@ public class TeamDisbandService {
 
         // messages 自引用外键 fk_msg_reply（reply_to_message_id -> id）且无级联、回复链可多级，
         // 同样须逐层删除不再被引用的叶子消息直至清空。
-        if (!groupIds.isEmpty()) {
+        if (!topicIds.isEmpty()) {
             do {
-                deleted = messageMapper.deleteUnreferencedMessages(groupIds);
+                deleted = messageMapper.deleteUnreferencedMessages(topicIds);
             } while (deleted > 0);
         }
         // workspaces 引用 project
@@ -140,10 +140,10 @@ public class TeamDisbandService {
             Wrappers.<AttachmentEntity>lambdaQuery()
                 .eq(AttachmentEntity::getProjectId, projectId));
 
-        // chat_groups 引用 project，须在 messages/notifications 之后删除
-        chatGroupMapper.delete(
-            Wrappers.<ChatGroupEntity>lambdaQuery()
-                .eq(ChatGroupEntity::getProjectId, projectId));
+        // topics 引用 project，须在 messages/notifications 之后删除
+        chatTopicMapper.delete(
+            Wrappers.<TopicEntity>lambdaQuery()
+                .eq(TopicEntity::getProjectId, projectId));
 
         // agents 引用 project，且 messages.sender_agent_id 已在上方清空
         agentMapper.delete(

@@ -63,7 +63,7 @@ public class AgentService {
                         agent.getStatus()));
         if (!allAvailable) {
             throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_GROUP_AGENT", "只能邀请本项目已启用的 Agent");
+                HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_TOPIC_AGENT", "只能邀请本项目已启用的 Agent");
         }
     }
 

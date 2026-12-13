@@ -13,7 +13,7 @@
 
     <select id="countAgentPeer" resultType="int">
         SELECT COUNT(*) FROM direct_conversations
-        WHERE group_id = #{groupId}
+        WHERE topic_id = #{topicId}
           AND participant_b_type = 'AGENT' AND participant_b_id = #{agentId}
     </select>
 

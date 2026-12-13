@@ -61,13 +61,17 @@ cd qgents-frontend && cp .env.example .env && npm ci && npm run dev
 
 Docker 连不上时后端照样能启动，只有需要沙箱的工具会失败；聊天、附件、GitHub 只读工具不依赖沙箱。
 
+### 从群聊迁移到 Topic
+
+停止所有应用实例及后台写入，先备份数据库和整个项目数据目录。对旧数据库执行一次 `src/main/resources/db/migrate_group_to_topic.sql`。同时，对项目数据根目录下的每个项目，将 `groups` 目录整体重命名为 `topics`，保留其中所有 ID 子目录、`memory.md` 和 `memory-meta.json` 等文件；不要只复制记忆正文。项目没有 `groups` 目录时无需处理。如果目标 `topics` 已存在，停止迁移并先核对、处理目录冲突，避免覆盖数据。确认数据库和文件均迁移完成后再启动应用。
+
 ## 功能
 
-- 群聊：团队 → 项目 → 多个群，消息、提及、回复、已读、置顶；只有 @ 了群内 Agent 的消息才启动运行，普通聊天不调用模型。
+- Topic：团队 → 项目 → 多个 Topic，支持消息、提及、回复、已读和置顶；只有 @ 了 Topic 内 Agent 的消息才启动运行，普通聊天不调用模型。
 - Agent 运行：自研工具循环，默认最多 30 轮，单步最多 4 个工具并行，可后台派生子 Agent（默认上限 8 个），运行中可以按消息取消。
 - 沙箱：用户命令跑在临时容器里，默认 2 核 / 4 GiB，空闲 30 分钟回收、最长闲置 2 小时，单条命令默认 15 分钟超时、上限 1 小时。
-- 三层记忆：项目共享的 `memory.md`、群记忆 `groups/<groupId>/memory.md`、Agent 私有记忆 `agent-memory/<agentId>/memory.md`（同项目各群共用一篇），都存在项目数据目录里，不是数据库表单。
-- 项目知识：项目 Skill、跨群历史检索、图片与文本附件（单个上限 50 MB，存本地磁盘或阿里云 OSS）。
+- 三层记忆：项目共享的 `memory.md`、Topic 记忆 `topics/<topicId>/memory.md`、Agent 私有记忆 `agent-memory/<agentId>/memory.md`（同项目的 Topic 共用一篇），都存在项目数据目录里，不是数据库表单。
+- 项目知识：项目 Skill、图片与文本附件（单个上限 50 MB，存本地磁盘或阿里云 OSS）。
 - GitHub App（可选）：团队安装，项目管理员导入仓库；Agent 能读 PR 和 Issue、拉代码、推分支，不会自动创建或合并 PR。配置步骤见[配置 GitHub App](#配置-github-app)。
 - 实时与通知：项目、团队、通知与 Agent 增量统一走 WebSocket（`/api/v1/ws/realtime`），断线后重新拉取快照；站内通知可选接 FCM 推到手机。
 
@@ -81,15 +85,15 @@ Spring Boot 应用 ── MySQL 8.4   业务数据
    │              └ Redis 7     刷新令牌、验证码、限流
    ├── DeepSeek（OpenAI 兼容协议，OpenAI Java SDK）
    └── Docker Engine
-         └── 沙箱容器 ── 项目数据目录：memory.md、groups/、agent-memory/、.git、workspaces/
+         └── 沙箱容器 ── 项目数据目录：memory.md、topics/、agent-memory/、.git、workspaces/
 ```
 
 业务端口 `8080`，运维端口 `8081` 默认只监听回环地址，暴露 `health`、`info`、`metrics`、`prometheus`。
 
 架构决策记录在 `docs/adr/`，改到相关代码前先读：
 
-- [ADR-0001 跨群读取由提问者负责](docs/adr/0001-cross-group-reads-are-the-askers-responsibility.md)：跨群读取只校验提问用户与 Agent 的群成员身份，受众覆盖与投递复核已删。
-- [ADR-0002 个人 MCP 连接由成员管理](docs/adr/0002-personal-mcp-connections-belong-to-members.md)：项目管理员发布选项，成员自建连接并指定可用 Agent。
+- [Agent 读取限于当前会话](docs/adr/0003-agent-reads-are-confined-to-current-conversation.md)。
+- [项目共享 MCP 连接](docs/adr/0005-project-shared-mcp-connections.md)。
 - [ADR-0003 评测不经过聊天](docs/adr/0003-eval-runs-outside-chat.md)：评测用独立库、文件结果与独立判分环境。
 
 ## 技术栈
@@ -106,9 +110,11 @@ Spring Boot 应用 ── MySQL 8.4   业务数据
 ## 目录结构
 
 ```text
-src/main/java/qg/qgent/     业务代码，16 个领域包
+src/main/java/qg/qgent/     业务代码，按业务领域分包
 src/main/resources/         配置、建表脚本、日志配置、登录公钥
 src/test/java/              单元测试，其中集成测试默认跳过
+AGENTS.md                   协作规则与模块地图
+GLOSSARY.md                 领域用词
 docs/adr/                   架构决策记录
 sandbox-images/dev-tools/   Agent 命令沙箱镜像（JDK 21、Node 22、Maven、Gradle、Android SDK）
 Dockerfile                  后端运行镜像
@@ -126,6 +132,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 | `workspace` / `sandbox` | Workspace 与仓库 worktree、容器命令执行、编码工具 |
 | `skill` / `memory` | 项目 Skill；项目、群、Agent 三层记忆 |
 | `attachment` / `github` | 附件上传预览、GitHub App 与仓库工具 |
+| `mcp` | MCP 服务配置、凭证与按发起人的连接授权 |
+| `eval` | 评测用例、运行器与报告 |
 | `notification` / `realtime` | 站内通知与推送设备、WebSocket 事件流 |
 | `common` | 统一响应与异常、存储等基础设施 |
 
@@ -145,6 +153,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 Linux 和 macOS 要把 `.env` 的 `SANDBOX_DOCKER_HOST` 改成 `unix:///var/run/docker.sock`，并让 `PROJECT_DATA_ROOT` 与 `PROJECT_DATA_DOCKER_HOST_ROOT` 指向同一个宿主机目录。Windows 用默认的 named pipe，路径写正斜杠。
 
 数据库表只在数据卷第一次初始化时创建。之后 `qgents_schema.sql` 新增了表，要么手动补进库，要么 `docker compose down -v` 重建（会清数据）。
+
+旧版 MCP 表升级时，先停止应用并执行 src/main/resources/db/remove_personal_mcp.sql。该脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
 
 ## 配置 GitHub App
 

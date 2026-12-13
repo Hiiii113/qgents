@@ -15,7 +15,7 @@ import qg.qgent.common.web.PagedApiResponse;
 import qg.qgent.common.web.RequestIdFilter;
 
 /**
- * 群聊消息接口：发送、分页查询、断线补拉和单条消息定位。
+ * Topic消息接口：发送、分页查询、断线补拉和单条消息定位。
  * 消息访问权限由服务层校验，响应携带当前请求的 requestId。
  */
 @RestController
@@ -32,32 +32,32 @@ public class MessageController {
      * 发送消息；回复通过 replyToId 指向原消息，clientMessageId 用于重复发送去重。
      * 新消息持久化并提交事务后处理提及；只有提及 Agent 才启动执行，普通消息仅用于聊天。
      */
-    @Operation(summary = "发送群消息", description = "新消息持久化并提交事务后处理提及；clientMessageId 相同的重试返回原消息。")
-    @PostMapping("/projects/{projectId}/groups/{groupId}/messages")
+    @Operation(summary = "发送Topic 消息", description = "新消息持久化并提交事务后处理提及；clientMessageId 相同的重试返回原消息。")
+    @PostMapping("/projects/{projectId}/topics/{topicId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<?> send(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long groupId,
+        @PathVariable Long topicId,
         @Valid @RequestBody MessageSendRequest body,
         HttpServletRequest request) {
-        return ok(messageService.send(userId, projectId, groupId, body), request);
+        return ok(messageService.send(userId, projectId, topicId, body), request);
     }
 
     /**
      * 按消息序号倒序查询历史消息；不传 cursor 时从最新消息开始，后续使用返回的 nextCursor 翻页。
      * limit 默认 30，必须在 1～100。
      */
-    @GetMapping("/projects/{projectId}/groups/{groupId}/messages")
+    @GetMapping("/projects/{projectId}/topics/{topicId}/messages")
     public PagedApiResponse<MessageResponse> list(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long groupId,
+        @PathVariable Long topicId,
         @RequestParam(value = "cursor", required = false) String cursor,
         @RequestParam(value = "limit", defaultValue = "30") int limit,
         HttpServletRequest request) {
         PageSlice<MessageResponse> slice =
-            messageService.list(userId, projectId, groupId, cursor, limit);
+            messageService.list(userId, projectId, topicId, cursor, limit);
         return new PagedApiResponse<>(
             slice.getData(),
             slice.getPage(),
@@ -69,16 +69,16 @@ public class MessageController {
      * afterSequence 为非负数；还有下一页时，用本页最后一条消息的 sequence 继续补拉。
      * limit 默认 100，必须在 1～100。
      */
-    @GetMapping("/projects/{projectId}/groups/{groupId}/messages/incremental")
+    @GetMapping("/projects/{projectId}/topics/{topicId}/messages/incremental")
     public PagedApiResponse<MessageResponse> listIncremental(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long groupId,
+        @PathVariable Long topicId,
         @RequestParam long afterSequence,
         @RequestParam(defaultValue = "100") int limit,
         HttpServletRequest request) {
         PageSlice<MessageResponse> slice =
-            messageService.listAfterSequence(userId, projectId, groupId, afterSequence, limit);
+            messageService.listAfterSequence(userId, projectId, topicId, afterSequence, limit);
         return new PagedApiResponse<>(
             slice.getData(),
             slice.getPage(),
@@ -86,16 +86,16 @@ public class MessageController {
     }
 
     /**
-     * 按 ID 查询群消息，供通知定位或读取分页之外的消息使用。
+     * 按 ID 查询Topic 消息，供通知定位或读取分页之外的消息使用。
      */
-    @GetMapping("/projects/{projectId}/groups/{groupId}/messages/{messageId}")
+    @GetMapping("/projects/{projectId}/topics/{topicId}/messages/{messageId}")
     public ApiResponse<?> getMessage(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long groupId,
+        @PathVariable Long topicId,
         @PathVariable Long messageId,
         HttpServletRequest request) {
-        return ok(messageService.getMessage(userId, projectId, groupId, messageId), request);
+        return ok(messageService.getMessage(userId, projectId, topicId, messageId), request);
     }
 
     private ApiResponse<?> ok(Object data, HttpServletRequest request) {

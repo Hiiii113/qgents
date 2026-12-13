@@ -25,12 +25,12 @@ import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.chat.dto.Mention;
 import qg.qgent.chat.dto.MessageSendRequest;
-import qg.qgent.chat.entity.ChatGroupEntity;
+import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.DirectConversationEntity;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.event.DirectMessageSentEvent;
 import qg.qgent.chat.event.MessageSentEvent;
-import qg.qgent.chat.mapper.ChatGroupMapper;
+import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.ApiException;
@@ -40,16 +40,16 @@ import qg.qgent.support.TestIds;
 import qg.qgent.user.mapper.UserMapper;
 
 /**
- * 私聊消息：直接发给 Agent 即触发回复，且私聊不外溢成群记忆或提及通知。
+ * 私聊消息：直接发给 Agent 即触发回复，且私聊不外溢成Topic 记忆或提及通知。
  */
 class MessageServiceDirectTest {
 
     private final MessageMapper messageMapper = mock(MessageMapper.class);
-    private final ChatGroupMapper groupMapper = mock(ChatGroupMapper.class);
+    private final TopicMapper groupMapper = mock(TopicMapper.class);
     private final DirectConversationMapper directConversations =
             mock(DirectConversationMapper.class);
     private final UserMapper userMapper = mock(UserMapper.class);
-    private final GroupService groupService = mock(GroupService.class);
+    private final TopicService groupService = mock(TopicService.class);
     private final EventService eventService = mock(EventService.class);
     private final NotificationService notificationService = mock(NotificationService.class);
     private final ApplicationEventPublisher eventPublisher =
@@ -79,7 +79,7 @@ class MessageServiceDirectTest {
 
     @BeforeEach
     void initializeMetadata() {
-        initialize(ChatGroupEntity.class);
+        initialize(TopicEntity.class);
         initialize(MessageEntity.class);
     }
 
@@ -92,8 +92,8 @@ class MessageServiceDirectTest {
     }
 
     @Test
-    void userMessageInAnAgentConversationTriggersThatAgentWithoutMentionsOrGroupMemory() {
-        ChatGroupEntity conversation = directConversation();
+    void userMessageInAnAgentConversationTriggersThatAgentWithoutMentionsOrTopicMemory() {
+        TopicEntity conversation = directConversation();
         givenConversation(conversation);
         when(directConversations.selectById(conversationId))
                 .thenReturn(conversationRow(agentId));
@@ -123,13 +123,13 @@ class MessageServiceDirectTest {
 
     @Test
     void idempotentRetryReturnsTheStoredMessageWithoutTriggeringTheAgentAgain() {
-        ChatGroupEntity conversation = directConversation();
+        TopicEntity conversation = directConversation();
         givenConversation(conversation);
         MessageSendRequest body = text("重试这一条");
         body.setClientMessageId("client-1");
         MessageEntity stored = new MessageEntity();
         stored.setId(TestIds.next());
-        stored.setGroupId(conversationId);
+        stored.setTopicId(conversationId);
         stored.setSequenceNo(3L);
         stored.setAuthorUserId(actor);
         stored.setSenderType("USER");
@@ -147,7 +147,7 @@ class MessageServiceDirectTest {
 
     @Test
     void directMessageRejectsMentionsInsteadOfLeakingThemIntoNotifications() {
-        ChatGroupEntity conversation = directConversation();
+        TopicEntity conversation = directConversation();
         givenConversation(conversation);
         MessageSendRequest body = text("你好");
         Mention mention = new Mention();
@@ -167,7 +167,7 @@ class MessageServiceDirectTest {
 
     @Test
     void anAgentCanOnlyReplyInTheConversationWhereItIsThePeer() {
-        ChatGroupEntity conversation = directConversation();
+        TopicEntity conversation = directConversation();
         when(groupMapper.selectOne(any())).thenReturn(conversation);
         when(directConversations.countAgentPeer(conversationId, agentId)).thenReturn(0);
 
@@ -182,7 +182,7 @@ class MessageServiceDirectTest {
 
     @Test
     void thePeerAgentRepliesInsideTheConversationAsAnAgentMessage() {
-        ChatGroupEntity conversation = directConversation();
+        TopicEntity conversation = directConversation();
         givenConversation(conversation);
         when(directConversations.countAgentPeer(conversationId, agentId)).thenReturn(1);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
@@ -204,7 +204,7 @@ class MessageServiceDirectTest {
         verify(eventPublisher, never()).publishEvent(any(DirectMessageSentEvent.class));
     }
 
-    private void givenConversation(ChatGroupEntity conversation) {
+    private void givenConversation(TopicEntity conversation) {
         when(groupMapper.selectOne(any())).thenReturn(conversation);
         when(messageMapper.nextSequence(conversationId)).thenReturn(1L);
         when(messageMapper.insert(any(MessageEntity.class)))
@@ -217,19 +217,19 @@ class MessageServiceDirectTest {
         when(directConversations.countAgentPeer(conversationId, agentId)).thenReturn(1);
     }
 
-    private ChatGroupEntity directConversation() {
-        ChatGroupEntity conversation = new ChatGroupEntity();
+    private TopicEntity directConversation() {
+        TopicEntity conversation = new TopicEntity();
         conversation.setId(conversationId);
         conversation.setProjectId(projectId);
-        conversation.setKind(ChatGroupEntity.KIND_DIRECT);
-        conversation.setDefaultGroup(false);
+        conversation.setKind(TopicEntity.KIND_DIRECT);
+        conversation.setDefaultTopic(false);
         conversation.setName("私聊");
         return conversation;
     }
 
     private DirectConversationEntity conversationRow(Long peerAgentId) {
         DirectConversationEntity row = new DirectConversationEntity();
-        row.setGroupId(conversationId);
+        row.setTopicId(conversationId);
         row.setProjectId(projectId);
         row.setParticipantAType(DirectConversationEntity.TYPE_USER);
         row.setParticipantAId(actor);

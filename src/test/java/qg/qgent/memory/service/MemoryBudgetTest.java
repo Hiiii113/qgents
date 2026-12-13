@@ -8,7 +8,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import qg.qgent.chat.service.GroupService;
+import qg.qgent.chat.service.TopicService;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
@@ -24,11 +24,11 @@ class MemoryBudgetTest {
     @TempDir Path root;
 
     private final Long projectId = TestIds.next();
-    private final Long groupId = TestIds.next();
+    private final Long topicId = TestIds.next();
     private final Long agentId = TestIds.next();
     private final String tooLong = "x".repeat(MAX_CHARS + 1);
     private ProjectMemoryService projectMemories;
-    private GroupMemoryService groupMemories;
+    private TopicMemoryService groupMemories;
     private AgentMemoryService agentMemories;
 
     @BeforeEach
@@ -44,27 +44,27 @@ class MemoryBudgetTest {
                         mock(EventService.class),
                         document);
         groupMemories =
-                new GroupMemoryService(
+                new TopicMemoryService(
                         mock(ProjectAccessService.class),
-                        mock(GroupService.class),
+                        mock(TopicService.class),
                         directories,
                         document,
-                        new GroupMemoryMetaStore());
+                        new TopicMemoryMetaStore());
         agentMemories = new AgentMemoryService(mock(ProjectMapper.class), directories, document);
     }
 
     @Test
     void overBudgetWriteIsRejectedForAllThreeMemoryKindsWithoutChangingStoredContent() {
         projectMemories.update(TestIds.next(), projectId, "项目原有约定");
-        groupMemories.writeByAgent(projectId, groupId, "群原有约定");
+        groupMemories.writeByAgent(projectId, topicId, "群原有约定");
         agentMemories.save(projectId, agentId, "Agent 原有约定");
 
         assertRejected(() -> projectMemories.update(TestIds.next(), projectId, tooLong));
-        assertRejected(() -> groupMemories.writeByAgent(projectId, groupId, tooLong));
+        assertRejected(() -> groupMemories.writeByAgent(projectId, topicId, tooLong));
         assertRejected(() -> agentMemories.save(projectId, agentId, tooLong));
 
         assertThat(projectMemories.read(projectId).getContent()).isEqualTo("项目原有约定");
-        assertThat(groupMemories.read(projectId, groupId).getContent()).isEqualTo("群原有约定");
+        assertThat(groupMemories.read(projectId, topicId).getContent()).isEqualTo("群原有约定");
         assertThat(agentMemories.view(projectId, agentId)).isEqualTo("Agent 原有约定");
     }
 

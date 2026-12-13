@@ -16,7 +16,7 @@ import java.util.stream.Stream;
 /**
  * 项目持久目录：一个项目一个目录，按项目 ID 命名。
  * <p>
- * 目录内 memory.md 是项目记忆，groups/ 保存每个群聊的群记忆，.git/ 保存各仓库共享的 bare Git 数据，
+ * 目录内 memory.md 是项目记忆，topics/ 保存每个Topic的Topic 记忆，.git/ 保存各仓库共享的 bare Git 数据，
  * workspaces/ 保存每个 Workspace 的普通工作文件（每仓库一个 worktree），
  * caches/ 保存跨沙箱复用的包管理器缓存，与代码和 Git 数据分开放置。
  */
@@ -42,10 +42,10 @@ public class ProjectDirectoryService {
     }
 
     /**
-     * 项目内某个群聊的目录，群记忆等群级文件位于其中；不存在时创建。
+     * 项目内某个Topic的目录，Topic 记忆等群级文件位于其中；不存在时创建。
      */
-    public Path groupRoot(Long projectId, Long groupId) {
-        return create(projectRoot(projectId).resolve("groups").resolve(groupId.toString()));
+    public Path groupRoot(Long projectId, Long topicId) {
+        return create(projectRoot(projectId).resolve("topics").resolve(topicId.toString()));
     }
 
     /**

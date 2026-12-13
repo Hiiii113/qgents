@@ -15,7 +15,7 @@ import java.util.List;
 
 /**
  * 项目内 Agent 接口：查询已启用 Agent 供群设置邀请、成员提交自定义 Agent 申请，
- * 以及项目管理员停用或重新启用 Agent。申请审批在群聊里由项目管理员完成，本接口不提供审批入口。
+ * 以及项目管理员停用或重新启用 Agent。申请审批在Topic里由项目管理员完成，本接口不提供审批入口。
  */
 @RestController
 @RequestMapping("/api/v1")
