@@ -4,8 +4,8 @@
 
     <update id="finish">
         UPDATE agent_run_tools
-        SET state = #{state}, output = #{output}, finished_at = #{finishedAt}
-        WHERE run_id = #{runId} AND tool_call_id = #{toolCallId}
+        SET state = #{state}, error_code = #{errorCode}, output = #{output}, finished_at = #{finishedAt}
+        WHERE run_id = #{runId} AND tool_call_id = #{toolCallId} AND state = 'running'
     </update>
 
     <select id="byRunIds" resultType="qg.qgent.harness.entity.AgentRunToolEntity">
@@ -14,5 +14,17 @@
         <foreach collection="runIds" item="runId" open="(" separator="," close=")">#{runId}</foreach>
         ORDER BY id
     </select>
+
+    <update id="cancelRunningByRunId">
+        UPDATE agent_run_tools
+        SET state = 'cancelled', finished_at = #{finishedAt}
+        WHERE run_id = #{runId} AND state = 'running'
+    </update>
+
+    <update id="markInterruptedRunning">
+        UPDATE agent_run_tools
+        SET state = 'interrupted'
+        WHERE state = 'running'
+    </update>
 
 </mapper>

@@ -69,14 +69,17 @@ class AgentStreamServiceTest {
             Long runId = invocation.getArgument(0);
             String toolCallId = invocation.getArgument(1);
             for (AgentRunToolEntity row : toolRows) {
-                if (row.getRunId().equals(runId) && row.getToolCallId().equals(toolCallId)) {
+                if (row.getRunId().equals(runId)
+                        && row.getToolCallId().equals(toolCallId)
+                        && AgentRunToolEntity.STATE_RUNNING.equals(row.getState())) {
                     row.setState(invocation.getArgument(2));
-                    row.setOutput(invocation.getArgument(3));
-                    row.setFinishedAt(invocation.getArgument(4));
+                    row.setErrorCode(invocation.getArgument(3));
+                    row.setOutput(invocation.getArgument(4));
+                    row.setFinishedAt(invocation.getArgument(5));
                 }
             }
             return null;
-        }).when(toolRuns).finish(any(), any(), any(), any(), any());
+        }).when(toolRuns).finish(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -90,11 +93,13 @@ class AgentStreamServiceTest {
         sink.roundStarted();
         sink.delta("过渡文字不应该进入消息流".repeat(30));
         sink.toolStarted("call-1", "read_file", "{\"path\":\"src/Secret.java\",\"token\":\"sk-secret\"}");
-        sink.toolFinished("call-1", "read_file", false, "{\"error\":\"raw secret output\"}");
+        sink.toolFinished("call-1", "read_file", "failed", "FILE_NOT_FOUND", "{\"error\":\"raw secret output\"}");
         sink.toolStarted("call-2", "read_file", "{\"path\":\"src/Secret.java\"}");
-        sink.toolFinished("call-2", "read_file", true, "{\"content\":\"private code\"}");
+        sink.toolFinished("call-2", "read_file", "ok", null, "{\"content\":\"private code\"}");
         sink.toolStarted("call-3", "custom_neutral", "{\"raw\":\"hidden\"}");
-        sink.toolFinished("call-3", "custom_neutral", null, "plain text output");
+        sink.toolFinished("call-3", "custom_neutral", "done", null, "plain text output");
+        sink.toolStarted("call-4", "run_command", "{\"command\":[\"git\",\"status\"]}");
+        sink.toolFinished("call-4", "run_command", "cancelled", null, "cancelled");
 
         AgentRunSnapshot active = recent(run, run.getCreatedBy());
         assertThat(active.getAgentName()).isEqualTo("后端 Agent");
@@ -103,7 +108,8 @@ class AgentStreamServiceTest {
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.FAILED, false),
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.SUCCEEDED, false),
-                org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.UNKNOWN, false));
+                org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.UNKNOWN, false),
+                org.assertj.core.groups.Tuple.tuple("执行命令 git", ExecutionStepStatus.CANCELLED, false));
         // 迟到的同 callId 再次开始不能让已结束步骤回退到 RUNNING。
         sink.toolStarted("call-1", "read_file", "{\"path\":\"src/Secret.java\"}");
         assertThat(recent(run, run.getCreatedBy()).getSteps().getFirst().status())
@@ -112,7 +118,6 @@ class AgentStreamServiceTest {
         String serializedActive = JsonMapper.builder().build().writeValueAsString(active);
         assertThat(serializedActive)
             .doesNotContain("sk-secret", "raw secret output", "private code", "plain text output", "过渡文字");
-
         run.setStatus(RunStatus.SUCCEEDED);
         run.setRounds(2);
         run.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
@@ -145,10 +150,10 @@ class AgentStreamServiceTest {
         RunStreamSink rootSink = service.sink(root);
         RunStreamSink childSink = service.sink(child);
         rootSink.toolStarted("root-1", "start_subagent", "{}");
-        rootSink.toolFinished("root-1", "start_subagent", true, "{\"ok\":true}");
+        rootSink.toolFinished("root-1", "start_subagent", "ok", null, "{\"ok\":true}");
         childSink.roundStarted();
         childSink.toolStarted("child-1", "run_command", "{\"command\":[\"mvn\",\"test\"]}");
-        childSink.toolFinished("child-1", "run_command", true, "{\"ok\":true}");
+        childSink.toolFinished("child-1", "run_command", "ok", null, "{\"ok\":true}");
         childSink.toolStarted("child-2", "edit_file", "{\"path\":\"src/App.java\"}");
 
         AgentRunSnapshot running = recent(root, root.getCreatedBy());
@@ -338,7 +343,7 @@ class AgentStreamServiceTest {
             .containsEntry("activity", "正在停止…");
         assertThat(recent(run, run.getCreatedBy()).getActivity()).isEqualTo("正在停止…");
 
-        sink.toolFinished("call", "run_command", true, null);
+        sink.toolFinished("call", "run_command", "ok", null, null);
         assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在停止…");
 
         run.setStatus(RunStatus.CANCELLED);
@@ -376,12 +381,27 @@ class AgentStreamServiceTest {
         AgentRunEntity active = run();
         RunStreamSink sink = service.sink(active);
         sink.toolStarted("call", "t".repeat(80), "x".repeat(2500));
-        sink.toolFinished("call", "t".repeat(80), false, "y".repeat(2500));
+        sink.toolFinished("call", "t".repeat(80), "failed", "E".repeat(80), "y".repeat(2500));
         AgentRunToolEntity stored = toolRows.getFirst();
         assertThat(stored.getTool()).isEqualTo("t".repeat(64));
         assertThat(stored.getState()).isEqualTo("failed");
+        assertThat(stored.getErrorCode()).isEqualTo("E".repeat(64));
         assertThat(stored.getInput()).isEqualTo("x".repeat(2000) + "…");
         assertThat(stored.getOutput()).isEqualTo("y".repeat(2000) + "…");
+
+        // 迟到的工具结果在运行结束后仍结算到存储，不再发送实时事件。
+        sink.toolStarted("call-late", "read_file", "{\"path\":\"a.txt\"}");
+        active.setStatus(RunStatus.SUCCEEDED);
+        sink.finished();
+        int frameCount = frames().size();
+        sink.toolFinished("call-late", "read_file", "done", null, "file contents");
+        assertThat(frames()).hasSize(frameCount);
+        AgentRunToolEntity late = toolRows.getLast();
+        assertThat(late.getToolCallId()).isEqualTo("call-late");
+        assertThat(late.getState()).isEqualTo("done");
+        assertThat(late.getErrorCode()).isNull();
+        assertThat(late.getOutput()).isEqualTo("file contents");
+        assertThat(late.getFinishedAt()).isAfterOrEqualTo(late.getStartedAt());
     }
 
     @Test

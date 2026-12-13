@@ -101,6 +101,10 @@ final class ChildRuns {
             return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限，请等待或复用现有子对话");
         }
         AgentRunEntity run = runs.startChild(parent, instruction, workspaceId);
+        if (loop.modelName() != null && !loop.modelName().isBlank()) {
+            run.setModelName(loop.modelName());
+            runs.save(run);
+        }
         Execution child = new Execution(run, conversation.apply(instruction), workspaceId);
         if (!reserve(child)) {
             runs.finish(run, RunStatus.FAILED, "同时运行的子 Agent 已达到上限", 0);

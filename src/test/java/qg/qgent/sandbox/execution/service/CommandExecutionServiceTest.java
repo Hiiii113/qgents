@@ -89,6 +89,65 @@ class CommandExecutionServiceTest {
     }
 
     @Test
+    void multipleCommandsInOneRunPersistDistinctToolCallIdsAndOutcomes() throws Exception {
+        Fixture fixture = fixture();
+        Long runId = TestIds.next(), workspace = TestIds.next();
+        AtomicReference<String> observedCallId = new AtomicReference<>();
+        when(fixture.commands()
+                .run(any(), any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(invocation -> {
+                observedCallId.set(SandboxExecutionContext.currentToolCallId());
+                List<String> cmd = invocation.getArgument(3);
+                if ("missing-bin".equals(cmd.getFirst())) {
+                    throw new SandboxException(
+                        org.springframework.http.HttpStatus.BAD_GATEWAY,
+                        "DOCKER_EXEC_FAILED",
+                        "无法启动命令");
+                }
+                return outcome(5);
+            });
+
+        CommandExecution nonZero =
+            fixture.service()
+                .start(
+                    fixture.sandboxId(),
+                    runId,
+                    "call-test-1",
+                    workspace,
+                    ".",
+                    List.of("mvn", "test"),
+                    Duration.ofMinutes(5),
+                    Map.of());
+        CommandExecution nonZeroDone =
+            fixture.service().await(nonZero.id(), Duration.ofSeconds(5));
+        assertEquals("call-test-1", observedCallId.get());
+
+        CommandExecution failedStart =
+            fixture.service()
+                .start(
+                    fixture.sandboxId(),
+                    runId,
+                    "call-start-2",
+                    workspace,
+                    ".",
+                    List.of("missing-bin"),
+                    Duration.ofMinutes(5),
+                    Map.of());
+        CommandExecution failedStartDone =
+            fixture.service().await(failedStart.id(), Duration.ofSeconds(5));
+        assertEquals("call-start-2", observedCallId.get());
+
+        assertEquals(ExecutionStatus.SUCCEEDED, nonZeroDone.status());
+        assertEquals(5, nonZeroDone.exitCode());
+        assertEquals("call-test-1", fixture.rows().get(nonZero.id()).getToolCallId());
+
+        assertEquals(ExecutionStatus.FAILED, failedStartDone.status());
+        assertEquals(null, failedStartDone.exitCode());
+        assertEquals("DOCKER_EXEC_FAILED", failedStartDone.failureCode());
+        assertEquals("call-start-2", fixture.rows().get(failedStart.id()).getToolCallId());
+    }
+
+    @Test
     void commandWaitUsesCompletionNotificationAndPreservesContext() throws Exception {
         Fixture fixture = fixture();
         Long child = TestIds.next();

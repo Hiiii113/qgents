@@ -90,11 +90,8 @@ final class ToolStepSummary {
         };
     }
 
-    static ExecutionStepStatus fromOutcome(Boolean ok) {
-        if (ok == null) {
-            return ExecutionStepStatus.UNKNOWN;
-        }
-        return ok ? ExecutionStepStatus.SUCCEEDED : ExecutionStepStatus.FAILED;
+    static ExecutionStepStatus fromToolState(String toolState) {
+        return stepStatus(toolState, RunStatus.FAILED);
     }
 
     private static String withFileTarget(String verb, String rawInput) {

@@ -49,6 +49,7 @@ public class AgentStreamService {
     // Topic 成员推送目标缓存：每条事件都查库会成为热点，短暂缓存足以覆盖成员变动。
     private static final long MEMBER_CACHE_MS = 10_000;
     private static final int TOOL_NAME_LIMIT = 64;
+    private static final int ERROR_CODE_LIMIT = 64;
     // 工具入参与结果只保留前 2000 字，截断时末尾加省略号。
     private static final int TOOL_TEXT_LIMIT = 2000;
 
@@ -249,9 +250,13 @@ public class AgentStreamService {
     }
 
     private void onStepFinished(
-        LiveRun state, Long stepRunId, String toolCallId, Boolean ok, LocalDateTime finishedAt) {
+        LiveRun state,
+        Long stepRunId,
+        String toolCallId,
+        String toolState,
+        LocalDateTime finishedAt) {
         String stepId = stepId(stepRunId, toolCallId);
-        ExecutionStepStatus nextStatus = ToolStepSummary.fromOutcome(ok);
+        ExecutionStepStatus nextStatus = ToolStepSummary.fromToolState(toolState);
         String finishedIso = iso(finishedAt);
         synchronized (state) {
             if (state.closed) {
@@ -674,6 +679,14 @@ public class AgentStreamService {
             : name;
     }
 
+    private static String errorCode(String code) {
+        if (code == null || code.isBlank()) return null;
+        String stripped = code.strip();
+        return stripped.length() > ERROR_CODE_LIMIT
+            ? stripped.substring(0, ERROR_CODE_LIMIT)
+            : stripped;
+    }
+
     private static String truncate(String text) {
         return text == null || text.length() <= TOOL_TEXT_LIMIT
             ? text
@@ -900,7 +913,7 @@ public class AgentStreamService {
             row.setToolCallId(toolCallId);
             row.setTool(toolName(toolName));
             row.setRound(state.round);
-            row.setState("running");
+            row.setState(AgentRunToolEntity.STATE_RUNNING);
             row.setInput(truncate(input));
             row.setStartedAt(now);
             toolRuns.insert(row);
@@ -908,18 +921,25 @@ public class AgentStreamService {
         }
 
         @Override
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
+        public void toolFinished(
+            String toolCallId,
+            String toolName,
+            String toolState,
+            String errorCode,
+            String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 state.run.getId(),
                 toolCallId,
-                ok == null ? "done" : ok ? "ok" : "failed",
+                toolState,
+                errorCode(errorCode),
                 truncate(output),
                 now);
             if (state.closed) {
                 return;
             }
-            onStepFinished(state, state.run.getId(), toolCallId, ok, now);
+            onStepFinished(state, state.run.getId(), toolCallId, toolState, now);
         }
 
         @Override
@@ -964,7 +984,7 @@ public class AgentStreamService {
             row.setToolCallId(toolCallId);
             row.setTool(toolName(toolName));
             row.setRound(Math.max(1, round.get()));
-            row.setState("running");
+            row.setState(AgentRunToolEntity.STATE_RUNNING);
             row.setInput(truncate(input));
             row.setStartedAt(now);
             toolRuns.insert(row);
@@ -975,17 +995,24 @@ public class AgentStreamService {
         }
 
         @Override
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
+        public void toolFinished(
+            String toolCallId,
+            String toolName,
+            String toolState,
+            String errorCode,
+            String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 child.getId(),
                 toolCallId,
-                ok == null ? "done" : ok ? "ok" : "failed",
+                toolState,
+                errorCode(errorCode),
                 truncate(output),
                 now);
             LiveRun root = live.get(child.getParentRunId());
             if (root != null) {
-                onStepFinished(root, child.getId(), toolCallId, ok, now);
+                onStepFinished(root, child.getId(), toolCallId, toolState, now);
             }
         }
 
