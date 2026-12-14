@@ -35,6 +35,7 @@ import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.support.TestIds;
@@ -49,19 +50,6 @@ class AgentLoopTest {
 
     private AgentLoop loop(int rounds, Duration timeout) {
         return new AgentLoop(model, new ObjectMapper(), rounds, 4, timeout);
-    }
-
-    private AgentLoop loop(
-            int rounds, int softBudgetChars, int keepRecentRounds, int foldIntervalRounds) {
-        return new AgentLoop(
-                model,
-                new ObjectMapper(),
-                rounds,
-                4,
-                Duration.ofMinutes(5),
-                softBudgetChars,
-                keepRecentRounds,
-                foldIntervalRounds);
     }
 
     @Test
@@ -158,101 +146,526 @@ class AgentLoopTest {
     }
 
     @Test
-    void foldsOlderLargeToolResultsOnlyWhenTheSoftBudgetIsExceeded() {
-        AgentLoop loop = loop(4, 800, 1, 10);
-        String payload = "工具结果".repeat(300);
+    void foldsOlderLargeToolResultsAt80PercentWhileProtectingRecentSixRoundsAndToolCallPairing() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String largePayload = "result-block-".repeat(80); // 1040 chars > foldable threshold
+        String smallPayload = "short-ok";
+        AtomicInteger call = new AtomicInteger();
         when(model.stream(any(), any()))
-                .thenReturn(
-                        toolCallWithReasoning("call-1", "big", "先想一下"),
-                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
-                        reply("完成"));
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-1-big", "big", "{}"),
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-1-small", "small", "{}")),
+                                                        "think-round-1"),
+                                                "tool_calls",
+                                                new ModelClient.Usage(1_000, 40, 0, 10)));
+                            }
+                            if (n <= 7) {
+                                long prompt = n == 7 ? 7_950L : 1_000L + n * 300L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-" + n, "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 30, 0, 0)));
+                            }
+                            return reply("done");
+                        });
         AgentLoop.Conversation conversation =
-                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("Initial task")));
 
         AgentLoop.Result result =
                 loop.run(
                         TestIds.next(),
                         conversation,
-                        () -> callbacks(new BigTools(payload)),
+                        () -> callbacks(new BigAndSmallTools(largePayload, smallPayload)),
                         () -> false);
 
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(3)).stream(requests.capture(), any());
-        List<ModelMessage> last = requests.getAllValues().getLast().messages();
-        // 首轮用户指令保持原样。
-        assertThat(text(last.get(1))).isEqualTo("首轮指令");
-        // 助手消息的工具调用与思考内容不被折叠。
-        ModelMessage.AssistantMessage first = (ModelMessage.AssistantMessage) last.get(2);
-        assertThat(first.toolCalls())
+        verify(model, times(8)).stream(requests.capture(), any());
+        // Round 7 has only 6 prior rounds: nothing folded yet.
+        assertThat(response(requests.getAllValues().get(6).messages(), "call-1-big").responseData())
+                .contains(largePayload);
+        // Round 8 reaches >= 80% (7950 + new assistant/tool output >= 8000): round 1 large output folds,
+        // while initial task, reasoningContent, small tool output, toolCallId pairing, and recent 6 rounds (2..7) stay intact.
+        List<ModelMessage> round8 = requests.getAllValues().get(7).messages();
+        assertThat(text(round8.get(1))).isEqualTo("Initial task");
+        ModelMessage.AssistantMessage firstAssistant = (ModelMessage.AssistantMessage) round8.get(2);
+        assertThat(firstAssistant.toolCalls())
                 .extracting(ModelMessage.ToolCall::id)
-                .containsExactly("call-1");
-        assertThat(first.reasoningContent()).isEqualTo("先想一下");
-        // 较早轮次的大工具结果被折叠，最近一轮保持完整。
-        assertThat(response(last, "call-1").responseData())
-                .doesNotContain("工具结果")
-                .contains("已折叠");
-        assertThat(response(last, "call-2").responseData()).contains(payload);
+                .containsExactly("call-1-big", "call-1-small");
+        assertThat(firstAssistant.reasoningContent()).isEqualTo("think-round-1");
+        assertThat(response(round8, "call-1-big").responseData())
+                .doesNotContain("result-block-")
+                .contains("folded")
+                .doesNotContainPattern("[\\u4e00-\\u9fff]");
+        assertThat(response(round8, "call-1-small").responseData()).isEqualTo(smallPayload);
+        for (int protectedRound = 2; protectedRound <= 7; protectedRound++) {
+            assertThat(response(round8, "call-" + protectedRound).responseData())
+                    .as("round %d must stay protected inside recent 6 rounds", protectedRound)
+                    .contains(largePayload);
+        }
     }
 
     @Test
-    void keepsLargeToolResultsWhileUnderTheSoftBudget() {
-        AgentLoop loop = loop(4, 1_000_000, 1, 10);
-        String payload = "工具结果".repeat(300);
+    void doesNotFoldWhenOccupancyStaysJustBelow80Percent() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String largePayload = "x".repeat(600);
+        AtomicInteger call = new AtomicInteger();
         when(model.stream(any(), any()))
-                .thenReturn(
-                        toolCalls(new ModelMessage.ToolCall("call-1", "big", "{}")),
-                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
-                        reply("完成"));
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(1_000, 10, 0, 0)));
+                            }
+                            if (n <= 7) {
+                                // Round 7: 7900 prompt + ~20 assistant + ~10 small tool response < 8000 (80%).
+                                long prompt = n == 7 ? 7_900L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            return reply("done");
+                        });
         AgentLoop.Conversation conversation =
-                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("Initial task")));
 
         AgentLoop.Result result =
                 loop.run(
                         TestIds.next(),
                         conversation,
-                        () -> callbacks(new BigTools(payload)),
+                        () -> callbacks(new BigAndSmallTools(largePayload, "ok")),
                         () -> false);
 
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(3)).stream(requests.capture(), any());
-        assertThat(response(requests.getAllValues().getLast().messages(), "call-1").responseData())
-                .contains(payload);
+        verify(model, times(8)).stream(requests.capture(), any());
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .isEqualTo(largePayload);
     }
 
     @Test
-    void foldSpacingKeepsTheAlreadySentPrefixStable() {
-        AgentLoop loop = loop(6, 800, 1, 10);
-        String payload = "工具结果".repeat(300);
+    void anchorsOnReportedPromptTokensWithoutDoubleCountingEarlierLargeHistory() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String hugePayload = "a".repeat(12_000); // ~3000 estimated tokens each
+        AtomicInteger call = new AtomicInteger();
         when(model.stream(any(), any()))
-                .thenReturn(
-                        toolCalls(new ModelMessage.ToolCall("call-1", "big", "{}")),
-                        toolCalls(new ModelMessage.ToolCall("call-2", "big", "{}")),
-                        toolCalls(new ModelMessage.ToolCall("call-3", "big", "{}")),
-                        toolCalls(new ModelMessage.ToolCall("call-4", "big", "{}")),
-                        reply("完成"));
-        AgentLoop.Conversation conversation =
-                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("首轮指令")));
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n <= 6) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(4_000, 20, 0, 0)));
+                            }
+                            if (n == 7) {
+                                // Reported promptTokens is 5000 even though prior 6 huge payloads sum to >18000 heuristic tokens.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(5_000, 20, 0, 0)));
+                            }
+                            if (n == 8) {
+                                // Now add a genuinely large new tool result (~3000 tokens) on top of 5200 promptTokens -> >= 8000.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(5_200, 20, 0, 0)));
+                            }
+                            return reply("done");
+                        });
 
-        loop.run(
-                TestIds.next(),
-                conversation,
-                () -> callbacks(new BigTools(payload)),
-                () -> false);
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools(hugePayload, "ok")),
+                        () -> false);
 
+        assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(5)).stream(requests.capture(), any());
-        List<ModelMessage> folded = requests.getAllValues().get(2).messages();
-        assertThat(response(folded, "call-1").responseData()).contains("已折叠");
-        // 折叠发生在第 3 轮，之后仍超预算也不在间隔内改写已发送的历史前缀。
-        for (int index = 3; index < 5; index++) {
-            List<ModelMessage> later = requests.getAllValues().get(index).messages();
-            assertThat(later.subList(0, folded.size())).containsExactlyElementsOf(folded);
+        verify(model, times(9)).stream(requests.capture(), any());
+        // Round 8 stayed anchored on 5000 + small delta (~5030 < 8000): no double counting, no fold!
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .isEqualTo(hugePayload);
+        // Round 9 added ~3000 tokens from round 8's new tool result (5200 + 3000 >= 8000): folds rounds 1..2.
+        List<ModelMessage> round9 = requests.getAllValues().get(8).messages();
+        assertThat(response(round9, "call-1").responseData()).contains("folded");
+        assertThat(response(round9, "call-2").responseData()).contains("folded");
+        assertThat(response(round9, "call-3").responseData()).isEqualTo(hugePayload);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "tool_definitions",
+                "tool_arguments",
+                "reasoning_content",
+                "staged_image",
+                "appended_update"
+            })
+    void accountsForToolDefinitionsArgumentsReasoningContentStagedImagesAndUpdates(
+            String inputKind) {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String largePayload = "z".repeat(800);
+        String extraText = "k".repeat(3_200); // ~800 tokens -> pushes 7500 over 8000
+        AgentLoop.Conversation conversation =
+                loop.conversation("Agent", List.of(new ModelMessage.UserMessage("Task")));
+        BigAndSmallTools baseTools = new BigAndSmallTools(largePayload, "ok");
+        ImageTools imageTools = new ImageTools(conversation, () -> {});
+        LargeSchemaTools largeSchemaTools = new LargeSchemaTools();
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(1_000, 10, 0, 0)));
+                            }
+                            if (n <= 6) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                            }
+                            if (n == 7) {
+                                // Reported promptTokens is 7500 (75% < 80%), completionTokens=0 so the specific
+                                // delta input being tested must be what pushes round 8 over 80% (8000).
+                                return switch (inputKind) {
+                                    case "tool_arguments" -> Mono.just(
+                                            new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage(
+                                                            "",
+                                                            List.of(
+                                                                    new ModelMessage.ToolCall(
+                                                                            "call-7",
+                                                                            "echo_small",
+                                                                            "{\"input\":\"" + extraText + "\"}")),
+                                                            null),
+                                                    "tool_calls",
+                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
+                                    case "reasoning_content" -> Mono.just(
+                                            new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage(
+                                                            "",
+                                                            List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                            extraText),
+                                                    "tool_calls",
+                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
+                                    case "staged_image" -> Mono.just(
+                                            new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage(
+                                                            "",
+                                                            List.of(
+                                                                    new ModelMessage.ToolCall(
+                                                                            "call-7",
+                                                                            "show_image",
+                                                                            "{\"attachmentId\":\"7\"}")),
+                                                            null),
+                                                    "tool_calls",
+                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
+                                    default -> Mono.just(
+                                            new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage(
+                                                            "",
+                                                            List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                            null),
+                                                    "tool_calls",
+                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
+                                };
+                            }
+                            return reply("done");
+                        });
+
+        AgentLoop.UpdateSource updates =
+                new AgentLoop.UpdateSource() {
+                    private boolean delivered;
+
+                    public List<ModelMessage> drain() {
+                        if ("appended_update".equals(inputKind) && !delivered && call.get() == 7) {
+                            delivered = true;
+                            return List.of(new ModelMessage.UserMessage("Appended mention: " + extraText));
+                        }
+                        return List.of();
+                    }
+
+                    public List<ModelMessage> awaitNext() {
+                        return List.of();
+                    }
+                };
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        conversation,
+                        () -> {
+                            if ("tool_definitions".equals(inputKind) && call.get() >= 7) {
+                                return callbacks(baseTools, imageTools, largeSchemaTools);
+                            }
+                            return callbacks(baseTools, imageTools);
+                        },
+                        () -> false,
+                        updates);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(8)).stream(requests.capture(), any());
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .as("inputKind=%s should push occupancy >= 80%% and trigger folding", inputKind)
+                .contains("folded");
+    }
+
+    @Test
+    void postFoldReevaluatedOccupancyDropsInsteadOfStayingPinnedToStalePromptTokens() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(16);
+        String hugePayload = "p".repeat(16_000); // ~4000 estimated tokens
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n == 1 || n == 2) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 20, 0, 0)));
+                            }
+                            if (n <= 7) {
+                                long prompt = n == 7 ? 8_200L : 4_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            if (n <= 11) {
+                                // No fresh promptTokens reported after round 8's fold; small deltas only.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                ModelClient.Usage.ZERO));
+                            }
+                            if (n == 12) {
+                                // Round 12 adds a new large payload (~4000 tokens), pushing occupancy back >= 80%.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-12", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                ModelClient.Usage.ZERO));
+                            }
+                            return reply("done");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools(hugePayload, "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(13)).stream(requests.capture(), any());
+        // Round 8 folded call-1 (~4000 tokens freed -> occupancy dropped well below 80%).
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .contains("folded");
+        // Round 12 (4 rounds after round 8): call-2 is outside recent 6 rounds, but re-evaluated occupancy
+        // dropped below 80% after round 8's fold so round 12 must NOT spuriously fold call-2.
+        assertThat(response(requests.getAllValues().get(11).messages(), "call-2").responseData())
+                .isEqualTo(hugePayload);
+        // After round 12 adds another ~4000-token payload, round 13 exceeds 80% again and folds call-2.
+        assertThat(response(requests.getAllValues().get(12).messages(), "call-2").responseData())
+                .contains("folded");
+    }
+
+    @Test
+    void enforcesFourRoundIntervalAfterActualFoldAndAllowsExactBoundaryAtRound24AfterRound20() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(30);
+        String largePayload = "m".repeat(800);
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n <= 23) {
+                                // Stay below 80% until round 19's reply pushes round 20 to >= 80%.
+                                long prompt = n < 19 ? 4_000L : 8_500L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            return reply("done");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("Long task")),
+                        () -> callbacks(new BigAndSmallTools(largePayload, "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(24)).stream(requests.capture(), any());
+        // Round 19: still below 80%, nothing folded.
+        assertThat(response(requests.getAllValues().get(18).messages(), "call-1").responseData())
+                .isEqualTo(largePayload);
+        // Round 20: first fold! Rounds 1..13 folded; recent 6 rounds (14..19) preserved.
+        List<ModelMessage> round20 = requests.getAllValues().get(19).messages();
+        assertThat(response(round20, "call-13").responseData()).contains("folded");
+        assertThat(response(round20, "call-14").responseData()).isEqualTo(largePayload);
+        // Rounds 21, 22, 23: within 4-round cooldown despite >= 80% occupancy -> prefix stays identical.
+        for (int roundIdx : List.of(20, 21, 22)) {
+            List<ModelMessage> later = requests.getAllValues().get(roundIdx).messages();
+            assertThat(later.subList(0, round20.size())).containsExactlyElementsOf(round20);
+            assertThat(response(later, "call-14").responseData()).isEqualTo(largePayload);
         }
+        // Round 24 (24 - 20 == 4): cooldown elapsed -> rounds 14..17 fold, recent 6 rounds (18..23) preserved.
+        List<ModelMessage> round24 = requests.getAllValues().get(23).messages();
+        for (int foldedRound = 14; foldedRound <= 17; foldedRound++) {
+            assertThat(response(round24, "call-" + foldedRound).responseData()).contains("folded");
+        }
+        for (int protectedRound = 18; protectedRound <= 23; protectedRound++) {
+            assertThat(response(round24, "call-" + protectedRound).responseData())
+                    .isEqualTo(largePayload);
+        }
+    }
+
+    @Test
+    void unchangedFoldAttemptDoesNotStartOrResetFourRoundInterval() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(16);
+        String largePayload = "f".repeat(800);
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n <= 12) {
+                                // Only rounds 1 and 6 produce large outputs; every round is >= 80%.
+                                String toolName = (n == 1 || n == 6) ? "big" : "small";
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, toolName, "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(8_500, 20, 0, 0)));
+                            }
+                            return reply("done");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools(largePayload, "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(13)).stream(requests.capture(), any());
+        // Rounds 2..7 were >= 80% with nothing foldable (all within recent 6 rounds). That did NOT start
+        // an interval, so round 8 folds call-1 immediately as soon as it ages out.
+        assertThat(response(requests.getAllValues().get(6).messages(), "call-1").responseData())
+                .isEqualTo(largePayload);
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .contains("folded");
+        // Round 12 (12 - 8 == 4): interval elapsed, but calls 2..5 are all small (unchanged history).
+        // Because round 12 changed nothing, it did NOT reset the interval to 12, so round 13 immediately
+        // folds call-6 as soon as call-6 ages out of the recent 6 rounds (7..12).
+        assertThat(response(requests.getAllValues().get(11).messages(), "call-6").responseData())
+                .isEqualTo(largePayload);
+        assertThat(response(requests.getAllValues().get(12).messages(), "call-6").responseData())
+                .contains("folded");
     }
 
     @Test
@@ -354,11 +767,17 @@ class AgentLoopTest {
     }
 
     @Test
-    void applicationYamlDefaultsMaxRoundsTo100AndAllowsEnvOverride() throws Exception {
-        assertThat(resolveMaxRoundsFromApplicationYaml(java.util.Map.of())).isEqualTo(100);
+    void applicationYamlDefaultsMaxRoundsTo100AndRemovesLegacyCharBudgetKnobs() throws Exception {
+        StandardEnvironment defaults = loadApplicationYaml(java.util.Map.of());
+        assertThat(defaults.getRequiredProperty("app.agent.max-rounds", Integer.class)).isEqualTo(100);
+        assertThat(defaults.containsProperty("app.agent.context.max-memory-chars")).isTrue();
+        assertThat(defaults.containsProperty("app.agent.context.soft-budget-chars")).isFalse();
+        assertThat(defaults.containsProperty("app.agent.context.keep-recent-rounds")).isFalse();
+        assertThat(defaults.containsProperty("app.agent.context.fold-interval-rounds")).isFalse();
 
         int overridden =
-                resolveMaxRoundsFromApplicationYaml(java.util.Map.of("APP_AGENT_MAX_ROUNDS", "35"));
+                loadApplicationYaml(java.util.Map.of("APP_AGENT_MAX_ROUNDS", "35"))
+                        .getRequiredProperty("app.agent.max-rounds", Integer.class);
         assertThat(overridden).isEqualTo(35);
 
         AgentLoop loop = loop(overridden);
@@ -379,7 +798,7 @@ class AgentLoopTest {
         verify(model, times(35)).stream(any(), any());
     }
 
-    private static int resolveMaxRoundsFromApplicationYaml(java.util.Map<String, Object> overrides)
+    private static StandardEnvironment loadApplicationYaml(java.util.Map<String, Object> overrides)
             throws Exception {
         StandardEnvironment environment = new StandardEnvironment();
         environment.getPropertySources().addFirst(new MapPropertySource("testOverrides", overrides));
@@ -389,7 +808,7 @@ class AgentLoopTest {
         for (PropertySource<?> source : yamlSources) {
             environment.getPropertySources().addLast(source);
         }
-        return environment.getRequiredProperty("app.agent.max-rounds", Integer.class);
+        return environment;
     }
 
     @Test
@@ -1300,16 +1719,92 @@ class AgentLoopTest {
         }
     }
 
-    public static class BigTools {
-        private final String payload;
+    public static class BigAndSmallTools {
+        private final String largePayload;
+        private final String smallPayload;
 
-        BigTools(String payload) {
-            this.payload = payload;
+        BigAndSmallTools(String largePayload, String smallPayload) {
+            this.largePayload = largePayload;
+            this.smallPayload = smallPayload;
         }
 
-        @Tool(name = "big", description = "返回大结果")
-        public String big() {
-            return payload;
+        @Tool(name = "big", description = "Return a large tool output")
+        public ToolOutput big() {
+            return ToolOutput.ok(largePayload);
+        }
+
+        @Tool(name = "small", description = "Return a small tool output")
+        public ToolOutput small() {
+            return ToolOutput.ok(smallPayload);
+        }
+
+        @Tool(name = "echo_small", description = "Accept an input and return a small ok result")
+        public ToolOutput echoSmall(@ToolParam(description = "Input payload") String input) {
+            return ToolOutput.ok(smallPayload);
+        }
+    }
+
+    public static class LargeSchemaTools {
+        @Tool(
+                name = "detailed_tool",
+                description =
+                        "Detailed tool description with extensive parameter guidance: "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification "
+                                + "documentation-segment-for-token-budget-accounting-verification")
+        public ToolOutput detailed(
+                @ToolParam(
+                                description =
+                                        "Extensive parameter schema description repeated for token accounting "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification "
+                                                + "parameter-guidance-segment-for-token-budget-verification")
+                        String spec) {
+            return ToolOutput.ok("ok");
         }
     }
 }

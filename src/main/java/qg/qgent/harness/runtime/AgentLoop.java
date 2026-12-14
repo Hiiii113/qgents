@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.metrics.HarnessMetrics;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
@@ -43,9 +44,6 @@ public class AgentLoop {
     private final HarnessMetrics metrics;
     private final int maxRounds;
     private final Duration modelCallTimeout;
-    private final int contextSoftBudgetChars;
-    private final int contextKeepRecentRounds;
-    private final int contextFoldIntervalRounds;
 
     public AgentLoop(
         ModelClient model,
@@ -64,46 +62,6 @@ public class AgentLoop {
         this(model, json, HarnessMetrics.noop(), maxRounds, maxParallelToolCalls, modelCallTimeout);
     }
 
-    public AgentLoop(
-        ModelClient model,
-        ObjectMapper json,
-        HarnessMetrics metrics,
-        int maxRounds,
-        int maxParallelToolCalls,
-        Duration modelCallTimeout) {
-        this(
-            model,
-            json,
-            metrics,
-            maxRounds,
-            maxParallelToolCalls,
-            modelCallTimeout,
-            ContextBudget.DEFAULT_SOFT_BUDGET_CHARS,
-            ContextBudget.DEFAULT_KEEP_RECENT_ROUNDS,
-            ContextBudget.DEFAULT_FOLD_INTERVAL_ROUNDS);
-    }
-
-    AgentLoop(
-        ModelClient model,
-        ObjectMapper json,
-        int maxRounds,
-        int maxParallelToolCalls,
-        Duration modelCallTimeout,
-        int contextSoftBudgetChars,
-        int contextKeepRecentRounds,
-        int contextFoldIntervalRounds) {
-        this(
-            model,
-            json,
-            HarnessMetrics.noop(),
-            maxRounds,
-            maxParallelToolCalls,
-            modelCallTimeout,
-            contextSoftBudgetChars,
-            contextKeepRecentRounds,
-            contextFoldIntervalRounds);
-    }
-
     @Autowired
     public AgentLoop(
         ModelClient model,
@@ -111,24 +69,15 @@ public class AgentLoop {
         HarnessMetrics metrics,
         @Value("${app.agent.max-rounds:100}") int maxRounds,
         @Value("${app.agent.max-parallel-tool-calls:4}") int maxParallelToolCalls,
-        @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout,
-        @Value("${app.agent.context.soft-budget-chars:120000}") int contextSoftBudgetChars,
-        @Value("${app.agent.context.keep-recent-rounds:6}") int contextKeepRecentRounds,
-        @Value("${app.agent.context.fold-interval-rounds:4}") int contextFoldIntervalRounds) {
+        @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout) {
         this.model = model;
         this.metrics = metrics;
         this.toolCalls = new ToolCallExecutor(json, maxParallelToolCalls, metrics);
         if (maxRounds < 1) throw new IllegalArgumentException("max-rounds 必须大于 0");
         if (modelCallTimeout.isZero() || modelCallTimeout.isNegative())
             throw new IllegalArgumentException("model-call-timeout 必须大于 0");
-        // 配置错误在启动期就暴露，不等到第一段运行中途。
-        ContextBudget.validate(
-            contextSoftBudgetChars, contextKeepRecentRounds, contextFoldIntervalRounds);
         this.maxRounds = maxRounds;
         this.modelCallTimeout = modelCallTimeout;
-        this.contextSoftBudgetChars = contextSoftBudgetChars;
-        this.contextKeepRecentRounds = contextKeepRecentRounds;
-        this.contextFoldIntervalRounds = contextFoldIntervalRounds;
     }
 
     /**
@@ -202,10 +151,8 @@ public class AgentLoop {
         int failedToolCalls = 0;
         int truncationRecoveries = 0;
         int currentRound = 0;
-        // 折叠间隔状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
-        ContextBudget budget =
-            new ContextBudget(
-                contextSoftBudgetChars, contextKeepRecentRounds, contextFoldIntervalRounds);
+        // 折叠间隔与用量锚点状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
+        ContextBudget budget = new ContextBudget(effectiveContextWindow());
         try {
             for (int round = 1; round <= maxRounds; round++) {
                 currentRound = round;
@@ -217,7 +164,6 @@ public class AgentLoop {
                         snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
                 }
                 conversation.appendAll(updates.drain());
-                foldHistoryIfOverBudget(runId, conversation, budget, round);
                 List<ToolCallback> tools = availableTools.get();
                 Map<String, ToolCallback> callbacks = new LinkedHashMap<>();
                 for (ToolCallback tool : tools) {
@@ -225,9 +171,12 @@ public class AgentLoop {
                         throw new IllegalArgumentException("重复工具名：" + tool.name());
                     }
                 }
-                List<ModelMessage> messages = new ArrayList<>();
+                List<ModelClient.ToolDefinition> toolDefinitions = toolDefinitions(tools);
+                foldHistoryIfOverBudget(runId, conversation, budget, round, toolDefinitions);
+                List<ModelMessage> sentHistory = conversation.history();
+                List<ModelMessage> messages = new ArrayList<>(sentHistory.size() + 1);
                 messages.add(new ModelMessage.SystemMessage(conversation.systemPrompt()));
-                messages.addAll(conversation.history());
+                messages.addAll(sentHistory);
                 sink.roundStarted();
                 ModelClient.Reply reply;
                 java.util.concurrent.atomic.AtomicReference<Long> roundFirstTokenMs =
@@ -237,7 +186,7 @@ public class AgentLoop {
                 try {
                     call =
                         callModel(
-                            request(tools, messages),
+                            new ModelClient.Request(messages, toolDefinitions),
                             sink,
                             cancelled,
                             loopStartNanos,
@@ -271,6 +220,8 @@ public class AgentLoop {
                 }
                 if (reply != null) {
                     totalUsage = totalUsage.plus(reply.usage());
+                    budget.recordModelReply(
+                        conversation.systemPrompt(), sentHistory, toolDefinitions, reply);
                 }
                 if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
                     metrics.recordLlmCall(
@@ -413,23 +364,32 @@ public class AgentLoop {
     }
 
     /**
-     * 超预算时批量折叠较早的大型工具结果；折叠没有带来变化就不记轮次，也不改写历史。
+     * 达到上下文窗口 80% 时批量折叠较早的大型工具结果；折叠没有带来变化就不记轮次，也不改写历史。
      */
-    private void foldHistoryIfOverBudget(
-        Long runId, Conversation conversation, ContextBudget budget, int round) {
-        List<ModelMessage> history = conversation.history();
-        long estimated = ContextBudget.estimateChars(conversation.systemPrompt(), history);
-        if (!budget.due(round, estimated)) return;
-        List<ModelMessage> folded = budget.fold(history);
-        if (folded == history) return;
-        conversation.replaceHistory(folded);
-        budget.markFolded(round);
-        log.debug(
-            "context folded runId={} round={} charsBefore={} charsAfter={}",
-            runId,
-            round,
-            estimated,
-            ContextBudget.estimateChars(conversation.systemPrompt(), folded));
+    private ContextBudget.FoldOutcome foldHistoryIfOverBudget(
+        Long runId,
+        Conversation conversation,
+        ContextBudget budget,
+        int round,
+        List<ModelClient.ToolDefinition> toolDefinitions) {
+        ContextBudget.FoldOutcome outcome =
+            budget.foldIfDue(round, conversation.systemPrompt(), conversation.history(), toolDefinitions);
+        if (outcome.folded()) {
+            conversation.replaceHistory(outcome.history());
+            log.debug(
+                "context folded runId={} round={} tokensBefore={} tokensAfter={} window={}",
+                runId,
+                round,
+                outcome.tokensBefore(),
+                outcome.tokensAfter(),
+                budget.contextWindow());
+        }
+        return outcome;
+    }
+
+    private long effectiveContextWindow() {
+        long window = model.contextWindow();
+        return window > 0 ? window : AiModelProperties.DEFAULT_CONTEXT_WINDOW;
     }
 
     private static Metrics snapshot(
@@ -455,13 +415,11 @@ public class AgentLoop {
         return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
     }
 
-    private ModelClient.Request request(List<ToolCallback> tools, List<ModelMessage> messages) {
-        return new ModelClient.Request(
-            messages,
-            tools.stream()
-                .map(tool -> new ModelClient.ToolDefinition(
-                    tool.name(), tool.description(), tool.inputSchema()))
-                .toList());
+    private static List<ModelClient.ToolDefinition> toolDefinitions(List<ToolCallback> tools) {
+        return tools.stream()
+            .map(tool -> new ModelClient.ToolDefinition(
+                tool.name(), tool.description(), tool.inputSchema()))
+            .toList();
     }
 
     /**
