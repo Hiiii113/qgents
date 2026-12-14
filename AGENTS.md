@@ -43,23 +43,24 @@
 
 - `agent/` 自定义 Agent 的申请与审批，`tool/AgentApplicationTools` 是审批工具。
 - `harness/` 自研工具循环与运行生命周期：`runtime/` 是主循环与并行工具回调，`briefing/` 管上下文组装、注入顺序与字符预算。
-- `memory/` 三种记忆：项目 `memory.md`、群 `groups/<groupId>/memory.md`、Agent 私有 `agent-memory/<agentId>/memory.md`，统一由 `MemoryDocument` 表示；`ProjectMemoryDiscoveryService` 是后台发现。
+- `memory/` 三种记忆：项目 `memory.md`、Topic `topics/<topicId>/memory.md`、Agent 私有 `agent-memory/<agentId>/memory.md`，统一由 `MemoryDocument` 表示；`ProjectMemoryDiscoveryService` 是后台发现。
 - `sandbox/` Docker 沙箱生命周期、文件系统与命令执行，`tool/CodingTools` 是给模型的编码工具。
 - `workspace/` 项目仓库的 worktree、写租约与操作锁。
-- `chat/` 群聊、提及、已读与跨群检索，`CrossGroupAccessService` 决定一次跨群读取是否被允许。
+- `chat/` Topic、私聊、提及、已读与当前会话检索。Agent 的读取边界见 [ADR-0003](docs/adr/0003-agent-reads-are-confined-to-current-conversation.md)。
 - `project/ team/ user/ auth/` 组织与人，`ProjectAccess` 是项目内的权限判定。
 - `skill/` 项目 Skill；`attachment/` 附件与对象存储；`github/` GitHub App、仓库导入与 PR/Issue 读取。
 - `mcp/` MCP 服务配置、凭证与按发起人的连接授权。
 - `realtime/` WebSocket 事件出口；`notification/` 站内通知与 FCM 推送。
-- `eval/` 评测用例、运行器与报告，入口 `EvalMain`。
+- `eval/` 评测用例、运行器与报告，入口 `EvalMain`。评测隔离与结果存储见 [ADR-0004](docs/adr/0004-eval-runs-outside-chat.md)。
 - `common/` 跨包基础设施（`web/ApiException`、数据库连接监控、存储）。
 
-表结构在 `src/main/resources/db/qgents_schema.sql`，配置入口只有 `src/main/resources/application.yaml`。测试镜像同一套包名，放在 `src/test/java/qg/qgent/<包>/`。
+业务表和评测结果表分别在 `src/main/resources/db/qgents_schema.sql` 和 `src/main/resources/db/eval_schema.sql`，配置入口只有 `src/main/resources/application.yaml`。测试镜像同一套包名，放在 `src/test/java/qg/qgent/<包>/`。
 
 ## 工作流程
 
 - 仅在用户的需求非常小时，才在默认工作区修改并 commit 提交至 develop 分支。
-- 用户的需求符合重构、加需求、改动量大（多个 commit），都使用 `herdr-core` 这个 skill，开一个新的 worktree，结束后提交 pr 并清理 worktree 本地目录。
+- 重构、新功能或涉及多个 commit 的改动使用独立 worktree，完成后提交 PR 并清理本地 worktree。
+- 仅当当前会话的环境变量 `HC_TERMINAL_ID` 非空时使用 `herdr-core`。其他环境直接使用当前终端，不加载该 Skill，也不调用 `hc`。
 - 建议使用 subagent，使用 pi 命令即可，不需要指定模型名称与思考强度；subagent 本身也可以按需继续派出 subagent。
 - 本地有 gh，并且已配置好授权。
 
