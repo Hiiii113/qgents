@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   启动 Qgents Agent 独立评测（不启 Web 端口、不跑后台定时任务）。
 .EXAMPLE
@@ -15,7 +15,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# 使用独立的评测库与数据目录（遵循 ADR-0003，禁止写入日常库）
+# 使用独立的评测库与数据目录（遵循 ADR-0004，禁止写入日常库）
 if (-not $env:PROJECT_DATA_ROOT) {
     $env:PROJECT_DATA_ROOT = (Join-Path $PSScriptRoot "data\eval-runtime")
 }

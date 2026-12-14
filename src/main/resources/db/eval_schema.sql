@@ -1,5 +1,5 @@
 -- Qgents 独立评测库扩展表，MySQL 8.0.16+。
--- 遵循 ADR-0003《评测不经过聊天，使用独立库与文件结果》：
+-- 遵循 ADR-0004《评测不经过聊天，使用独立库与文件结果》：
 -- 1. 仅在独立评测库执行，严禁写入日常库 qgents；
 -- 2. 先在独立评测库执行 src/main/resources/db/qgents_schema.sql，再执行本脚本。
 -- mysql -u <user> -p <eval_database> < src/main/resources/db/eval_schema.sql

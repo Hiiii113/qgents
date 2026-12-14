@@ -17,7 +17,7 @@ import qg.qgent.harness.model.OpenAiModelClient;
 /**
  * 独立评测命令行入口（不启动 Tomcat Web 服务、不运行定时任务）。
  * <p>
- * 遵循 ADR-0003：强制要求连接独立评测库，拒绝写入日常库；
+ * 遵循 ADR-0004：强制要求连接独立评测库，拒绝写入日常库；
  * 支持指定实验名、代码/提示词/工具版本标识、基线批次、不限时运行及任意 OpenAI 兼容端点。
  */
 public final class EvalMain {

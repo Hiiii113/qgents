@@ -94,7 +94,7 @@ Spring Boot 应用 ── MySQL 8.4   业务数据
 
 - [Agent 读取限于当前会话](docs/adr/0003-agent-reads-are-confined-to-current-conversation.md)。
 - [项目共享 MCP 连接](docs/adr/0005-project-shared-mcp-connections.md)。
-- [ADR-0003 评测不经过聊天](docs/adr/0003-eval-runs-outside-chat.md)：评测用独立库、文件结果与独立判分环境。
+- [ADR-0004 评测不经过聊天](docs/adr/0004-eval-runs-outside-chat.md)：评测用独立库、文件结果与独立判分环境。
 
 ## 技术栈
 

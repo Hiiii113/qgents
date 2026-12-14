@@ -4,7 +4,7 @@ import java.net.URI;
 import java.util.Locale;
 
 /**
- * 独立评测库守卫（遵循 ADR-0003）：防止评测数据误写入日常库，并在落库前清理 URL 凭据。
+ * 独立评测库守卫（遵循 ADR-0004）：防止评测数据误写入日常库，并在落库前清理 URL 凭据。
  */
 public final class EvalDatabaseGuard {
     public static final String DEFAULT_DAILY_DB_NAME = "qgents";
@@ -43,7 +43,7 @@ public final class EvalDatabaseGuard {
             throw new IllegalStateException(
                 "禁止将评测数据写入日常库 ("
                     + forbidden
-                    + ")；请遵循 ADR-0003 配置独立评测库（EVAL_DB_URL 或 --db-url，例如 qgents_eval）");
+                    + ")；请遵循 ADR-0004 配置独立评测库（EVAL_DB_URL 或 --db-url，例如 qgents_eval）");
         }
     }
 
