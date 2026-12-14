@@ -64,7 +64,7 @@ import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.dto.TopicMemoryResponse;
@@ -657,13 +657,10 @@ class AgentPlanAndDeliveryFlowTest {
                     topics, history, skills, projectMemory, topicMemory, agentMemory, planService);
 
             SandboxFiles files = mock(SandboxFiles.class);
-            ToolResult readOk = ToolResult.ok();
-            readOk.put("path", "src/Demo.java");
-            readOk.put("content", "1: class Demo {}");
-            when(files.readFile(eq(defaultWorkspaceId), eq("broken.txt"), anyInt(), anyInt()))
+            when(files.readFile(eq(defaultWorkspaceId), eq("broken.txt"), anyInt(), anyInt(), anyInt()))
                 .thenThrow(new IllegalStateException("file service unavailable"));
-            when(files.readFile(eq(defaultWorkspaceId), eq("src/Demo.java"), anyInt(), anyInt()))
-                .thenReturn(readOk);
+            when(files.readFile(eq(defaultWorkspaceId), eq("src/Demo.java"), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.ok("class Demo {}\n"));
 
             this.chatService =
                 new AgentChatService(

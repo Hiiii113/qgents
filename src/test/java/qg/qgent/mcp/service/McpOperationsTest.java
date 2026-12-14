@@ -11,6 +11,7 @@ import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
 import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.mcp.service.McpOperations.RunActor;
+import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.project.service.ProjectAccessService;
 
 import java.net.URI;
@@ -93,6 +94,35 @@ class McpOperationsTest {
         assertThat(operations.discover(bob, SERVICE).tools()).hasSize(1);
         assertThatThrownBy(() -> operations.discover(new RunActor(PROJECT, 99L, BOB), SERVICE))
             .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("MCP_NOT_ASSIGNED"));
+    }
+
+    @Test
+    void callbacksShareAssignedConnectionAcrossMembersAndPassThroughContent() {
+        var server = new McpServer(SERVICE, PROJECT, "Docs", ENDPOINT.toString(), AuthMode.BEARER, true, null);
+        when(mapper.server(PROJECT, SERVICE, false)).thenReturn(Optional.of(server));
+        when(mapper.assignedServers(PROJECT, AGENT)).thenReturn(List.of(server));
+        when(mapper.assignedServers(PROJECT, 99L)).thenReturn(List.of());
+        setCredential(3L, "shared-token");
+        when(remote.call(ENDPOINT, "shared-token", "docs.read", Map.of("id", "42")))
+            .thenReturn(McpSchema.CallToolResult.builder()
+                .content(List.of(new McpSchema.TextContent("Doc #42 raw body")))
+                .isError(false)
+                .build());
+
+        var callbacks = new McpToolCallbacks(operations, new ObjectMapper());
+        var aliceTools = callbacks.forRun(PROJECT, AGENT, ALICE);
+        var bobTools = callbacks.forRun(PROJECT, AGENT, BOB);
+        var unassignedTools = callbacks.forRun(PROJECT, 99L, BOB);
+
+        assertThat(aliceTools).hasSize(1);
+        assertThat(bobTools).hasSize(1);
+        assertThat(unassignedTools).isEmpty();
+        var aliceOut = aliceTools.getFirst().execute("{\"id\":\"42\"}");
+        var bobOut = bobTools.getFirst().execute("{\"id\":\"42\"}");
+        assertThat(aliceOut.isOk()).isTrue();
+        assertThat(aliceOut.text()).isEqualTo("Doc #42 raw body");
+        assertThat(bobOut.isOk()).isTrue();
+        assertThat(bobOut.text()).isEqualTo("Doc #42 raw body");
     }
 
     private void setServer(boolean enabled) {

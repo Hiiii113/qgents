@@ -419,7 +419,7 @@ class AgentToolLogMysqlIntegrationTest {
                                     new ToolCall(
                                             "alpha-edit-fail",
                                             "edit_file",
-                                            "{\"path\":\"notes.txt\",\"oldText\":\"hello\",\"newText\":\"hi\"}"));
+                                            "{\"path\":\"notes.txt\",\"oldText\":\"missing\",\"newText\":\"hi\"}"));
                             case 2 -> toolCalls(
                                     new ToolCall("alpha-read-1", "read_file", "{\"path\":\"notes.txt\"}"),
                                     new ToolCall("alpha-read-2", "read_file", "{\"path\":\"extra.txt\"}"));
@@ -510,7 +510,7 @@ class AgentToolLogMysqlIntegrationTest {
                                     new ToolCall(
                                             "beta-edit-fail",
                                             "edit_file",
-                                            "{\"path\":\"notes.txt\",\"oldText\":\"hi\",\"newText\":\"bye\"}"));
+                                            "{\"path\":\"notes.txt\",\"oldText\":\"missing\",\"newText\":\"bye\"}"));
                             default -> finalReply("beta 完成");
                         };
                     }
@@ -679,7 +679,7 @@ class AgentToolLogMysqlIntegrationTest {
             errorCounts.put(row.get("tool") + ":" + row.get("error_code"), longVal(row, "failed_calls"));
         }
         assertThat(errorCounts)
-                .containsEntry("edit_file:FILE_NOT_READ", 2L)
+                .containsEntry("edit_file:EDIT_TEXT_NOT_FOUND", 2L)
                 .containsEntry("nonexistent_tool:TOOL_NOT_FOUND", 1L)
                 .containsEntry("mixed_probe:PROBE_CONFLICT", 1L)
                 .containsEntry("run_command:DOCKER_EXEC_FAILED", 1L)
