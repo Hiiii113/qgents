@@ -13,6 +13,8 @@ jobs:
       mysql:
         image: mysql:8.4
         env:
+          # 评测隔离测试检查模拟日常库中没有 eval_* 表。
+          MYSQL_DATABASE: qgents
           MYSQL_ROOT_PASSWORD: qgents-ci
           MYSQL_ROOT_HOST: '%'
         ports:
