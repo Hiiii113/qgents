@@ -253,6 +253,22 @@ class AgentPlanServiceTest {
             .extracting("code").isEqualTo("AGENT_NOT_IN_TOPIC");
     }
 
+    @Test
+    void replacePlanPropagatesFailureWhenBroadcastAudienceLookupFails() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        Long agentId = registerAgent(projectId, "后端 Agent");
+        when(topics.memberUserIds(topicId)).thenThrow(new IllegalStateException("topic lookup failed"));
+
+        assertThatThrownBy(() -> service.replacePlan(
+            projectId,
+            topicId,
+            agentId,
+            List.of(new PlanStep("修复广播异常", PlanStepStatus.IN_PROGRESS))))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("topic lookup failed");
+    }
+
     private Long registerAgent(Long projectId, String name) {
         Long id = TestIds.next();
         AgentEntity entity = new AgentEntity();

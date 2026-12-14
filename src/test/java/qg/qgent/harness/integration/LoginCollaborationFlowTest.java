@@ -756,7 +756,11 @@ class LoginCollaborationFlowTest {
                             mock(AgentRunMapper.class),
                             mock(AgentRunToolMapper.class),
                             topics,
-                            realtime);
+                            realtime,
+                            agentMapper,
+                            mock(qg.qgent.workspace.mapper.WorkspaceMapper.class),
+                            mock(ProjectAccessService.class),
+                            qg.qgent.support.TestPlans.empty());
             this.runStore = new InMemoryRunService(messageService, topics, streams);
 
             ProjectMemoryService projectMemories = mock(ProjectMemoryService.class);
@@ -779,7 +783,8 @@ class LoginCollaborationFlowTest {
                             skills,
                             projectMemories,
                             topicMemories,
-                            agentMemories);
+                            agentMemories,
+                            qg.qgent.support.TestPlans.empty());
 
             WorkspaceService workspaces = mock(WorkspaceService.class);
             SandboxSessionManager sessions = mock(SandboxSessionManager.class);
@@ -813,7 +818,9 @@ class LoginCollaborationFlowTest {
                             mock(ProjectAccessService.class),
                             mock(McpToolCallbacks.class),
                             childExecutor,
-                            4);
+                            4,
+                            qg.qgent.harness.metrics.HarnessMetrics.noop(),
+                            qg.qgent.support.TestPlans.empty());
 
             agentListenerRef.set(
                     new MessageSentListener(
@@ -868,7 +875,13 @@ class LoginCollaborationFlowTest {
         private final Map<Long, Runnable> signals = new ConcurrentHashMap<>();
 
         InMemoryRunService(MessageService messages, TopicService topics, AgentStreamService streams) {
-            super(mock(AgentRunMapper.class), messages, topics, mock(ProjectAccessService.class), streams);
+            super(
+                    mock(AgentRunMapper.class),
+                    mock(AgentRunToolMapper.class),
+                    messages,
+                    topics,
+                    mock(ProjectAccessService.class),
+                    streams);
             this.topics = topics;
             this.streams = streams;
         }

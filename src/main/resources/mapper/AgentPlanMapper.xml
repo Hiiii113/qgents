@@ -11,15 +11,4 @@
             updated_at = VALUES(updated_at)
     </insert>
 
-    <select id="selectByTopicAndAgent" resultType="qg.qgent.harness.entity.AgentPlanEntity">
-        SELECT * FROM agent_plans
-        WHERE topic_id = #{topicId} AND agent_id = #{agentId}
-    </select>
-
-    <select id="selectByProjectAndTopic" resultType="qg.qgent.harness.entity.AgentPlanEntity">
-        SELECT * FROM agent_plans
-        WHERE project_id = #{projectId} AND topic_id = #{topicId}
-        ORDER BY updated_at DESC, id DESC
-    </select>
-
 </mapper>

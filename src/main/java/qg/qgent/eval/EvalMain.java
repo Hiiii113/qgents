@@ -3,10 +3,12 @@ package qg.qgent.eval;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.Environment;
 import org.springframework.core.env.MapPropertySource;
 import qg.qgent.QgentsApplication;
 import qg.qgent.harness.model.ModelClient;
@@ -15,18 +17,25 @@ import qg.qgent.harness.model.OpenAiModelClient;
 /**
  * 独立评测命令行入口（不启动 Tomcat Web 服务、不运行定时任务）。
  * <p>
- * 支持直接传入任意 OpenAI 兼容的 {@code --base-url}、{@code --model}、{@code --api-key}，
- * 或通过 {@code --profile <name>} 从 {@code evals/models.yaml} 加载模型与单价配置。
+ * 遵循 ADR-0003：强制要求连接独立评测库，拒绝写入日常库；
+ * 支持指定实验名、代码/提示词/工具版本标识、基线批次、不限时运行及任意 OpenAI 兼容端点。
  */
 public final class EvalMain {
 
     private EvalMain() {}
 
     public static void main(String[] args) throws Exception {
+        int exitCode = execute(args);
+        if (exitCode != 0) {
+            System.exit(exitCode);
+        }
+    }
+
+    public static int execute(String[] args) throws Exception {
         Map<String, String> flags = parseArgs(args);
         if (flags.containsKey("help")) {
             printUsage();
-            return;
+            return 0;
         }
         Path evalsDir = Path.of(flags.getOrDefault("evals-dir", "evals"));
         Path outputRoot = Path.of(flags.getOrDefault("output", "data/evals"));
@@ -39,43 +48,124 @@ public final class EvalMain {
 
         Map<String, Object> overrides = new HashMap<>();
         overrides.put("spring.task.scheduling.enabled", "false");
+        applyDatabaseOverrides(overrides, flags);
         applyModelOverrides(overrides, profile, flags);
 
+        String dailyDbName = System.getenv("EVAL_DAILY_DB_NAME");
+        Object explicitDbUrl = overrides.get("spring.datasource.url");
+        if (explicitDbUrl instanceof String urlStr && !urlStr.isBlank()) {
+            EvalDatabaseGuard.requireIsolatedEvalDatabase(urlStr, dailyDbName);
+        }
+
         OpenAiModelClient judge = createJudgeClient(flags, mapper);
-        int exitCode = 0;
         try (ConfigurableApplicationContext ctx =
                 new SpringApplicationBuilder(QgentsApplication.class)
                     .web(WebApplicationType.NONE)
                     .initializers(
-                        applicationContext ->
+                        applicationContext -> {
                             applicationContext
                                 .getEnvironment()
                                 .getPropertySources()
-                                .addFirst(new MapPropertySource("evalCliOverrides", overrides)))
+                                .addFirst(new MapPropertySource("evalCliOverrides", overrides));
+                            String effectiveUrl =
+                                applicationContext.getEnvironment().getProperty("spring.datasource.url");
+                            EvalDatabaseGuard.requireIsolatedEvalDatabase(effectiveUrl, dailyDbName);
+                        })
                     .run()) {
             EvalRunner runner = ctx.getBean(EvalRunner.class);
-            // 未显式指定 Judge 参数时，默认复用本次评测所用的同一个模型。
             ModelClient effectiveJudge = judge != null ? judge : ctx.getBean(ModelClient.class);
-            EvalReport.SuiteReport report =
-                runner.run(
-                    new EvalRunner.Options(
-                        evalsDir,
-                        outputRoot,
-                        flags.getOrDefault("suite", "all"),
-                        flags.get("case"),
-                        parseInt(flags.get("repeat")),
-                        flags.containsKey("no-timeout") ? Integer.valueOf(0) : parseInt(flags.get("timeout")),
-                        profileName,
-                        flags.containsKey("compare") ? Path.of(flags.get("compare")) : null,
-                        effectiveJudge));
-            if (report.errored() > 0) {
-                exitCode = 1;
-            }
+            EvalRunner.Options options =
+                buildOptions(flags, evalsDir, outputRoot, profileName, ctx.getEnvironment(), effectiveJudge);
+            EvalReport.SuiteReport report = runner.run(options);
+            return exitCodeFor(report);
         } finally {
             if (judge != null) judge.destroy();
         }
-        if (exitCode != 0) {
-            System.exit(exitCode);
+    }
+
+    static int exitCodeFor(EvalReport.SuiteReport report) {
+        return report != null && report.errored() > 0 ? 1 : 0;
+    }
+
+    static EvalRunner.Options buildOptions(
+        Map<String, String> flags,
+        Path evalsDir,
+        Path outputRoot,
+        String profileName,
+        Environment env,
+        ModelClient effectiveJudge) {
+        Integer timeoutOverride =
+            flags.containsKey("no-timeout") ? Integer.valueOf(0) : parseInt(flags.get("timeout"));
+        Integer repeatOverride = parseInt(flags.get("repeat"));
+        Map<String, Object> configSnapshot = buildConfigSnapshot(env, timeoutOverride, repeatOverride);
+
+        return new EvalRunner.Options(
+            evalsDir,
+            outputRoot,
+            flags.getOrDefault("suite", "all"),
+            flags.get("case"),
+            repeatOverride,
+            timeoutOverride,
+            profileName,
+            flags.containsKey("compare") ? Path.of(flags.get("compare")) : null,
+            flags.get("baseline"),
+            flags.containsKey("no-baseline"),
+            flags.get("experiment"),
+            flags.get("notes"),
+            flags.get("code-version"),
+            null,
+            flags.get("prompt-version"),
+            flags.get("tool-version"),
+            configSnapshot,
+            effectiveJudge);
+    }
+
+    static Map<String, Object> buildConfigSnapshot(
+        Environment env, Integer timeoutOverride, Integer repeatOverride) {
+        Map<String, Object> config = new LinkedHashMap<>();
+        if (env != null) {
+            putIfPresent(config, "temperature", env.getProperty("app.ai.temperature"));
+            putIfPresent(config, "maxTokens", env.getProperty("app.ai.max-tokens"));
+            putIfPresent(config, "maxRounds", env.getProperty("app.agent.max-rounds"));
+            putIfPresent(
+                config, "maxParallelToolCalls", env.getProperty("app.agent.max-parallel-tool-calls"));
+            putIfPresent(config, "maxSubagents", env.getProperty("app.agent.max-subagents"));
+            putIfPresent(
+                config, "softBudgetChars", env.getProperty("app.agent.context.soft-budget-chars"));
+            putIfPresent(
+                config, "keepRecentRounds", env.getProperty("app.agent.context.keep-recent-rounds"));
+            putIfPresent(
+                config,
+                "foldIntervalRounds",
+                env.getProperty("app.agent.context.fold-interval-rounds"));
+        }
+        if (timeoutOverride != null) {
+            config.put("timeoutOverride", timeoutOverride);
+        }
+        if (repeatOverride != null) {
+            config.put("repeatOverride", repeatOverride);
+        }
+        return config;
+    }
+
+    private static void putIfPresent(Map<String, Object> target, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            target.put(key, value);
+        }
+    }
+
+    static void applyDatabaseOverrides(Map<String, Object> overrides, Map<String, String> flags) {
+        String dbUrl = flags.getOrDefault("db-url", System.getenv("EVAL_DB_URL"));
+        if (dbUrl != null && !dbUrl.isBlank()) {
+            overrides.put("spring.datasource.url", dbUrl);
+        }
+        String dbUser = flags.getOrDefault("db-username", System.getenv("EVAL_DB_USERNAME"));
+        if (dbUser != null && !dbUser.isBlank()) {
+            overrides.put("spring.datasource.username", dbUser);
+        }
+        String dbPass = flags.getOrDefault("db-password", System.getenv("EVAL_DB_PASSWORD"));
+        if (dbPass != null && !dbPass.isBlank()) {
+            overrides.put("spring.datasource.password", dbPass);
         }
     }
 
@@ -101,7 +191,6 @@ public final class EvalMain {
                 overrides.put("app.ai.max-tokens", profile.maxTokens());
             }
         }
-        // 命令行显式传入的 --base-url / --model / --api-key 优先级最高。
         if (flags.containsKey("base-url")) {
             overrides.put("app.ai.base-url", flags.get("base-url"));
         }
@@ -119,11 +208,12 @@ public final class EvalMain {
         String judgeModel = flags.get("judge-model");
         if (judgeUrl == null || judgeModel == null) return null;
         String judgeKey =
-            flags.getOrDefault("judge-api-key", flags.getOrDefault("api-key", System.getenv("DEEPSEEK_API_KEY")));
+            flags.getOrDefault(
+                "judge-api-key", flags.getOrDefault("api-key", System.getenv("DEEPSEEK_API_KEY")));
         return OpenAiModelClient.forEndpoint(judgeUrl, judgeKey, judgeModel, 0.0, 1024, mapper);
     }
 
-    private static Map<String, String> parseArgs(String[] args) {
+    static Map<String, String> parseArgs(String[] args) {
         Map<String, String> flags = new HashMap<>();
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -149,21 +239,29 @@ public final class EvalMain {
         System.out.println(
             """
             Qgents Agent Eval CLI
-              --base-url <url>        OpenAI 兼容接口地址（覆盖配置）
-              --model <model-id>      模型 ID（覆盖配置）
-              --api-key <key>         API Key（覆盖配置）
-              --profile <name>        从 evals/models.yaml 加载模型与单价档案
+              --base-url <url>          OpenAI 兼容接口地址（覆盖配置）
+              --model <model-id>        模型 ID（覆盖配置）
+              --api-key <key>           API Key（覆盖配置）
+              --profile <name>          从 evals/models.yaml 加载模型与单价档案
               --suite <memory|coding|all>  运行指定套件（默认 all）
-              --case <case-id>        只运行指定单条用例
-              --repeat <n>            覆盖每条用例重复次数
-              --timeout <seconds>     覆盖单次运行时限（传 0 表示不限时）
-              --no-timeout            关闭单次运行时限（等价于 --timeout 0）
-              --compare <dir>         与历史批次 suite.json 对比输出涨跌
-              --evals-dir <dir>       评测配置与用例目录（默认 evals）
-              --output <dir>          报告输出根目录（默认 data/evals）
-              --judge-base-url <url>  可选：Rubric Judge 接口地址
-              --judge-model <id>      可选：Rubric Judge 模型 ID
-              --judge-api-key <key>   可选：Rubric Judge API Key
+              --case <case-id>          只运行指定单条用例
+              --repeat <n>              覆盖每条用例重复次数
+              --timeout <seconds>       覆盖单次运行时限（传 0 表示不限时）
+              --no-timeout              关闭单次运行时限（等价于 --timeout 0）
+              --experiment <name>       实验名（用于区分同一提交下的不同实验）
+              --notes <text>            实验改动说明
+              --code-version <sha>      覆盖代码版本标识（默认读取当前 git commit）
+              --prompt-version <ver>    提示词版本标识
+              --tool-version <ver>      工具版本标识
+              --baseline <batch-id>     显式指定评测库中的基线批次 ID
+              --compare <dir|batch-id>  与指定历史批次目录或批次 ID 对比
+              --no-baseline             跳过自动基线对比
+              --db-url <jdbc-url>       独立评测库 JDBC 地址（也可通过 EVAL_DB_URL 指定，禁止使用日常库）
+              --evals-dir <dir>         评测配置与用例目录（默认 evals）
+              --output <dir>            报告输出根目录（默认 data/evals）
+              --judge-base-url <url>    可选：Rubric Judge 接口地址
+              --judge-model <id>        可选：Rubric Judge 模型 ID
+              --judge-api-key <key>     可选：Rubric Judge API Key
             """);
     }
 }

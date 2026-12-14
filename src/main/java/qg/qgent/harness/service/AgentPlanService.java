@@ -3,8 +3,6 @@ package qg.qgent.harness.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,7 +37,6 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class AgentPlanService {
-    private static final Logger log = LoggerFactory.getLogger(AgentPlanService.class);
     private static final TypeReference<List<PlanStep>> STEP_LIST = new TypeReference<>() {};
 
     private final AgentPlanMapper plans;
@@ -194,14 +191,7 @@ public class AgentPlanService {
     }
 
     private void broadcast(AgentPlanResponse response) {
-        Set<Long> audience;
-        try {
-            Set<Long> memberIds = topics.memberUserIds(Long.valueOf(response.topicId()));
-            audience = memberIds == null ? Set.of() : Set.copyOf(memberIds);
-        } catch (RuntimeException failure) {
-            log.warn("agent plan fan-out members unavailable, topicId={}: {}", response.topicId(), failure.getMessage());
-            return;
-        }
+        Set<Long> audience = topics.memberUserIds(Long.valueOf(response.topicId()));
         if (audience.isEmpty()) {
             return;
         }

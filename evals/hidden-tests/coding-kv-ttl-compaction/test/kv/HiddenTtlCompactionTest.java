@@ -232,10 +232,17 @@ public final class HiddenTtlCompactionTest {
     }
 
     private static void scenario(String name, ThrowingRunnable body) {
+        int before = failures.size();
         try {
             body.run();
         } catch (Throwable t) {
             fail(name + ": scenario threw " + t);
+        }
+        if (failures.size() == before) {
+            System.out.println("EVAL_CRITERION|PASS|" + name + "|");
+        } else {
+            String summary = String.join("; ", failures.subList(before, failures.size()));
+            System.out.println("EVAL_CRITERION|FAIL|" + name + "|" + summary.replace('\n', ' ').replace('\r', ' '));
         }
     }
 

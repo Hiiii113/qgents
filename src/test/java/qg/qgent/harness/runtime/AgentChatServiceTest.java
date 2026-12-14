@@ -2534,8 +2534,9 @@ class AgentChatServiceTest {
                 });
         var agentMemories = mock(AgentMemoryService.class);
         when(agentMemories.view(any(), any())).thenReturn("# 你的分工");
+        var plans = qg.qgent.support.TestPlans.empty();
         BriefingService briefing =
-                new BriefingService(groups, history, skills, memories, groupMemory, agentMemories);
+                new BriefingService(groups, history, skills, memories, groupMemory, agentMemories, plans);
         AgentEntity agent = new AgentEntity();
         agent.setId(agentId);
         agent.setProjectId(project);
@@ -2572,7 +2573,9 @@ class AgentChatServiceTest {
                         access,
                         mock(McpToolCallbacks.class),
                         childExecutor,
-                        maxSubagents);
+                        maxSubagents,
+                        qg.qgent.harness.metrics.HarnessMetrics.noop(),
+                        plans);
         MessageSentEvent event = new MessageSentEvent(actor, project, group, message, List.of());
         return new Fixture(
                 service,

@@ -43,7 +43,7 @@ final class WorkspaceSession implements WorkSession {
         this.workspaces = workspaces;
         this.sessions = sessions;
         this.runs = runs;
-        this.onWorkspaceChanged = onWorkspaceChanged == null ? ignored -> {} : onWorkspaceChanged;
+        this.onWorkspaceChanged = onWorkspaceChanged;
         this.workspaceId = execution.initialWorkspaceId;
     }
 
@@ -78,7 +78,6 @@ final class WorkspaceSession implements WorkSession {
             if (!workspaceId.equals(execution.run.getWorkspaceId())) {
                 execution.run.setWorkspaceId(workspaceId);
                 runs.save(execution.run);
-                onWorkspaceChanged.accept(workspace);
             }
             if (work.openedWorkspaces.add(workspaceId)) {
                 try {
@@ -88,6 +87,7 @@ final class WorkspaceSession implements WorkSession {
                     throw exception;
                 }
             }
+            onWorkspaceChanged.accept(workspace);
             return workspaceId;
         }
     }

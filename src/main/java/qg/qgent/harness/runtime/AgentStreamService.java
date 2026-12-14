@@ -49,6 +49,7 @@ public class AgentStreamService {
     // Topic 成员推送目标缓存：每条事件都查库会成为热点，短暂缓存足以覆盖成员变动。
     private static final long MEMBER_CACHE_MS = 10_000;
     private static final int TOOL_NAME_LIMIT = 64;
+    private static final int ERROR_CODE_LIMIT = 64;
     // 工具入参与结果只保留前 2000 字，截断时末尾加省略号。
     private static final int TOOL_TEXT_LIMIT = 2000;
 
@@ -62,14 +63,6 @@ public class AgentStreamService {
     private final AgentPlanService plans;
     private final Map<Long, LiveRun> live = new ConcurrentHashMap<>();
     private final Map<Long, TopicMembers> groupMembers = new ConcurrentHashMap<>();
-
-    public AgentStreamService(
-        AgentRunMapper runs,
-        AgentRunToolMapper toolRuns,
-        TopicService groups,
-        RealtimeHub realtime) {
-        this(runs, toolRuns, groups, realtime, null, null, null, null);
-    }
 
     @Autowired
     public AgentStreamService(
@@ -98,7 +91,7 @@ public class AgentStreamService {
         if (run.getParentRunId() != null) {
             return new ChildSink(run);
         }
-        AgentEntity agent = agents == null ? null : agents.selectById(run.getAgentId());
+        AgentEntity agent = agents.selectById(run.getAgentId());
         RunWorkspace initialWorkspace = resolveWorkspace(run.getWorkspaceId());
         LiveRun state =
             live.computeIfAbsent(
@@ -190,7 +183,7 @@ public class AgentStreamService {
         if (roots == null || roots.isEmpty()) {
             return List.of();
         }
-        boolean isAdmin = access != null && access.isProjectAdmin(projectId, userId);
+        boolean isAdmin = access.isProjectAdmin(projectId, userId);
         Map<Long, AgentEntity> agentsById = loadAgents(roots);
         DbActiveContext dbContext = loadDbActiveContext(roots);
         return roots.stream()
@@ -249,9 +242,13 @@ public class AgentStreamService {
     }
 
     private void onStepFinished(
-        LiveRun state, Long stepRunId, String toolCallId, Boolean ok, LocalDateTime finishedAt) {
+        LiveRun state,
+        Long stepRunId,
+        String toolCallId,
+        String toolState,
+        LocalDateTime finishedAt) {
         String stepId = stepId(stepRunId, toolCallId);
-        ExecutionStepStatus nextStatus = ToolStepSummary.fromOutcome(ok);
+        ExecutionStepStatus nextStatus = ToolStepSummary.fromToolState(toolState);
         String finishedIso = iso(finishedAt);
         synchronized (state) {
             if (state.closed) {
@@ -298,22 +295,11 @@ public class AgentStreamService {
     }
 
     private void applyPlan(LiveRun state, AgentPlanResponse plan) {
-        if (plan == null || plan.steps() == null || plan.steps().isEmpty()) {
-            state.planAdopted = false;
-            state.currentPlanStep = null;
-            state.planCompletedCount = 0;
-            state.planTotalCount = 0;
-            return;
-        }
-        state.planAdopted = true;
-        state.currentPlanStep =
-            plan.steps().stream()
-                .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
-                .map(PlanStep::content)
-                .findFirst()
-                .orElse(null);
-        state.planCompletedCount = plan.completedCount();
-        state.planTotalCount = plan.totalCount();
+        PlanAdoption adoption = PlanAdoption.of(plan);
+        state.planAdopted = adoption.adopted();
+        state.currentPlanStep = adoption.currentStep();
+        state.planCompletedCount = adoption.completedCount();
+        state.planTotalCount = adoption.totalCount();
     }
 
     private Map<String, Object> updatedPayload(LiveRun state, RunStatus status, long revision) {
@@ -391,7 +377,7 @@ public class AgentStreamService {
             }
         } else if (isActive(status)) {
             steps = dbContext.stepsFor(run);
-            activity = dbActivity(status, steps);
+            activity = activity(status, steps);
             workspace = dbContext.workspaceFor(run);
             PlanAdoption adoption = dbContext.planAdoptionFor(run, plans);
             planAdopted = adoption.adopted();
@@ -476,7 +462,7 @@ public class AgentStreamService {
             }
         }
         Map<Long, WorkspaceEntity> workspacesById = Map.of();
-        if (!workspaceIds.isEmpty() && workspaces != null) {
+        if (!workspaceIds.isEmpty()) {
             List<WorkspaceEntity> loaded = workspaces.selectBatchIds(workspaceIds);
             if (loaded != null) {
                 workspacesById =
@@ -487,7 +473,7 @@ public class AgentStreamService {
     }
 
     private Map<Long, AgentEntity> loadAgents(List<AgentRunEntity> roots) {
-        if (agents == null || roots.isEmpty()) {
+        if (roots.isEmpty()) {
             return Map.of();
         }
         Set<Long> ids = roots.stream().map(AgentRunEntity::getAgentId).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -502,7 +488,7 @@ public class AgentStreamService {
     }
 
     private RunWorkspace resolveWorkspace(Long workspaceId) {
-        if (workspaceId == null || workspaces == null) {
+        if (workspaceId == null) {
             return null;
         }
         return RunWorkspace.of(workspaces.selectById(workspaceId));
@@ -604,22 +590,10 @@ public class AgentStreamService {
     }
 
     private static String liveActivity(LiveRun state, RunStatus status) {
-        if (status == RunStatus.CANCELLING) {
-            return "正在停止…";
-        }
-        if (status != RunStatus.RUNNING) {
-            return null;
-        }
-        String latestRunning = null;
-        for (MutableStep step : state.steps.values()) {
-            if (step.status == ExecutionStepStatus.RUNNING) {
-                latestRunning = step.summary;
-            }
-        }
-        return latestRunning != null ? latestRunning : "正在工作";
+        return activity(status, snapshotSteps(state));
     }
 
-    private static String dbActivity(RunStatus status, List<ExecutionStep> steps) {
+    private static String activity(RunStatus status, List<ExecutionStep> steps) {
         if (status == RunStatus.CANCELLING) {
             return "正在停止…";
         }
@@ -674,6 +648,14 @@ public class AgentStreamService {
             : name;
     }
 
+    private static String errorCode(String code) {
+        if (code == null || code.isBlank()) return null;
+        String stripped = code.strip();
+        return stripped.length() > ERROR_CODE_LIMIT
+            ? stripped.substring(0, ERROR_CODE_LIMIT)
+            : stripped;
+    }
+
     private static String truncate(String text) {
         return text == null || text.length() <= TOOL_TEXT_LIMIT
             ? text
@@ -697,6 +679,16 @@ public class AgentStreamService {
     private record PlanAdoption(
         boolean adopted, String currentStep, int completedCount, int totalCount) {
         private static final PlanAdoption NONE = new PlanAdoption(false, null, 0, 0);
+
+        static PlanAdoption of(AgentPlanResponse plan) {
+            if (plan.steps().isEmpty()) return NONE;
+            String currentStep = plan.steps().stream()
+                .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
+                .map(PlanStep::content)
+                .findFirst()
+                .orElse(null);
+            return new PlanAdoption(true, currentStep, plan.completedCount(), plan.totalCount());
+        }
     }
 
     private static final class DbActiveContext {
@@ -763,9 +755,6 @@ public class AgentStreamService {
         }
 
         PlanAdoption planAdoptionFor(AgentRunEntity root, AgentPlanService planService) {
-            if (planService == null) {
-                return PlanAdoption.NONE;
-            }
             List<AgentRunToolEntity> rows = toolsByRoot.get(root.getId());
             boolean updatedInRun =
                 rows != null
@@ -778,19 +767,8 @@ public class AgentStreamService {
             if (!updatedInRun) {
                 return PlanAdoption.NONE;
             }
-            AgentPlanResponse current =
-                planService.currentPlan(root.getProjectId(), root.getTopicId(), root.getAgentId());
-            if (current == null || current.steps() == null || current.steps().isEmpty()) {
-                return PlanAdoption.NONE;
-            }
-            String currentStep =
-                current.steps().stream()
-                    .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
-                    .map(PlanStep::content)
-                    .findFirst()
-                    .orElse(null);
-            return new PlanAdoption(
-                true, currentStep, current.completedCount(), current.totalCount());
+            return PlanAdoption.of(
+                planService.currentPlan(root.getProjectId(), root.getTopicId(), root.getAgentId()));
         }
     }
 
@@ -900,7 +878,7 @@ public class AgentStreamService {
             row.setToolCallId(toolCallId);
             row.setTool(toolName(toolName));
             row.setRound(state.round);
-            row.setState("running");
+            row.setState(AgentRunToolEntity.STATE_RUNNING);
             row.setInput(truncate(input));
             row.setStartedAt(now);
             toolRuns.insert(row);
@@ -908,18 +886,25 @@ public class AgentStreamService {
         }
 
         @Override
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
+        public void toolFinished(
+            String toolCallId,
+            String toolName,
+            String toolState,
+            String errorCode,
+            String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 state.run.getId(),
                 toolCallId,
-                ok == null ? "done" : ok ? "ok" : "failed",
+                toolState,
+                errorCode(errorCode),
                 truncate(output),
                 now);
             if (state.closed) {
                 return;
             }
-            onStepFinished(state, state.run.getId(), toolCallId, ok, now);
+            onStepFinished(state, state.run.getId(), toolCallId, toolState, now);
         }
 
         @Override
@@ -964,7 +949,7 @@ public class AgentStreamService {
             row.setToolCallId(toolCallId);
             row.setTool(toolName(toolName));
             row.setRound(Math.max(1, round.get()));
-            row.setState("running");
+            row.setState(AgentRunToolEntity.STATE_RUNNING);
             row.setInput(truncate(input));
             row.setStartedAt(now);
             toolRuns.insert(row);
@@ -975,17 +960,24 @@ public class AgentStreamService {
         }
 
         @Override
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
+        public void toolFinished(
+            String toolCallId,
+            String toolName,
+            String toolState,
+            String errorCode,
+            String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            // 运行已结束也要结算，保留工具的真实结果。
             toolRuns.finish(
                 child.getId(),
                 toolCallId,
-                ok == null ? "done" : ok ? "ok" : "failed",
+                toolState,
+                errorCode(errorCode),
                 truncate(output),
                 now);
             LiveRun root = live.get(child.getParentRunId());
             if (root != null) {
-                onStepFinished(root, child.getId(), toolCallId, ok, now);
+                onStepFinished(root, child.getId(), toolCallId, toolState, now);
             }
         }
 

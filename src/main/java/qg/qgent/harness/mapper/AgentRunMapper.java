@@ -1,6 +1,7 @@
 package qg.qgent.harness.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import qg.qgent.harness.entity.AgentRunEntity;
@@ -23,5 +24,9 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     /**
      * 批量查询多个根运行派生的子运行，按创建顺序返回。
      */
-    List<AgentRunEntity> selectChildrenByParentIds(@Param("parentRunIds") Collection<Long> parentRunIds);
+    default List<AgentRunEntity> selectChildrenByParentIds(Collection<Long> parentRunIds) {
+        return selectList(Wrappers.<AgentRunEntity>lambdaQuery()
+            .in(AgentRunEntity::getParentRunId, parentRunIds)
+            .orderByAsc(AgentRunEntity::getId));
+    }
 }

@@ -20,10 +20,14 @@ public interface RunStreamSink {
     void toolStarted(String toolCallId, String toolName, String input);
 
     /**
-     * output 是工具返回的原始结果，可为 null。ok 为 false 表示失败；null 表示工具结束但未声明结果，
-     * 前端按中性“结束”展示。
+     * 工具调用结束。
+     *
+     * @param state 终态：ok（明确成功）、failed（明确失败）、done（无显式成功标志的中性返回）、cancelled（取消）
+     * @param errorCode 稳定错误码，取自结构化结果或异常映射；仅失败时填写，其余为 null
+     * @param output 工具返回的原始结果，可为 null
      */
-    void toolFinished(String toolCallId, String toolName, Boolean ok, String output);
+    void toolFinished(
+        String toolCallId, String toolName, String state, String errorCode, String output);
 
     /**
      * 运行终态；由收尾流程在数据库状态写好之后调用，终态取自运行记录。
@@ -42,7 +46,11 @@ public interface RunStreamSink {
             }
 
             public void toolFinished(
-                String toolCallId, String toolName, Boolean ok, String output) {
+                String toolCallId,
+                String toolName,
+                String state,
+                String errorCode,
+                String output) {
             }
 
             public void finished() {

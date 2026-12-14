@@ -137,115 +137,6 @@ public class AgentChatService {
             new PriorityQueue<>(PendingMention.ORDER);
     }
 
-    public AgentChatService(
-        GitHubCapability github,
-        SandboxCommands workspaceCommands,
-        WorkspaceService workspaces,
-        WorkspaceRepositoryService repositories,
-        AgentLoop loop,
-        ObjectMapper json,
-        BriefingService briefing,
-        SkillService skills,
-        ChatHistoryService history,
-        MessageService messages,
-        AgentRunService runService,
-        AgentStreamService streams,
-        SandboxSessionManager sessions,
-        SandboxFiles files,
-        AttachmentService attachments,
-        ProjectMemoryService memories,
-        TopicMemoryService groupMemory,
-        AgentMemoryService agentMemories,
-        AgentService agents,
-        AgentApplicationService agentApplications,
-        ProjectAccessService access,
-        McpToolCallbacks mcp,
-        Executor childExecutor,
-        int maxSubagents) {
-        this(
-            github,
-            workspaceCommands,
-            workspaces,
-            repositories,
-            loop,
-            json,
-            briefing,
-            skills,
-            history,
-            messages,
-            runService,
-            streams,
-            sessions,
-            files,
-            attachments,
-            memories,
-            groupMemory,
-            agentMemories,
-            agents,
-            agentApplications,
-            access,
-            mcp,
-            childExecutor,
-            maxSubagents,
-            HarnessMetrics.noop(),
-            null);
-    }
-
-    public AgentChatService(
-        GitHubCapability github,
-        SandboxCommands workspaceCommands,
-        WorkspaceService workspaces,
-        WorkspaceRepositoryService repositories,
-        AgentLoop loop,
-        ObjectMapper json,
-        BriefingService briefing,
-        SkillService skills,
-        ChatHistoryService history,
-        MessageService messages,
-        AgentRunService runService,
-        AgentStreamService streams,
-        SandboxSessionManager sessions,
-        SandboxFiles files,
-        AttachmentService attachments,
-        ProjectMemoryService memories,
-        TopicMemoryService groupMemory,
-        AgentMemoryService agentMemories,
-        AgentService agents,
-        AgentApplicationService agentApplications,
-        ProjectAccessService access,
-        McpToolCallbacks mcp,
-        Executor childExecutor,
-        int maxSubagents,
-        HarnessMetrics metrics) {
-        this(
-            github,
-            workspaceCommands,
-            workspaces,
-            repositories,
-            loop,
-            json,
-            briefing,
-            skills,
-            history,
-            messages,
-            runService,
-            streams,
-            sessions,
-            files,
-            attachments,
-            memories,
-            groupMemory,
-            agentMemories,
-            agents,
-            agentApplications,
-            access,
-            mcp,
-            childExecutor,
-            maxSubagents,
-            metrics,
-            null);
-    }
-
     @Autowired
     public AgentChatService(
         GitHubCapability github,
@@ -435,6 +326,10 @@ public class AgentChatService {
                 task.triggerMessageId(),
                 task.actorId(),
                 instruction);
+        if (loop.modelName() != null && !loop.modelName().isBlank()) {
+            root.setModelName(loop.modelName());
+            runService.save(root);
+        }
         RunStreamSink sink = streams.sink(root);
         WorkContext work =
             new WorkContext(
@@ -855,7 +750,7 @@ public class AgentChatService {
                     ? new DirectMessageTool(messages, work.topicId, work.agentId)
                     : null;
             UpdatePlanTool updatePlanTool =
-                canDelegate && plans != null
+                canDelegate
                     ? new UpdatePlanTool(
                         plans,
                         work.projectId,
@@ -864,7 +759,7 @@ public class AgentChatService {
                         updated -> streams.planUpdated(work.rootRunId, updated))
                     : null;
             ReadAgentPlanTool readAgentPlanTool =
-                !work.direct && plans != null
+                !work.direct
                     ? new ReadAgentPlanTool(plans, work.projectId, work.topicId)
                     : null;
             this.session =

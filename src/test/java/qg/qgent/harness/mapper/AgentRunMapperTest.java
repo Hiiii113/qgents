@@ -43,16 +43,23 @@ class AgentRunMapperTest {
     }
 
     @Test
-    void selectsChildrenByParentRunIdsInOrder() {
-        var configuration = MapperTestSupport.configuration(AgentRunMapper.class);
-        var sql =
-            configuration
-                .getMappedStatement(AgentRunMapper.class.getName() + ".selectChildrenByParentIds")
-                .getBoundSql(Map.of("parentRunIds", List.of(TestIds.next(), TestIds.next())))
-                .getSql();
-        assertThat(sql)
-            .contains("FROM agent_runs")
-            .contains("WHERE parent_run_id IN")
-            .contains("ORDER BY id");
+    void selectsChildrenByParentRunIdsInOrder() throws Exception {
+        try (var db = new qg.qgent.support.IsolatedMysql(AgentRunMapper.class)) {
+            var mapper = db.mapper(AgentRunMapper.class);
+            for (long id : List.of(3L, 2L, 1L)) {
+                var run = new qg.qgent.harness.entity.AgentRunEntity();
+                run.setId(id);
+                run.setParentRunId(id + 10);
+                run.setProjectId(1L);
+                run.setTopicId(1L);
+                run.setAgentId(1L);
+                run.setCreatedBy(1L);
+                run.setInstruction("test");
+                run.setStatus(qg.qgent.harness.entity.RunStatus.RUNNING);
+                mapper.insert(run);
+            }
+            assertThat(mapper.selectChildrenByParentIds(List.of(13L, 11L)))
+                .extracting("id").containsExactly(1L, 3L);
+        }
     }
 }

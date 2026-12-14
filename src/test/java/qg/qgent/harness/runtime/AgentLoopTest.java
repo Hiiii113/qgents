@@ -581,7 +581,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         assertThat(result.text()).isEqualTo("完成");
         assertThat(sink.events)
-                .contains("tool:started:call-9:count", "tool:finished:call-9:count:null");
+                .contains("tool:started:call-9:count", "tool:finished:call-9:count:done");
         assertThat(sink.rounds).isEqualTo(2);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
@@ -1027,8 +1027,9 @@ class AgentLoopTest {
             events.add("tool:started:" + toolCallId + ":" + toolName);
         }
 
-        public void toolFinished(String toolCallId, String toolName, Boolean ok, String output) {
-            events.add("tool:finished:" + toolCallId + ":" + toolName + ":" + ok);
+        public void toolFinished(
+                String toolCallId, String toolName, String state, String errorCode, String output) {
+            events.add("tool:finished:" + toolCallId + ":" + toolName + ":" + state);
         }
 
         public void finished() {

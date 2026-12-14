@@ -31,22 +31,18 @@ class AgentPlanMapperTest {
     }
 
     @Test
-    void selectsPlanByTopicAndAgentAndByProjectAndTopic() {
-        var configuration = MapperTestSupport.configuration(AgentPlanMapper.class);
-        var singleSql =
-            configuration
-                .getMappedStatement(AgentPlanMapper.class.getName() + ".selectByTopicAndAgent")
-                .getBoundSql(Map.of("topicId", TestIds.next(), "agentId", TestIds.next()))
-                .getSql();
-        var listSql =
-            configuration
-                .getMappedStatement(AgentPlanMapper.class.getName() + ".selectByProjectAndTopic")
-                .getBoundSql(Map.of("projectId", TestIds.next(), "topicId", TestIds.next()))
-                .getSql();
-        assertThat(singleSql).contains("FROM agent_plans").contains("WHERE topic_id = ? AND agent_id = ?");
-        assertThat(listSql)
-            .contains("FROM agent_plans")
-            .contains("WHERE project_id = ? AND topic_id = ?")
-            .contains("ORDER BY updated_at DESC");
+    void selectsPlanByTopicAndAgentAndByProjectAndTopic() throws Exception {
+        try (var db = new qg.qgent.support.IsolatedMysql(AgentPlanMapper.class)) {
+            db.seedPlanMembers();
+            var mapper = db.mapper(AgentPlanMapper.class);
+            var now = LocalDateTime.now();
+            mapper.upsert(1L, 1L, 1L, "[]", now);
+            mapper.upsert(1L, 1L, 2L, "[]", now.plusSeconds(1));
+            mapper.upsert(1L, 2L, 1L, "[]", now.plusSeconds(2));
+            assertThat(mapper.selectByTopicAndAgent(1L, 1L).getTopicId()).isEqualTo(1L);
+            assertThat(mapper.selectByProjectAndTopic(1L, 1L))
+                .extracting("agentId").containsExactly(2L, 1L);
+            assertThat(mapper.selectByProjectAndTopic(2L, 1L)).isEmpty();
+        }
     }
 }

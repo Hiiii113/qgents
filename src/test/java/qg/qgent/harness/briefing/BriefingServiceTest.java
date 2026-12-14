@@ -38,7 +38,7 @@ class BriefingServiceTest {
     private final ProjectMemoryService projectMemories = mock(ProjectMemoryService.class);
     private final TopicMemoryService groupMemories = mock(TopicMemoryService.class);
     private final AgentMemoryService agentMemories = mock(AgentMemoryService.class);
-    private final AgentPlanService plans = mock(AgentPlanService.class);
+    private final AgentPlanService plans = qg.qgent.support.TestPlans.empty();
     private final BriefingService service =
             new BriefingService(
                     groups, history, skills, projectMemories, groupMemories, agentMemories, plans);

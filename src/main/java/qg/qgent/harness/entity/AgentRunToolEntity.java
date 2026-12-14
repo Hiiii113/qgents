@@ -13,6 +13,13 @@ import java.time.LocalDateTime;
 @Data
 @TableName("agent_run_tools")
 public class AgentRunToolEntity {
+    public static final String STATE_RUNNING = "running";
+    public static final String STATE_OK = "ok";
+    public static final String STATE_FAILED = "failed";
+    public static final String STATE_DONE = "done";
+    public static final String STATE_CANCELLED = "cancelled";
+    public static final String STATE_INTERRUPTED = "interrupted";
+
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -20,8 +27,9 @@ public class AgentRunToolEntity {
     private String toolCallId;
     private String tool;
     private Integer round;
-    // running/ok/failed/done，与前端契约同名。
+    // running/ok/failed/done/cancelled/interrupted
     private String state;
+    private String errorCode;
     private String input;
     private String output;
     private LocalDateTime startedAt;

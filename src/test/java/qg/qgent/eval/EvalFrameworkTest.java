@@ -344,66 +344,22 @@ class EvalFrameworkTest {
 
     @Test
     void writesSuiteReportAndRendersBaselineComparison(@TempDir Path tempDir) throws Exception {
-        EvalReport.AttemptReport attempt =
-            new EvalReport.AttemptReport(
-                "memory-recall-recent",
-                "memory",
-                1,
-                101L,
-                "SUCCEEDED",
-                EvalReport.Verdict.PASS,
-                "deepseek-chat",
-                "https://api.deepseek.com",
-                1250L,
-                320L,
-                900L,
-                150L,
-                2,
-                1,
-                0,
-                1000L,
-                600L,
-                0.6,
-                200L,
-                0L,
-                0.0004,
-                "USD",
-                "周四 22:00 老王负责",
-                List.of(new EvalReport.CheckResult("response", true, "ok")),
-                List.of("[PASS] response: ok"));
-
-        EvalReport.SuiteReport suite =
-            EvalReport.summarize(
-                "batch-2", "deepseek-chat", "https://api.deepseek.com", "USD", List.of(attempt));
-        EvalReport.SuiteReport baseline =
-            new EvalReport.SuiteReport(
-                "batch-1",
-                "2026-11-24T00:00:00Z",
-                "deepseek-chat",
-                "https://api.deepseek.com",
-                "USD",
-                1,
-                0,
-                1,
-                0,
-                0,
-                0.0,
-                0.0005,
-                null,
-                1500,
-                1500,
-                400.0,
-                1100,
-                200,
-                3.0,
-                1200,
-                400,
-                250,
-                0.33,
-                List.of());
-
+        EvalReport.BatchMeta meta = new EvalReport.BatchMeta(
+            "batch-2", null, null, null, null, null, null, "deepseek-chat", null,
+            "https://api.deepseek.com", "USD", java.util.Map.of());
+        EvalReport.AttemptReport attempt = new EvalReport.AttemptReport(
+            meta.batchId(), null, "memory-recall-recent", "v1", "memory", 1, 101L,
+            List.of(101L), "SUCCEEDED", EvalReport.Verdict.PASS, null, null,
+            meta.model(), meta.baseUrl(), null, null, null, 1250L, 320L, 900L, 150L, 2,
+            1, 1, 0, 0, 1.0, List.of(), 1000L, 600L, 0.6, 200L, 0L, 0.0004, "USD",
+            "周四 22:00 老王负责", 1, 0, 0, 1, 1.0, List.of(),
+            List.of(new EvalReport.CheckResult("response", true, "ok")),
+            List.of("[PASS] response: ok"), null);
+        EvalReport.SuiteReport suite = EvalReportSummary.summarize(meta, List.of(attempt), null);
+        EvalReport.SuiteReport baseline = JSON.readValue(
+            "{\"batchId\":\"batch-1\",\"passRate\":0.0}", EvalReport.SuiteReport.class);
         Path batchDir = tempDir.resolve("batch-2");
-        EvalReport.writeAll(batchDir, suite, List.of(attempt), baseline, JSON);
+        EvalReportFiles.writeAll(batchDir, suite, List.of(attempt), baseline, JSON);
 
         assertThat(batchDir.resolve("suite.json")).exists();
         assertThat(batchDir.resolve("memory-recall-recent/attempt-1.json")).exists();
@@ -458,12 +414,407 @@ class EvalFrameworkTest {
                     null));
 
         assertThat(graded.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(graded.failureCategory()).isEqualTo("SCOPE_EXCEEDED");
         assertThat(graded.checks().get(0).detail())
             .contains("改动超出允许范围: README.md")
             .contains("隐藏测试通过");
+        assertThat(graded.criteria())
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.allowed_paths");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.half_up_rounding");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                });
 
         EvalRunner.Options unlimited =
-            new EvalRunner.Options(EVALS_DIR, tempDir, "coding", null, 1, 0, null, null, null);
+            new EvalRunner.Options(EVALS_DIR, tempDir, "coding", null, 1, 0, null, null, null, false,
+                null, null, null, null, null, null, java.util.Map.of(), null);
         assertThat(EvalRunner.resolveTimeoutSeconds(unlimited, discountCase)).isEqualTo(0);
+
+        Map<String, String> cliFlags =
+            EvalMain.parseArgs(
+                new String[] {
+                    "--no-timeout",
+                    "--experiment",
+                    "prompt-v2",
+                    "--notes",
+                    "tighten scope rules",
+                    "--baseline",
+                    "batch-prev",
+                    "--prompt-version",
+                    "p-2",
+                    "--tool-version",
+                    "t-1"
+                });
+        EvalRunner.Options fromCli =
+            EvalMain.buildOptions(cliFlags, EVALS_DIR, tempDir, null, null, null);
+        assertThat(fromCli.timeoutOverride()).isEqualTo(0);
+        assertThat(fromCli.experimentName()).isEqualTo("prompt-v2");
+        assertThat(fromCli.experimentNotes()).isEqualTo("tighten scope rules");
+        assertThat(fromCli.baselineBatchId()).isEqualTo("batch-prev");
+        assertThat(fromCli.promptVersion()).isEqualTo("p-2");
+        assertThat(fromCli.toolVersion()).isEqualTo("t-1");
+    }
+
+    @Test
+    void gradesMonthlyReportRootCauseFromOneToThreeHiddenCriteriaWithoutShadowing(
+        @TempDir Path tempDir) throws Exception {
+        EvalCase rootCauseCase =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("coding-debug-misleading-symptom"))
+                .findFirst()
+                .orElseThrow();
+        EvalCase.CodingRepoSpec repoSpec = rootCauseCase.getInitialState().getCodingRepo();
+
+        Path repoDir = tempDir.resolve("order-ledger");
+        String baseSha =
+            LocalCodingRepoMaterializer.materializeRepo(
+                EVALS_DIR.resolve(repoSpec.getFixtureDir()), repoDir);
+
+        // 1. 仅修缓存键和月份隔离：首项 utc_month_boundary 依然失败，但不能遮蔽第 4 项通过（1/4 隐藏验收点通过）
+        Path cacheFile = repoDir.resolve("src/ledger/LedgerCache.java");
+        Files.writeString(
+            cacheFile,
+            Files.readString(cacheFile)
+                .replace(
+                    "return String.join(\"\", parts);",
+                    "StringBuilder sb = new StringBuilder();\n"
+                        + "        for (String p : parts) {\n"
+                        + "            String s = p == null ? \"\" : p;\n"
+                        + "            sb.append(s.length()).append(':').append(s).append('|');\n"
+                        + "        }\n"
+                        + "        return sb.toString();"));
+        Path formatterFile = repoDir.resolve("src/ledger/ReportFormatter.java");
+        Files.writeString(
+            formatterFile,
+            Files.readString(formatterFile)
+                .replace(
+                    "() -> render(merchantId, orders, month, currency), merchantId, currency);",
+                    "() -> render(merchantId, orders, month, currency), merchantId, month.toString(), currency);"));
+
+        EvalGrader.GradingResult oneHiddenPass =
+            EvalGrader.grade(
+                rootCauseCase,
+                new EvalGrader.GradingContext(
+                    "partial-1", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(oneHiddenPass.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        List<EvalReport.CriterionResult> hidden1 =
+            oneHiddenPass.criteria().stream().filter(c -> c.id().startsWith("coding.hidden.")).toList();
+        assertThat(hidden1).hasSize(4);
+        assertThat(hidden1.stream().filter(c -> c.status() == EvalReport.CriterionStatus.PASS).count())
+            .isEqualTo(1);
+        assertThat(hidden1)
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.utc_month_boundary");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.cache_key_and_month_isolation");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                });
+
+        // 2. 再修历史汇率边界（< -> <=）：整题仍失败，但通过的隐藏验收点从 1 个升到 3 个
+        Path rateFile = repoDir.resolve("src/ledger/CurrencyRateTable.java");
+        Files.writeString(
+            rateFile,
+            Files.readString(rateFile)
+                .replace(
+                    "if (candidate.effectiveEpochDay() < epochDay)",
+                    "if (candidate.effectiveEpochDay() <= epochDay)"));
+
+        EvalGrader.GradingResult threeHiddenPass =
+            EvalGrader.grade(
+                rootCauseCase,
+                new EvalGrader.GradingContext(
+                    "partial-3", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(threeHiddenPass.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        List<EvalReport.CriterionResult> hidden3 =
+            threeHiddenPass.criteria().stream().filter(c -> c.id().startsWith("coding.hidden.")).toList();
+        assertThat(hidden3.stream().filter(c -> c.status() == EvalReport.CriterionStatus.PASS).count())
+            .isEqualTo(3);
+        assertThat(hidden3)
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.utc_month_boundary");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.rate_effective_on_boundary");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.hidden.rate_without_earlier_version");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                });
+
+        // 3. 再修 UTC 归属：全部验收点通过，整题 PASS
+        Path settlementFile = repoDir.resolve("src/ledger/SettlementService.java");
+        Files.writeString(
+            settlementFile,
+            Files.readString(settlementFile)
+                .replace("ZoneId.systemDefault()", "java.time.ZoneOffset.UTC"));
+
+        EvalGrader.GradingResult allPass =
+            EvalGrader.grade(
+                rootCauseCase,
+                new EvalGrader.GradingContext(
+                    "all-fixed", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(allPass.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(allPass.criteria())
+            .allSatisfy(c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS));
+
+        // 4. 引入编译错误：编译失败，隐藏测试项全部明确标记为 NOT_RUN，绝不伪造通过
+        Files.writeString(settlementFile, "package ledger; class Broken { ??? }");
+        EvalGrader.GradingResult compileFail =
+            EvalGrader.grade(
+                rootCauseCase,
+                new EvalGrader.GradingContext(
+                    "broken", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(compileFail.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(compileFail.failureCategory()).isEqualTo("COMPILE_FAILED");
+        assertThat(compileFail.criteria())
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).isEqualTo("coding.compile");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                });
+        List<EvalReport.CriterionResult> unrunHidden =
+            compileFail.criteria().stream().filter(c -> c.id().startsWith("coding.hidden.")).toList();
+        assertThat(unrunHidden)
+            .hasSize(4)
+            .allSatisfy(c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.NOT_RUN));
+    }
+
+    @Test
+    void gradesNodeHiddenTestsPerCriterionAndMarksUnloadableTestsNotRun(@TempDir Path tempDir)
+        throws Exception {
+        EvalCase exprCase =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("coding-expr-parser-precedence"))
+                .findFirst()
+                .orElseThrow();
+        EvalCase.CodingRepoSpec repoSpec = exprCase.getInitialState().getCodingRepo();
+
+        Path repoDir = tempDir.resolve("task-flow");
+        String baseSha =
+            LocalCodingRepoMaterializer.materializeRepo(
+                EVALS_DIR.resolve(repoSpec.getFixtureDir()), repoDir);
+
+        // 做一个最小合法改动触发 diff
+        Path indexFile = repoDir.resolve("src/index.mjs");
+        Files.writeString(indexFile, Files.readString(indexFile) + "\n// noop\n");
+
+        EvalGrader.GradingResult baseline =
+            EvalGrader.grade(
+                exprCase,
+                new EvalGrader.GradingContext(
+                    "baseline", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(baseline.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(baseline.criteria())
+            .anySatisfy(
+                c -> {
+                    assertThat(c.kind()).isEqualTo("coding");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.kind()).isEqualTo("coding");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                });
+
+        // 破坏 ESM 语法：无法执行的测试用例必须标为 NOT_RUN
+        Files.writeString(indexFile, "export function broken( { ???");
+        EvalGrader.GradingResult syntaxBroken =
+            EvalGrader.grade(
+                exprCase,
+                new EvalGrader.GradingContext(
+                    "broken", List.of(), Map.of(), Map.of(), repoDir, baseSha, EVALS_DIR, repoSpec, null));
+        assertThat(syntaxBroken.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(syntaxBroken.criteria())
+            .anySatisfy(c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.NOT_RUN));
+    }
+
+    @Test
+    void gradesNonCodingChecksIndependentlyAndMarksMissingJudgeNotRun() throws Exception {
+        EvalCase rubricCase = new EvalCase();
+        rubricCase.setId("rubric-missing-judge");
+        EvalCase.CheckSpec resp = new EvalCase.CheckSpec();
+        resp.setKind("response");
+        resp.setMustContain(List.of("alpha", "beta"));
+        EvalCase.CheckSpec rubric = new EvalCase.CheckSpec();
+        rubric.setKind("rubric");
+        rubric.setQuestions(List.of("Q1?", "Q2?"));
+        rubricCase.setChecks(List.of(resp, rubric));
+
+        EvalGrader.GradingResult result =
+            EvalGrader.grade(
+                rubricCase,
+                new EvalGrader.GradingContext(
+                    "only beta", List.of(), Map.of(), Map.of(), null, null, EVALS_DIR, null, null));
+
+        assertThat(result.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(result.criteria())
+            .hasSize(4)
+            .anySatisfy(
+                c -> {
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                    assertThat(c.summary()).contains("alpha");
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                    assertThat(c.name()).contains("beta");
+                });
+        assertThat(
+                result.criteria().stream()
+                    .filter(c -> c.kind().equals("rubric"))
+                    .allMatch(c -> c.status() == EvalReport.CriterionStatus.NOT_RUN))
+            .isTrue();
+    }
+
+    @Test
+    void computesStableCaseVersionCoveringInstructionsRepoAndChecks(@TempDir Path tempDir)
+        throws Exception {
+        EvalCase discountCase =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("coding-discount-rounding"))
+                .findFirst()
+                .orElseThrow();
+
+        EvalCaseVersioner.CaseSnapshot v1 =
+            EvalCaseVersioner.snapshot(discountCase, EVALS_DIR, JSON);
+        EvalCaseVersioner.CaseSnapshot v1Again =
+            EvalCaseVersioner.snapshot(discountCase, EVALS_DIR, JSON);
+        assertThat(v1.caseVersion()).hasSize(64).isEqualTo(v1Again.caseVersion());
+        assertThat(v1.fixtureDigest()).hasSize(64);
+        assertThat(v1.hiddenTestDigest()).hasSize(64);
+
+        // 只改 description 不影响可比性，版本号保持不变
+        EvalCase descChanged = JSON.convertValue(discountCase, EvalCase.class);
+        descChanged.setDescription("仅调整文案描述");
+        assertThat(EvalCaseVersioner.snapshot(descChanged, EVALS_DIR, JSON).caseVersion())
+            .isEqualTo(v1.caseVersion());
+
+        // 改指令必须变更版本号
+        EvalCase instrChanged = JSON.convertValue(discountCase, EvalCase.class);
+        instrChanged.setInstruction(discountCase.getInstruction() + "\n额外约束");
+        assertThat(EvalCaseVersioner.snapshot(instrChanged, EVALS_DIR, JSON).caseVersion())
+            .isNotEqualTo(v1.caseVersion());
+
+        // 改固定仓库内容必须变更版本号
+        Path customEvals = tempDir.resolve("evals");
+        Files.createDirectories(customEvals.resolve("fixtures/repo"));
+        Files.writeString(customEvals.resolve("fixtures/repo/a.txt"), "v1");
+        Files.createDirectories(customEvals.resolve("hidden/h"));
+        Files.writeString(customEvals.resolve("hidden/h/t.txt"), "t1");
+        EvalCase custom = new EvalCase();
+        custom.setId("custom-case");
+        custom.setSuite("coding");
+        custom.setInstruction("do x");
+        EvalCase.CodingRepoSpec spec = new EvalCase.CodingRepoSpec();
+        spec.setFixtureDir("fixtures/repo");
+        spec.setHiddenTestDir("hidden/h");
+        spec.setVerifyCommand("echo ok");
+        custom.getInitialState().setCodingRepo(spec);
+
+        String beforeRepoEdit = EvalCaseVersioner.snapshot(custom, customEvals, JSON).caseVersion();
+        Files.writeString(customEvals.resolve("fixtures/repo/a.txt"), "v2");
+        String afterRepoEdit = EvalCaseVersioner.snapshot(custom, customEvals, JSON).caseVersion();
+        assertThat(afterRepoEdit).isNotEqualTo(beforeRepoEdit);
+    }
+
+    @Test
+    void summarizesToolsFollowingIssue59SemanticsWithDeduplicationAndDurationGaps() {
+        java.time.LocalDateTime t0 = java.time.LocalDateTime.of(2026, 12, 1, 10, 0, 0);
+
+        AgentRunToolEntity ok1 = tool(10L, "c1", "read_file", "ok", t0, t0.plusNanos(120_000_000L));
+        AgentRunToolEntity dupOfOk1 = tool(10L, "c1", "read_file", "ok", t0, t0.plusNanos(120_000_000L));
+        AgentRunToolEntity fail1 = tool(10L, "c2", "edit_file", "failed", t0, t0.plusNanos(80_000_000L));
+        AgentRunToolEntity neutral = tool(11L, "c3", "read_file", "done", t0, null); // 子 Agent 中性返回且无结束时间
+
+        EvalToolStats.ToolSummary summary =
+            EvalToolStats.summarize(List.of(ok1, dupOfOk1, fail1, neutral));
+
+        // 1 成功 + 1 失败 + 1 未判定 -> 总数 3，成功率 50%
+        assertThat(summary.total()).isEqualTo(3);
+        assertThat(summary.succeeded()).isEqualTo(1);
+        assertThat(summary.failed()).isEqualTo(1);
+        assertThat(summary.undetermined()).isEqualTo(1);
+        assertThat(summary.successRate()).isCloseTo(0.5, org.assertj.core.data.Offset.offset(1e-6));
+        assertThat(summary.byTool()).hasSize(2);
+        EvalToolStats.ToolStat readStat =
+            summary.byTool().stream().filter(s -> s.tool().equals("read_file")).findFirst().orElseThrow();
+        assertThat(readStat.total()).isEqualTo(2);
+        assertThat(readStat.succeeded()).isEqualTo(1);
+        assertThat(readStat.undetermined()).isEqualTo(1);
+        assertThat(readStat.successRate()).isEqualTo(1.0);
+        // 缺少结束时间的调用不按 0ms 计入耗时
+        assertThat(readStat.durationSamples()).isEqualTo(1);
+        assertThat(readStat.totalDurationMs()).isEqualTo(120L);
+        assertThat(readStat.avgDurationMs()).isEqualTo(120.0);
+
+        // 仅有未判定结果或无工具时，成功率必须为 null
+        EvalToolStats.ToolSummary onlyNeutral = EvalToolStats.summarize(List.of(neutral));
+        assertThat(onlyNeutral.total()).isEqualTo(1);
+        assertThat(onlyNeutral.undetermined()).isEqualTo(1);
+        assertThat(onlyNeutral.successRate()).isNull();
+        assertThat(onlyNeutral.byTool().getFirst().avgDurationMs()).isNull();
+
+        EvalToolStats.ToolSummary empty = EvalToolStats.summarize(List.of());
+        assertThat(empty.total()).isEqualTo(0);
+        assertThat(empty.successRate()).isNull();
+    }
+
+    @Test
+    void guardsAgainstDailyDatabaseAndStripsUrlCredentials() {
+        assertThat(
+                EvalDatabaseGuard.extractDatabaseName(
+                    "jdbc:mysql://127.0.0.1:13306/qgents?useUnicode=true&serverTimezone=UTC"))
+            .isEqualTo("qgents");
+        assertThat(
+                EvalDatabaseGuard.extractDatabaseName("jdbc:mysql://127.0.0.1:13306/qgents_eval"))
+            .isEqualTo("qgents_eval");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () ->
+                    EvalDatabaseGuard.requireIsolatedEvalDatabase(
+                        "jdbc:mysql://127.0.0.1:13306/qgents?serverTimezone=UTC", "qgents"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("独立评测库");
+
+        // 独立评测库允许通过
+        EvalDatabaseGuard.requireIsolatedEvalDatabase(
+            "jdbc:mysql://127.0.0.1:13306/qgents_eval?serverTimezone=UTC", "qgents");
+
+        // 凭据必须被剔除，避免落库泄漏
+        assertThat(EvalDatabaseGuard.sanitizeUrl("https://user:secret@api.example.com/v1?api_key=sk-123"))
+            .doesNotContain("secret")
+            .doesNotContain("sk-123")
+            .isEqualTo("https://api.example.com/v1");
+    }
+
+    private static AgentRunToolEntity tool(
+        Long runId,
+        String callId,
+        String name,
+        String state,
+        java.time.LocalDateTime startedAt,
+        java.time.LocalDateTime finishedAt) {
+        AgentRunToolEntity e = new AgentRunToolEntity();
+        e.setRunId(runId);
+        e.setToolCallId(callId);
+        e.setTool(name);
+        e.setState(state);
+        e.setStartedAt(startedAt);
+        e.setFinishedAt(finishedAt);
+        return e;
     }
 }
