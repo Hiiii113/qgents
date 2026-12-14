@@ -67,7 +67,7 @@ class ToolRegistryTest {
     @Test
     void parallelToolIsMarkedAndOthersAreNot() {
         ToolRegistry registry = registry(new Fixture());
-        assertThat(registry.callbacks()).hasSize(6);
+        assertThat(registry.callbacks()).hasSize(9);
         assertThat(registry.callbacks()).filteredOn(callback -> callback.parallel("{}"))
             .extracting(ToolCallback::name).containsExactly("read_files");
     }
@@ -192,7 +192,40 @@ class ToolRegistryTest {
     void callRejectsJsonNullArguments() {
         assertThatThrownBy(() -> callback(new Fixture(), "list_workspaces").call("null"))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("工具参数不是 JSON 对象");
+            .hasMessageContaining("Tool arguments must be a JSON object");
+    }
+
+    @Test
+    void structuredToolOutputBypassesJsonSerializationAndPreservesInternalStatus() {
+        ToolCallback ok = callback(new Fixture(), "read_plain");
+        ToolOutput okOutput = ok.execute("{}");
+        assertThat(ok.structured()).isTrue();
+        assertThat(okOutput.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(okOutput.errorCode()).isNull();
+        assertThat(okOutput.text()).isEqualTo("{\"ok\":false,\"note\":\"raw body\"}");
+        assertThat(ok.call("{}")).isEqualTo("{\"ok\":false,\"note\":\"raw body\"}");
+
+        ToolCallback failed = callback(new Fixture(), "fail_plain");
+        ToolOutput failedOutput = failed.execute("{}");
+        assertThat(failedOutput.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(failedOutput.errorCode()).isEqualTo("FORBIDDEN");
+        assertThat(failedOutput.text()).isEqualTo("Error [FORBIDDEN]: permission denied");
+        assertThat(failedOutput.text()).doesNotContain("\"ok\"");
+    }
+
+    @Test
+    void legacyToolResultStillSerializesToJsonAndCarriesStructuredStatus() throws Exception {
+        ToolCallback legacyOk = callback(new Fixture("甲"), "list_workspaces");
+        ToolOutput okOut = legacyOk.execute("{}");
+        assertThat(okOut.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(okOut.errorCode()).isNull();
+        assertThat(json.readTree(okOut.text()).get("owner").asText()).isEqualTo("甲");
+
+        ToolCallback legacyErr = callback(new Fixture(), "legacy_error");
+        ToolOutput errOut = legacyErr.execute("{}");
+        assertThat(errOut.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(errOut.errorCode()).isEqualTo("OLD_ERR");
+        assertThat(json.readTree(errOut.text()).get("ok").asBoolean()).isFalse();
     }
 
     @Test
@@ -296,6 +329,21 @@ class ToolRegistryTest {
             ToolResult result = ToolResult.ok();
             result.put("repositories", repositories);
             return result;
+        }
+
+        @Tool(name = "read_plain", description = "Read raw text")
+        public ToolOutput readPlain() {
+            return ToolOutput.ok("{\"ok\":false,\"note\":\"raw body\"}");
+        }
+
+        @Tool(name = "fail_plain", description = "Fail with plain text")
+        public ToolOutput failPlain() {
+            return ToolOutput.error("FORBIDDEN", "permission denied");
+        }
+
+        @Tool(name = "legacy_error", description = "Legacy soft failure")
+        public ToolResult legacyError() {
+            return ToolResult.error("OLD_ERR", "legacy failed");
         }
     }
 }

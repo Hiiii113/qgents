@@ -5,10 +5,11 @@ import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 
 import java.util.Map;
+import java.util.StringJoiner;
 
 /**
  * 根运行在当前私聊会话内主动发送消息的工具（如大型任务开始时的简短概述），发送后继续当前运行。
@@ -27,23 +28,28 @@ public final class DirectMessageTool {
     @Tool(
         name = "send_direct_message",
         description =
-            "在当前私聊发送一条完整消息并继续当前运行（例如大型任务开始时的简短目标与做法概述）。私聊不支持提及，不用于 Topic 或子 Agent。")
-    public ToolResult sendDirectMessage(
-        @ToolParam(description = "要展示给用户的消息正文") String text) {
+            "Send a message in the current direct chat and continue running (e.g., a brief overview for a complex task). "
+                + "Direct chats do not support mentions. Not for Topics or subagents.")
+    public ToolOutput sendDirectMessage(
+        @ToolParam(description = "Message text to send to the user") String text) {
         if (text == null || text.isBlank()) {
-            return ToolResult.error("INVALID_ARGUMENT", "消息内容不能为空");
+            return ToolOutput.error("INVALID_ARGUMENT", "text must not be blank");
         }
-        return ToolErrors.call("DIRECT_MESSAGE_FAILED", "发送私聊消息失败", () -> {
+        return ToolErrors.execute("DIRECT_MESSAGE_FAILED", "Failed to send direct message", () -> {
             MessageSendRequest request = new MessageSendRequest();
             request.setType("TEXT");
             request.setContent(Map.of("text", text.trim()));
             MessageResponse sent = messages.replyInConversation(agentId, conversationId, request);
-            ToolResult result = ToolResult.ok();
-            if (sent != null) {
-                result.put("messageId", sent.getId());
-                result.put("sequence", sent.getSequence());
+            if (sent == null) {
+                return ToolOutput.ok("Sent direct message.");
             }
-            return result;
+            StringJoiner meta = new StringJoiner(", ");
+            if (sent.getId() != null && !sent.getId().isBlank()) meta.add("messageId=" + sent.getId());
+            if (sent.getSequence() != null) meta.add("seq=" + sent.getSequence());
+            return ToolOutput.ok(
+                meta.length() == 0
+                    ? "Sent direct message."
+                    : "Sent direct message (" + meta + ").");
         });
     }
 }

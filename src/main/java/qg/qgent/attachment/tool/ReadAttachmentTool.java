@@ -5,14 +5,15 @@ import org.springframework.util.MimeTypeUtils;
 import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 
 import java.net.URI;
 import java.util.Base64;
+import java.util.StringJoiner;
 
 /**
- * 按需读取Topic附件：文本和代码分段返回，图片暂存到当前 Agent 会话。
+ * 按需读取项目附件：文本和代码分段返回，图片暂存到当前 Agent 会话。
  */
 public class ReadAttachmentTool {
     public static final int TEXT_CHUNK_BYTES = 64 * 1024;
@@ -33,12 +34,15 @@ public class ReadAttachmentTool {
     @Tool(
         name = "read_attachment",
         description =
-            "按附件 ID 读取当前项目的图片或文本/代码附件。"
-                + "聊天上下文里的图片和文件消息只有引用信息，需要内容时必须调用本工具，不要假设已经看到。"
-                + "文本/代码按字节游标分段返回，续读时把 nextOffset 作为 offset；图片会加入下一轮模型请求。")
-    public ToolResult readAttachment(
-        @ToolParam(description = "附件 ID，来自聊天上下文或 read_chat_message") String attachmentId,
-        @ToolParam(description = "文本/代码的字节游标，首次读取省略或传 0，续读传上次返回的 nextOffset", required = false)
+            "Read an image or text/code attachment in the current project by attachmentId. "
+                + "Chat context only contains attachment references; call this tool to inspect contents. "
+                + "Text/code is returned in byte chunks (pass next offset to continue); images are attached to the next model turn.")
+    public ToolOutput readAttachment(
+        @ToolParam(description = "Attachment ID from chat context or read_chat_message")
+        String attachmentId,
+        @ToolParam(
+            description = "Byte offset for text/code attachments; omit or pass 0 for the start, or pass the returned next offset to continue",
+            required = false)
         Long offset) {
         Long id = parseId(attachmentId);
         AttachmentService.AttachmentPreviewMetadata meta =
@@ -49,41 +53,60 @@ public class ReadAttachmentTool {
         return readText(id, offset == null ? 0 : offset);
     }
 
-    private ToolResult readText(Long id, long offset) {
+    private ToolOutput readText(Long id, long offset) {
         AttachmentService.AttachmentTextChunk chunk =
             attachments.readTextChunk(actor, projectId, id, offset, TEXT_CHUNK_BYTES);
-        ToolResult result = ToolResult.ok();
-        result.put("attachmentId", id.toString());
-        result.put("fileName", chunk.fileName());
-        result.put("mediaType", chunk.mediaType());
-        result.put("sizeBytes", chunk.sizeBytes());
-        result.put("offset", chunk.offset());
-        result.put("nextOffset", chunk.nextOffset());
-        result.put("hasMore", chunk.nextOffset() != null);
-        result.put("content", chunk.content());
-        return result;
+        StringBuilder out = new StringBuilder();
+        out.append("Attachment ").append(id);
+        if (chunk.fileName() != null && !chunk.fileName().isBlank()) {
+            out.append(": ").append(chunk.fileName());
+        }
+        StringJoiner details = new StringJoiner(", ");
+        if (chunk.mediaType() != null && !chunk.mediaType().isBlank()) {
+            details.add(chunk.mediaType());
+        }
+        details.add(chunk.sizeBytes() + " bytes");
+        if (chunk.nextOffset() != null) {
+            details.add("offset " + chunk.offset() + ".." + chunk.nextOffset());
+            details.add(
+                "truncated; call read_attachment with attachmentId="
+                    + id
+                    + " offset="
+                    + chunk.nextOffset()
+                    + " to continue");
+        } else {
+            details.add("offset " + chunk.offset() + "..end");
+        }
+        out.append(" (").append(details).append(')');
+        if (chunk.content() != null && !chunk.content().isEmpty()) {
+            out.append('\n').append(chunk.content());
+        }
+        return ToolOutput.ok(out.toString());
     }
 
-    private ToolResult readImage(Long id) {
+    private ToolOutput readImage(Long id) {
         AttachmentService.AttachmentImage image = attachments.readImage(actor, projectId, id);
         var mime = MimeTypeUtils.parseMimeType(image.mediaType());
         String dataUri =
             "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image.bytes());
         images.stage(id.toString(), image.fileName(), URI.create(dataUri));
-        ToolResult result = ToolResult.ok();
-        result.put("attachmentId", id.toString());
-        result.put("fileName", image.fileName());
-        result.put("mediaType", image.mediaType());
-        result.put("imagePrepared", true);
-        result.put("note", "图片已暂存；若后续还有模型调用，会随下一条用户消息附加。当前工具结果不包含图片内容。");
-        return result;
+        StringBuilder out = new StringBuilder();
+        out.append("Staged image attachment ").append(id);
+        if (image.fileName() != null && !image.fileName().isBlank()) {
+            out.append(": ").append(image.fileName());
+        }
+        if (image.mediaType() != null && !image.mediaType().isBlank()) {
+            out.append(" (").append(image.mediaType()).append(')');
+        }
+        out.append(". It will be attached to the next model turn.");
+        return ToolOutput.ok(out.toString());
     }
 
     private Long parseId(String value) {
         try {
             return Long.valueOf(value);
         } catch (NumberFormatException exception) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "ATTACHMENT_ID_INVALID", "附件 ID 无效");
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ATTACHMENT_ID_INVALID", "Invalid attachmentId");
         }
     }
 

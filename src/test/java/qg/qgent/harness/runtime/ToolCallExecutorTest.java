@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.MDC;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.support.TestIds;
 
@@ -205,9 +206,10 @@ class ToolCallExecutorTest {
                         () -> false);
         assertThat(result.responses()).extracting(r -> r.id()).containsExactly("0", "1", "2");
         assertThat(result.responses().get(0).responseData())
-                .contains("INVALID_ARGUMENT", "bad arguments");
+                .isEqualTo("Error [INVALID_ARGUMENT]: bad arguments");
         assertThat(result.responses().get(1).responseData()).isEqualTo("ok");
-        assertThat(result.responses().get(2).responseData()).contains("TOOL_NOT_FOUND");
+        assertThat(result.responses().get(2).responseData())
+                .isEqualTo("Error [TOOL_NOT_FOUND]: Unknown tool: missing");
     }
 
     @Test
@@ -358,8 +360,10 @@ class ToolCallExecutorTest {
         assertThat(result.responses())
                 .extracting(r -> r.id())
                 .containsExactly("call-x", "call-y", "call-z", "call-w", "call-n");
-        assertThat(result.responses().get(0).responseData()).contains("TOOL_FAILED");
-        assertThat(result.responses().get(1).responseData()).contains("TOOL_NOT_FOUND");
+        assertThat(result.responses().get(0).responseData())
+                .isEqualTo("Error [TOOL_FAILED]: 炸了");
+        assertThat(result.responses().get(1).responseData())
+                .isEqualTo("Error [TOOL_NOT_FOUND]: Unknown tool: missing");
         assertThat(result.responses().get(2).responseData()).contains("\"ok\":false");
         assertThat(result.responses().get(3).responseData()).contains("\"ok\":true");
         assertThat(result.responses().get(4).responseData()).isEqualTo("{\"value\":42}");
@@ -499,6 +503,97 @@ class ToolCallExecutorTest {
         assertThat(errorCodes)
                 .containsEntry("call-cmd", null)
                 .containsEntry("call-slow", null);
+    }
+
+    @Test
+    void structuredToolOutputSeparatesModelTextFromInternalStateAndErrorCode() {
+        var events = new java.util.ArrayList<String>();
+        var outputs = new java.util.HashMap<String, String>();
+        RunStreamSink sink =
+                new RunStreamSink() {
+                    public void roundStarted() {}
+
+                    public void delta(String text) {}
+
+                    public void toolStarted(String toolCallId, String toolName, String input) {}
+
+                    public void toolFinished(
+                            String toolCallId,
+                            String toolName,
+                            String state,
+                            String errorCode,
+                            String output) {
+                        events.add(toolCallId + ":" + state + ":" + errorCode);
+                        outputs.put(toolCallId, output);
+                    }
+
+                    public void finished() {}
+                };
+        ToolCallback okJsonLookingText =
+                ToolCallback.of(
+                        "read_memory",
+                        "Read memory",
+                        "{}",
+                        true,
+                        args -> ToolOutput.ok("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}"));
+        ToolCallback plainFailure =
+                ToolCallback.of(
+                        "write_memory",
+                        "Write memory",
+                        "{}",
+                        false,
+                        args -> ToolOutput.error("MEMORY_WRITE_FORBIDDEN", "Admin approval required"));
+        ToolCallback rawFailure =
+                ToolCallback.of(
+                        "mcp_tool",
+                        "External tool",
+                        "{}",
+                        false,
+                        args -> ToolOutput.errorRaw("MCP_TOOL_ERROR", "upstream rate limited"));
+        ToolCallback doneOutput =
+                ToolCallback.of(
+                        "neutral_tool",
+                        "Neutral",
+                        "{}",
+                        false,
+                        args -> ToolOutput.done("neutral body"));
+
+        var result =
+                executor.execute(
+                        TestIds.next(),
+                        List.of(
+                                new ToolCall("c1", "read_memory", "{}"),
+                                new ToolCall("c2", "write_memory", "{}"),
+                                new ToolCall("c3", "mcp_tool", "{}"),
+                                new ToolCall("c4", "neutral_tool", "{}")),
+                        Map.of(
+                                "read_memory", okJsonLookingText,
+                                "write_memory", plainFailure,
+                                "mcp_tool", rawFailure,
+                                "neutral_tool", doneOutput),
+                        () -> false,
+                        sink);
+
+        assertThat(result.failedCalls()).isEqualTo(2);
+        assertThat(result.responses().get(0).responseData())
+                .isEqualTo("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}");
+        assertThat(result.responses().get(1).responseData())
+                .isEqualTo("Error [MEMORY_WRITE_FORBIDDEN]: Admin approval required");
+        assertThat(result.responses().get(2).responseData())
+                .isEqualTo("upstream rate limited");
+        assertThat(result.responses().get(3).responseData())
+                .isEqualTo("neutral body");
+        assertThat(events)
+                .containsExactly(
+                        "c1:ok:null",
+                        "c2:failed:MEMORY_WRITE_FORBIDDEN",
+                        "c3:failed:MCP_TOOL_ERROR",
+                        "c4:done:null");
+        assertThat(outputs)
+                .containsEntry("c1", "{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}")
+                .containsEntry("c2", "Error [MEMORY_WRITE_FORBIDDEN]: Admin approval required")
+                .containsEntry("c3", "upstream rate limited")
+                .containsEntry("c4", "neutral body");
     }
 
     @Test

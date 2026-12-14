@@ -74,10 +74,10 @@ class CrossTopicToolsTest {
         var readMemory = callbacks.stream().filter(c -> c.name().equals("read_memory")).findFirst().orElseThrow();
         var search = callbacks.stream().filter(c -> c.name().equals("search_chat_history")).findFirst().orElseThrow();
         var read = callbacks.stream().filter(c -> c.name().equals("read_chat_message")).findFirst().orElseThrow();
-        assertThat(readMemory.call("{\"scope\":\"topic\",\"topicId\":\"11\"}")).contains("当前Topic 记忆").doesNotContain("其他 Topic秘密");
+        assertThat(readMemory.call("{\"scope\":\"topic\",\"topicId\":\"11\"}")).isEqualTo("当前Topic 记忆");
         assertThat(search.call("{\"query\":\"秘密\",\"topicId\":\"11\"}")).doesNotContain("其他 Topic消息");
         assertThat(read.call("{\"messageId\":\"20\",\"topicId\":\"11\"}")).doesNotContain("其他 Topic消息");
-        assertThat(memory(2L, null, 4L).readMemory("topic")).containsEntry("errorCode", "MEMORY_TOPIC_REQUIRED");
+        assertThat(memory(2L, null, 4L).readMemory("topic").errorCode()).isEqualTo("MEMORY_TOPIC_REQUIRED");
     }
 
     private TopicEntity group(Long id, Long project, boolean isDefault, String name) {

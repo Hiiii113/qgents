@@ -1432,7 +1432,9 @@ class AgentChatServiceTest {
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "后端群最近怎么样？");
 
-        assertThat(toolResult.get()).contains("\"messages\":[]").doesNotContain("昨天完成登录联调");
+        assertThat(toolResult.get())
+                .contains("No matching messages")
+                .doesNotContain("昨天完成登录联调");
         verify(fixture.messages())
                 .sendAsAgent(
                         eq(fixture.agentId()),
@@ -1587,7 +1589,7 @@ class AgentChatServiceTest {
         assertTrue(childFinishStarted.await(5, TimeUnit.SECONDS));
         assertTrue(rootReachedThirdCall.await(5, TimeUnit.SECONDS));
         assertThat(childRunId.get()).isNotNull();
-        assertThat(continuationToolResult.get()).contains("正在结算");
+        assertThat(continuationToolResult.get()).contains("SUBAGENT_BUSY", "finishing");
         assertFalse(
                 future.isDone(),
                 "child remains active until the command and terminal state are settled");
@@ -1873,7 +1875,7 @@ class AgentChatServiceTest {
                             ModelMessage.ToolResponseMessage response =
                                     (ModelMessage.ToolResponseMessage) request.messages().getLast();
                             assertThat(response.responses().getFirst().responseData())
-                                    .contains("\"stopping\":true");
+                                    .contains("stopping");
                             rootContinuedAfterStop.countDown();
                             yield reply("另一个子 Agent 仍在运行");
                         }
@@ -2061,7 +2063,7 @@ class AgentChatServiceTest {
                             ModelMessage.ToolResponseMessage response =
                                     (ModelMessage.ToolResponseMessage) request.messages().getLast();
                             assertThat(response.responses().getFirst().responseData())
-                                    .contains("\"stopping\":true");
+                                    .contains("stopping");
                             stopResponseReturned.countDown();
                             yield reply("等待停止中的命令结束");
                         }
