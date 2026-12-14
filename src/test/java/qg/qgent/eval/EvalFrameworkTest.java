@@ -38,6 +38,33 @@ class EvalFrameworkTest {
     }
 
     @Test
+    void loadsDeepSeekFlashProfileWithUnifiedWindowAndOutputLimits() throws Exception {
+        EvalModelConfig config = EvalModelConfig.load(EVALS_DIR.resolve("models.yaml"), JSON);
+
+        EvalModelConfig.ModelProfile flash = config.profile("deepseek-flash");
+        assertThat(flash).isNotNull();
+        assertThat(flash.baseUrl()).isEqualTo("https://api.deepseek.com");
+        assertThat(flash.model()).isEqualTo("deepseek-flash");
+        assertThat(flash.contextWindow()).isEqualTo(1_048_576L);
+        assertThat(flash.maxTokens()).isEqualTo(65_536L);
+
+        AgentLoop.Metrics metrics =
+            new AgentLoop.Metrics(10_000, 2_000, 0, 0, 100L, 500L, 100L, 1, 0);
+        assertThat(config.estimateCostOptional("deepseek-flash", "deepseek-flash", metrics)).isNull();
+
+        org.springframework.mock.env.MockEnvironment env =
+            new org.springframework.mock.env.MockEnvironment()
+                .withProperty("app.ai.context-window", "1048576")
+                .withProperty("app.ai.max-tokens", "65536")
+                .withProperty("app.agent.max-rounds", "100");
+        Map<String, Object> snapshot = EvalMain.buildConfigSnapshot(env, null, null);
+        assertThat(snapshot)
+            .containsEntry("contextWindow", "1048576")
+            .containsEntry("maxTokens", "65536")
+            .containsEntry("maxRounds", "100");
+    }
+
+    @Test
     void loadsAllStarterMemoryAndCodingCases() throws Exception {
         List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
 

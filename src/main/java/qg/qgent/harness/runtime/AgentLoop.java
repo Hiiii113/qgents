@@ -28,14 +28,14 @@ import java.util.function.Supplier;
  */
 @Component
 public class AgentLoop {
+    public static final int DEFAULT_MAX_ROUNDS = 100;
     private static final Logger log = LoggerFactory.getLogger(AgentLoop.class);
     private static final Duration CANCELLATION_CHECK_INTERVAL = Duration.ofMillis(100);
     // 截断的工具调用参数不完整，执行只会得到误导性错误；先让模型自己缩小一步再重试。
     private static final int MAX_TRUNCATION_RECOVERIES = 2;
     private static final String TRUNCATION_RECOVERY_GUIDE =
-        "上一轮回复超过了 max_tokens 被截断，其中不完整的工具调用已丢弃且没有执行。"
-            + "请把较大的修改或输出拆成更小的步骤后重试，例如把 file_edit 拆成多次小块修改，"
-            + "不要在一次工具调用里写完整个大文件。";
+        "Your previous response was truncated at max_tokens, so its incomplete tool calls were discarded and not executed. "
+            + "Split large edits or outputs into smaller steps and retry (for example, break edit_file changes into smaller edits instead of writing an entire large file in one call).";
     // 部分正文仍要交付，但必须让用户知道回答被输出上限截断了。
     static final String TRUNCATED_TEXT_MARKER = "\n\n…（本次回复因输出长度上限被截断，内容可能不完整）";
     private final ModelClient model;
@@ -46,6 +46,14 @@ public class AgentLoop {
     private final int contextSoftBudgetChars;
     private final int contextKeepRecentRounds;
     private final int contextFoldIntervalRounds;
+
+    public AgentLoop(
+        ModelClient model,
+        ObjectMapper json,
+        int maxParallelToolCalls,
+        Duration modelCallTimeout) {
+        this(model, json, DEFAULT_MAX_ROUNDS, maxParallelToolCalls, modelCallTimeout);
+    }
 
     public AgentLoop(
         ModelClient model,
@@ -101,7 +109,7 @@ public class AgentLoop {
         ModelClient model,
         ObjectMapper json,
         HarnessMetrics metrics,
-        @Value("${app.agent.max-rounds:30}") int maxRounds,
+        @Value("${app.agent.max-rounds:100}") int maxRounds,
         @Value("${app.agent.max-parallel-tool-calls:4}") int maxParallelToolCalls,
         @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout,
         @Value("${app.agent.context.soft-budget-chars:120000}") int contextSoftBudgetChars,
