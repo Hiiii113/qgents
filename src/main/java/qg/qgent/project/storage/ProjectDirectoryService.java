@@ -38,7 +38,14 @@ public class ProjectDirectoryService {
      * 项目根目录，不存在时创建；已存在时保留原有文件。
      */
     public Path projectRoot(Long projectId) {
-        return create(root.resolve(projectId.toString()));
+        return create(projectRootPath(projectId));
+    }
+
+    /**
+     * 项目根目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path projectRootPath(Long projectId) {
+        return root.resolve(projectId.toString());
     }
 
     /**
@@ -52,7 +59,14 @@ public class ProjectDirectoryService {
      * 项目共享 Git 数据目录，不存在时创建。
      */
     public Path gitRoot(Long projectId) {
-        return create(projectRoot(projectId).resolve(".git"));
+        return create(gitRootPath(projectId));
+    }
+
+    /**
+     * 项目共享 Git 数据目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path gitRootPath(Long projectId) {
+        return projectRootPath(projectId).resolve(".git");
     }
 
     /**
@@ -102,7 +116,14 @@ public class ProjectDirectoryService {
      * 单个 Workspace 的目录，不存在时创建；directoryName 为 default 或 Workspace ID。
      */
     public Path workspace(Long projectId, String directoryName) {
-        return create(workspacesRoot(projectId).resolve(directoryName));
+        return create(workspacePath(projectId, directoryName));
+    }
+
+    /**
+     * 单个 Workspace 的目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path workspacePath(Long projectId, String directoryName) {
+        return projectRootPath(projectId).resolve("workspaces").resolve(directoryName);
     }
 
     /**
@@ -110,6 +131,23 @@ public class ProjectDirectoryService {
      */
     public Path worktree(Long projectId, String directoryName, Long providerRepositoryId) {
         return workspace(projectId, directoryName).resolve(providerRepositoryId.toString());
+    }
+
+    /**
+     * Workspace 内某仓库的 worktree 路径；仅解析路径，不创建任何目录。
+     */
+    public Path worktreePath(Long projectId, String directoryName, Long providerRepositoryId) {
+        return workspacePath(projectId, directoryName).resolve(providerRepositoryId.toString());
+    }
+
+    /**
+     * 受管理仓库准备记录所在目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path repositoryStatesPath(Long projectId, String directoryName) {
+        return gitRootPath(projectId)
+            .resolve("qgents")
+            .resolve("workspaces")
+            .resolve(directoryName);
     }
 
     /**

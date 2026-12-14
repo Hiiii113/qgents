@@ -16,6 +16,9 @@ import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.service.SkillService;
+import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.service.WorkspaceRepositoryService;
+import qg.qgent.workspace.service.WorkspaceService;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -43,6 +46,8 @@ public class BriefingService {
     private final TopicMemoryService groupMemory;
     private final AgentMemoryService agentMemories;
     private final AgentPlanService plans;
+    private final WorkspaceService workspaces;
+    private final WorkspaceRepositoryService repositories;
     private final Clock clock;
 
     public BriefingService(
@@ -61,7 +66,31 @@ public class BriefingService {
             groupMemory,
             agentMemories,
             plans,
+            null,
+            null,
             Clock.systemUTC());
+    }
+
+    public BriefingService(
+        TopicService groups,
+        ChatHistoryService history,
+        SkillService skills,
+        ProjectMemoryService projectMemory,
+        TopicMemoryService groupMemory,
+        AgentMemoryService agentMemories,
+        AgentPlanService plans,
+        Clock clock) {
+        this(
+            groups,
+            history,
+            skills,
+            projectMemory,
+            groupMemory,
+            agentMemories,
+            plans,
+            null,
+            null,
+            clock);
     }
 
     @Autowired
@@ -73,6 +102,8 @@ public class BriefingService {
         TopicMemoryService groupMemory,
         AgentMemoryService agentMemories,
         AgentPlanService plans,
+        WorkspaceService workspaces,
+        WorkspaceRepositoryService repositories,
         Clock clock) {
         this.groups = groups;
         this.history = history;
@@ -81,6 +112,8 @@ public class BriefingService {
         this.groupMemory = groupMemory;
         this.agentMemories = agentMemories;
         this.plans = plans;
+        this.workspaces = workspaces;
+        this.repositories = repositories;
         this.clock = clock;
     }
 
@@ -196,6 +229,19 @@ public class BriefingService {
             actor, projectId, conversationId, agentId, scope, direct, triggerMessageId, null);
     }
 
+    public String context(
+        Long actor,
+        Long projectId,
+        Long conversationId,
+        Long agentId,
+        Scope scope,
+        boolean direct,
+        Long triggerMessageId,
+        String modelName) {
+        return context(
+            actor, projectId, conversationId, agentId, scope, direct, triggerMessageId, modelName, null);
+    }
+
     /**
      * Renders the partitioned startup context in fixed prefix-stable order:
      * project memory -> agent private memory -> session -> topic memory -> plan -> recent messages -> environment.
@@ -208,7 +254,8 @@ public class BriefingService {
         Scope scope,
         boolean direct,
         Long triggerMessageId,
-        String modelName) {
+        String modelName,
+        Long selectedWorkspaceId) {
         StringBuilder briefing = new StringBuilder();
         appendMemorySection(briefing, "project_memory", projectMemory.get(actor, projectId).getContent());
         appendMemorySection(briefing, "agent_memory", agentMemories.view(projectId, agentId));
@@ -235,7 +282,7 @@ public class BriefingService {
                 appendSection(briefing, "recent_messages", recent);
             }
         }
-        appendEnvironment(briefing, modelName);
+        appendEnvironment(briefing, projectId, modelName, selectedWorkspaceId);
         return briefing.toString();
     }
 
@@ -253,6 +300,36 @@ public class BriefingService {
         String modelName,
         TaskSource source,
         String instruction) {
+        return userMessage(
+            actor,
+            projectId,
+            conversationId,
+            agentId,
+            scope,
+            direct,
+            triggerMessageId,
+            modelName,
+            null,
+            source,
+            instruction);
+    }
+
+    /**
+     * Renders the complete initial user message with an optional pre-selected workspace (for example,
+     * inherited by a subagent) followed by {@code <current_task>}.
+     */
+    public String userMessage(
+        Long actor,
+        Long projectId,
+        Long conversationId,
+        Long agentId,
+        Scope scope,
+        boolean direct,
+        Long triggerMessageId,
+        String modelName,
+        Long selectedWorkspaceId,
+        TaskSource source,
+        String instruction) {
         StringBuilder message =
             new StringBuilder(
                 context(
@@ -263,7 +340,8 @@ public class BriefingService {
                     scope,
                     direct,
                     triggerMessageId,
-                    modelName));
+                    modelName,
+                    selectedWorkspaceId));
         appendSection(message, "current_task", buildCurrentTask(source, instruction));
         return message.toString();
     }
@@ -488,13 +566,79 @@ public class BriefingService {
             + "]";
     }
 
-    private void appendEnvironment(StringBuilder briefing, String modelName) {
+    private void appendEnvironment(
+        StringBuilder briefing, Long projectId, String modelName, Long selectedWorkspaceId) {
         StringBuilder env = new StringBuilder();
         env.append("Date: ").append(LocalDate.now(clock));
         if (modelName != null && !modelName.isBlank()) {
             env.append("\nModel: ").append(modelName.trim());
         }
+        env.append("\nOS: Linux (Docker sandbox)");
+        env.append("\nSandbox working directory: /workspace");
+        appendWorkspaceEnvironment(env, projectId, selectedWorkspaceId);
         appendSection(briefing, "environment", env.toString());
+    }
+
+    private void appendWorkspaceEnvironment(
+        StringBuilder env, Long projectId, Long selectedWorkspaceId) {
+        WorkspaceEntity workspace = null;
+        boolean selected = selectedWorkspaceId != null;
+        if (workspaces != null && projectId != null) {
+            workspace =
+                selected
+                    ? workspaces.find(projectId, selectedWorkspaceId).orElse(null)
+                    : workspaces.findDefault(projectId).orElse(null);
+        }
+        if (selected) {
+            if (workspace != null && Boolean.TRUE.equals(workspace.getIsDefault())) {
+                env.append("\nWorkspace: ").append(workspace.getId()).append(" (default, selected)");
+            } else {
+                long id = workspace != null ? workspace.getId() : selectedWorkspaceId;
+                env.append("\nWorkspace: ").append(id).append(" (selected)");
+            }
+        } else if (workspace != null) {
+            env.append("\nWorkspace: ")
+                .append(workspace.getId())
+                .append(" (default, not yet selected)");
+        } else {
+            env.append("\nWorkspace: none (default workspace not yet created)");
+            env.append("\nPrepared repositories: none");
+            return;
+        }
+        List<WorkspaceRepositoryService.RepositoryView> prepared = List.of();
+        if (workspace != null && repositories != null) {
+            List<WorkspaceRepositoryService.RepositoryView> listed =
+                repositories.list(projectId, workspace);
+            if (listed != null) {
+                prepared =
+                    listed.stream()
+                        .filter(repo -> "READY".equals(repo.state()))
+                        .toList();
+            }
+        }
+        if (prepared.isEmpty()) {
+            env.append("\nPrepared repositories: none");
+            return;
+        }
+        env.append("\nPrepared repositories:");
+        for (WorkspaceRepositoryService.RepositoryView repo : prepared) {
+            env.append("\n- ").append(formatPreparedRepository(repo));
+        }
+    }
+
+    private static String formatPreparedRepository(
+        WorkspaceRepositoryService.RepositoryView repo) {
+        StringBuilder line = new StringBuilder();
+        line.append("path=").append(repo.path());
+        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
+            line.append(" (").append(repo.name()).append(')');
+        }
+        String branch =
+            repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
+        String head = WorkspaceRepositoryService.shortHead(repo.head());
+        line.append(", branch=").append(branch);
+        line.append(", head=").append(head == null ? "none" : head);
+        return line.toString();
     }
 
     private String buildCurrentTask(TaskSource source, String instruction) {

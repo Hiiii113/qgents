@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.extern.slf4j.Slf4j;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.service.SandboxCommands;
@@ -18,9 +19,7 @@ import qg.qgent.workspace.service.WorkspaceService;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /** 工作区选择、批量仓库准备与同步命令执行。 */
 @Slf4j
@@ -44,71 +43,154 @@ public final class WorkspaceTools {
     }
 
     @ParallelTool
-    @Tool(name = "list_workspaces", description = "列出当前项目全部 Workspace、默认与选中状态，以及每个 Workspace 已准备的 repositories（仓库标识、名称、路径、分支、提交与状态）；不启动沙箱。")
-    public ToolResult listWorkspaces() {
+    @Tool(
+        name = "list_workspaces",
+        description =
+            "List project workspaces with default/selected state and prepared repositories "
+                + "(path, branch, short HEAD, status); does not start a sandbox.")
+    public ToolOutput listWorkspaces() {
         Long current = session.workspaceId();
-        ToolResult result = ToolResult.ok();
-        result.put("currentWorkspaceId", current == null ? null : current.toString());
-        result.put("workspaces", workspaces.list(projectId).stream().map(workspace -> {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("workspaceId", workspace.getId().toString());
-            item.put("isDefault", Boolean.TRUE.equals(workspace.getIsDefault()));
-            item.put("selected", workspace.getId().equals(current));
-            item.put("repositories", repositories.list(projectId, workspace));
-            return item;
-        }).toList());
-        return result;
+        List<WorkspaceEntity> all = workspaces.list(projectId);
+        StringBuilder out = new StringBuilder();
+        out.append("Current workspace: ")
+            .append(current == null ? "none (default will be used on demand)" : current);
+        if (all == null || all.isEmpty()) {
+            out.append("\nWorkspaces: none");
+            return ToolOutput.ok(out.toString());
+        }
+        for (WorkspaceEntity workspace : all) {
+            out.append("\n- Workspace ").append(workspace.getId());
+            List<String> flags = new ArrayList<>(2);
+            if (Boolean.TRUE.equals(workspace.getIsDefault())) flags.add("default");
+            if (workspace.getId().equals(current)) flags.add("selected");
+            if (!flags.isEmpty()) {
+                out.append(" (").append(String.join(", ", flags)).append(')');
+            }
+            List<WorkspaceRepositoryService.RepositoryView> repos =
+                repositories == null ? List.of() : repositories.list(projectId, workspace);
+            if (repos == null || repos.isEmpty()) {
+                out.append("\n  repositories: none");
+            } else {
+                for (WorkspaceRepositoryService.RepositoryView repo : repos) {
+                    out.append("\n  - ").append(formatListedRepository(repo));
+                }
+            }
+        }
+        return ToolOutput.ok(out.toString());
     }
 
-    @Tool(name = "prepare_workspace", description = "在当前或指定 Workspace 批量准备已导入仓库 worktree；仅用户明确要求隔离工作时传 create=true 并提供 instruction，创建并选中新 Workspace。repositories 至少一项，base 省略时用默认 Workspace 已准备仓库的 HEAD，否则远端默认分支。复用既有工作树不重置、不清理修改，base/branch 未生效时返回 note；分支冲突失败不覆盖。不自动 commit/push/PR。返回 path/baseCommit/head/branch/state/note，须向用户说明。")
-    public ToolResult prepareWorkspace(
-        @ToolParam(description = "已有 Workspace ID，省略用当前；不能与 create=true 同传", required = false) String workspaceId,
-        @ToolParam(description = "是否新建隔离 Workspace，默认 false", required = false) Boolean create,
-        @ToolParam(description = "create=true 时必填的用户任务意图", required = false) String instruction,
-        @ToolParam(description = "仓库列表，至少一项") List<RepositorySpec> repositories) {
+    @Tool(
+        name = "prepare_workspace",
+        description =
+            "Prepare imported repository worktrees in the current or specified workspace, or pass "
+                + "create=true with instruction to create and switch to a new isolated workspace "
+                + "when explicitly requested. Omits base to use the default workspace repo HEAD or "
+                + "remote default branch. Reuses existing worktrees without resetting changes; fails "
+                + "without overwriting on branch conflict. Never commits, pushes, or creates PRs.")
+    public ToolOutput prepareWorkspace(
+        @ToolParam(
+            description =
+                "Existing workspace ID; omit to use current or default workspace (cannot combine with create=true)",
+            required = false)
+            String workspaceId,
+        @ToolParam(
+            description = "Create and switch to a new isolated workspace (default false)",
+            required = false)
+            Boolean create,
+        @ToolParam(description = "Required task intent when create=true", required = false)
+            String instruction,
+        @ToolParam(description = "Non-empty list of repositories to prepare")
+            List<RepositorySpec> repositories) {
         boolean creating = Boolean.TRUE.equals(create);
         if (creating && (instruction == null || instruction.isBlank()))
-            throw new IllegalArgumentException("新建 Workspace 的任务意图不能为空");
+            throw new IllegalArgumentException("instruction must not be blank when create=true");
         if (creating && workspaceId != null)
-            throw new IllegalArgumentException("新建 Workspace 不能指定 workspaceId");
-        if (repositories == null || repositories.isEmpty()) throw new IllegalArgumentException("至少指定一个仓库");
+            throw new IllegalArgumentException("workspaceId cannot be specified when create=true");
+        if (repositories == null || repositories.isEmpty())
+            throw new IllegalArgumentException("At least one repository must be specified");
         List<RepositoryRequest> requests = repositoryRequests(repositories);
         WorkspaceEntity workspace = creating ? workspaces.create(projectId) : workspace(workspaceId);
         try {
             session.ensure(workspace.getId());
         } catch (RuntimeException exception) {
             log.error("工作区环境初始化失败 workspaceId={}", workspace.getId(), exception);
-            return preparation(workspace, ToolResult.error("WORKSPACE_ENVIRONMENT_FAILED", describe(exception)),
-                requests.stream().map(request -> blankItem(request.id(), WorkspaceRepositoryService.NOT_STARTED, null)).toList());
+            return preparationFailure(
+                "WORKSPACE_ENVIRONMENT_FAILED",
+                describe(exception),
+                workspace,
+                creating,
+                false,
+                requests.stream()
+                    .map(request -> blankItem(request.id(), WorkspaceRepositoryService.NOT_STARTED, null))
+                    .toList());
         }
         if (creating) session.select(workspace.getId());
-        List<Map<String, Object>> items = new ArrayList<>();
+        List<WorkspaceRepositoryService.Preparation> items = new ArrayList<>();
         boolean ready = true;
         for (int index = 0; index < requests.size(); index++) {
             RepositoryRequest request = requests.get(index);
             try {
-                var prepared = this.repositories.prepare(actor, projectId, workspace, request.id(), request.base(), request.branch());
-                items.add(item(prepared));
+                var prepared =
+                    this.repositories.prepare(
+                        actor, projectId, workspace, request.id(), request.base(), request.branch());
+                items.add(prepared);
                 ready &= "READY".equals(prepared.state());
             } catch (RuntimeException exception) {
                 log.error("准备仓库失败 workspaceId={} repositoryId={}", workspace.getId(), request.id(), exception);
                 items.add(blankItem(request.id(), "FAILED", describe(exception)));
                 for (var remaining : requests.subList(index + 1, requests.size()))
                     items.add(blankItem(remaining.id(), WorkspaceRepositoryService.NOT_STARTED, null));
-                return preparation(workspace, ToolResult.error("WORKSPACE_REPOSITORY_PREPARATION_FAILED", describe(exception)), items);
+                return preparationFailure(
+                    "WORKSPACE_REPOSITORY_PREPARATION_FAILED",
+                    describe(exception),
+                    workspace,
+                    creating,
+                    creating,
+                    items);
             }
         }
-        return preparation(workspace, ready ? ToolResult.ok()
-            : ToolResult.error("WORKSPACE_REPOSITORY_NOT_READY", "部分仓库未准备完成，见 repositories 中的 state 与 error"), items);
+        if (ready) {
+            return ToolOutput.ok(formatPreparation(null, null, workspace, creating, creating, items));
+        }
+        return preparationFailure(
+            "WORKSPACE_REPOSITORY_NOT_READY",
+            "Some repositories failed to prepare",
+            workspace,
+            creating,
+            creating,
+            items);
     }
 
-    @Tool(name = "use_workspace", description = "选择当前项目已有 Workspace，后续代码与命令工具使用该工作区；不会启动沙箱。")
-    public ToolResult useWorkspace(@ToolParam(description = "Workspace ID") String workspaceId) {
-        Long id = workspaces.require(projectId, requiredResourceId(workspaceId)).getId();
-        session.select(id);
-        ToolResult result = ToolResult.ok();
-        result.put("workspaceId", id.toString());
-        return result;
+    @Tool(
+        name = "use_workspace",
+        description =
+            "Select an existing project workspace for subsequent file and command tools and return "
+                + "its prepared repositories; does not start a sandbox.")
+    public ToolOutput useWorkspace(
+        @ToolParam(description = "Existing workspace ID") String workspaceId) {
+        WorkspaceEntity workspace = workspaces.require(projectId, requiredResourceId(workspaceId));
+        session.select(workspace.getId());
+        List<WorkspaceRepositoryService.RepositoryView> repos =
+            repositories == null ? List.of() : repositories.list(projectId, workspace);
+        StringBuilder out = new StringBuilder();
+        out.append("Selected workspace ").append(workspace.getId());
+        if (Boolean.TRUE.equals(workspace.getIsDefault())) {
+            out.append(" (default)");
+        }
+        out.append('.');
+        List<WorkspaceRepositoryService.RepositoryView> ready =
+            repos == null
+                ? List.of()
+                : repos.stream().filter(repo -> "READY".equals(repo.state())).toList();
+        if (ready.isEmpty()) {
+            out.append("\nPrepared repositories: none");
+        } else {
+            out.append("\nPrepared repositories:");
+            for (WorkspaceRepositoryService.RepositoryView repo : ready) {
+                out.append("\n- ").append(formatSelectedRepository(repo));
+            }
+        }
+        return ToolOutput.ok(out.toString());
     }
 
     @Tool(name = "run_command", description = "在 Docker 沙箱执行 argv 数组，同步等待到结束或超时，返回终态 exitCode 与有界截断的 stdout/stderr。找文件与搜索代码用 rg/find 等命令。directory 相对 Workspace 根，省略为根目录。")
@@ -132,7 +214,7 @@ public final class WorkspaceTools {
     private List<RepositoryRequest> repositoryRequests(List<RepositorySpec> repositories) {
         List<RepositoryRequest> requests = new ArrayList<>();
         for (RepositorySpec repository : repositories) {
-            if (repository == null) throw new IllegalArgumentException("仓库条目不能为空");
+            if (repository == null) throw new IllegalArgumentException("Repository entry must not be null");
             requests.add(new RepositoryRequest(
                 requiredResourceId(repository.providerRepositoryId()),
                 optionalText(repository.base()),
@@ -145,31 +227,122 @@ public final class WorkspaceTools {
         return value == null || value.isBlank() ? null : value;
     }
 
-    private ToolResult preparation(WorkspaceEntity workspace, ToolResult result, List<Map<String, Object>> items) {
-        result.put("workspaceId", workspace.getId().toString());
-        result.put("repositories", items);
-        return result;
+    private ToolOutput preparationFailure(
+        String errorCode,
+        String message,
+        WorkspaceEntity workspace,
+        boolean creating,
+        boolean switched,
+        List<WorkspaceRepositoryService.Preparation> items) {
+        return ToolOutput.errorRaw(
+            errorCode, formatPreparation(errorCode, message, workspace, creating, switched, items));
     }
 
-    private Map<String, Object> item(WorkspaceRepositoryService.Preparation preparation) {
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put("providerRepositoryId", preparation.providerRepositoryId());
-        item.put("path", preparation.path());
-        item.put("baseCommit", preparation.baseCommit());
-        item.put("head", preparation.head());
-        item.put("branch", preparation.branch());
-        item.put("state", preparation.state());
-        item.put("error", preparation.error());
-        item.put("note", preparation.note());
-        return item;
+    private String formatPreparation(
+        String errorCode,
+        String errorMessage,
+        WorkspaceEntity workspace,
+        boolean creating,
+        boolean switched,
+        List<WorkspaceRepositoryService.Preparation> items) {
+        StringBuilder out = new StringBuilder();
+        if (errorCode != null) {
+            out.append("Error [").append(errorCode).append("]: ").append(errorMessage).append('\n');
+        }
+        if (creating && switched) {
+            out.append("Created and switched to workspace ").append(workspace.getId()).append(':');
+        } else if (creating) {
+            out.append("Workspace ").append(workspace.getId()).append(" (created, not selected):");
+        } else if (workspace.getId().equals(session.workspaceId())) {
+            out.append("Prepared existing workspace ")
+                .append(workspace.getId())
+                .append(" (currently selected):");
+        } else {
+            out.append("Prepared existing workspace ")
+                .append(workspace.getId())
+                .append(" (selection unchanged):");
+        }
+        for (WorkspaceRepositoryService.Preparation item : items) {
+            out.append("\n- ").append(formatPreparationItem(item));
+        }
+        return out.toString();
     }
 
-    private Map<String, Object> blankItem(Long id, String state, String error) {
-        return item(new WorkspaceRepositoryService.Preparation(id.toString(), null, null, null, null, null, state, error, null));
+    private static String formatPreparationItem(WorkspaceRepositoryService.Preparation item) {
+        StringBuilder line = new StringBuilder();
+        line.append("repo ").append(item.providerRepositoryId());
+        line.append(": state=").append(item.state());
+        if (item.path() != null && !item.path().isBlank()) {
+            line.append(", path=").append(item.path());
+        }
+        if (item.branch() != null && !item.branch().isBlank()) {
+            line.append(", branch=").append(item.branch());
+        }
+        if (item.baseCommit() != null && !item.baseCommit().isBlank()) {
+            line.append(", baseCommit=").append(item.baseCommit());
+        }
+        if (item.head() != null && !item.head().isBlank()) {
+            line.append(", head=").append(item.head());
+        }
+        if (item.error() != null && !item.error().isBlank()) {
+            line.append(", error=").append(item.error());
+        }
+        if (item.note() != null && !item.note().isBlank()) {
+            line.append(", note=").append(item.note());
+        }
+        return line.toString();
+    }
+
+    private static String formatListedRepository(WorkspaceRepositoryService.RepositoryView repo) {
+        StringBuilder line = new StringBuilder();
+        line.append("path=").append(repo.path());
+        List<String> tags = new ArrayList<>(3);
+        if (repo.providerRepositoryId() != null) {
+            tags.add("repoId=" + repo.providerRepositoryId());
+        }
+        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
+            tags.add(repo.name());
+        }
+        if (!repo.managed()) {
+            tags.add("untracked");
+        } else if (!repo.imported()) {
+            tags.add("unimported");
+        }
+        if (!tags.isEmpty()) {
+            line.append(" (").append(String.join(", ", tags)).append(')');
+        }
+        if ("READY".equals(repo.state())) {
+            String branch =
+                repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
+            String head = WorkspaceRepositoryService.shortHead(repo.head());
+            line.append(", branch=").append(branch);
+            line.append(", head=").append(head == null ? "none" : head);
+        }
+        line.append(", state=").append(repo.state());
+        return line.toString();
+    }
+
+    private static String formatSelectedRepository(WorkspaceRepositoryService.RepositoryView repo) {
+        StringBuilder line = new StringBuilder();
+        line.append("path=").append(repo.path());
+        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
+            line.append(" (").append(repo.name()).append(')');
+        }
+        String branch =
+            repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
+        String head = WorkspaceRepositoryService.shortHead(repo.head());
+        line.append(", branch=").append(branch);
+        line.append(", head=").append(head == null ? "none" : head);
+        return line.toString();
+    }
+
+    private WorkspaceRepositoryService.Preparation blankItem(Long id, String state, String error) {
+        return new WorkspaceRepositoryService.Preparation(
+            id.toString(), null, null, null, null, null, state, error, null);
     }
 
     private String describe(RuntimeException exception) {
-        return exception.getMessage() == null ? "工作区操作失败" : exception.getMessage();
+        return exception.getMessage() == null ? "Workspace operation failed" : exception.getMessage();
     }
 
     /**
@@ -177,13 +350,13 @@ public final class WorkspaceTools {
      * 字段描述直接进入 prepare_workspace 的 items.properties。
      */
     public record RepositorySpec(
-        @ToolParam(description = "已导入仓库 ID，十进制字符串，例如 \"42\"")
+        @ToolParam(description = "Imported repository ID as a decimal string, e.g. \"42\"")
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String providerRepositoryId,
-        @ToolParam(description = "起始提交；省略时用默认 Workspace 已准备仓库的 HEAD，否则用远端默认分支", required = false)
+        @ToolParam(description = "Base commit or branch; omit to use default workspace HEAD or remote default branch", required = false)
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String base,
-        @ToolParam(description = "要检出的分支；省略时用仓库默认分支", required = false)
+        @ToolParam(description = "Target branch to check out; omit to generate a workspace branch", required = false)
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String branch) { }
 
@@ -195,8 +368,8 @@ public final class WorkspaceTools {
                 String field = parser.currentName();
                 throw new IllegalArgumentException(
                     "providerRepositoryId".equals(field)
-                        ? "providerRepositoryId 必须是十进制字符串 ID，例如 \"42\""
-                        : field + " 必须是字符串");
+                        ? "providerRepositoryId must be a decimal string ID, e.g. \"42\""
+                        : field + " must be a string");
             }
             return parser.getText();
         }
@@ -208,7 +381,7 @@ public final class WorkspaceTools {
         try {
             return Long.valueOf(value == null ? "" : value);
         } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("资源 ID 无效");
+            throw new IllegalArgumentException("Invalid resource ID");
         }
     }
 }

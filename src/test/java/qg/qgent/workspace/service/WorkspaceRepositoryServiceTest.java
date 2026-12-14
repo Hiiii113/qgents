@@ -380,6 +380,15 @@ class WorkspaceRepositoryServiceTest {
         verify(importedRepositories).selectList(any());
     }
 
+    @Test
+    void listDoesNotCreateProjectOrWorkspaceDirectoriesWhenAbsent() {
+        WorkspaceEntity workspace = workspace(11L, true);
+        when(importedRepositories.selectList(any())).thenReturn(List.of());
+
+        assertThat(service().list(projectId, workspace)).isEmpty();
+        assertThat(root.resolve(projectId.toString())).doesNotExist();
+    }
+
     private WorkspaceRepositoryService service() {
         return new WorkspaceRepositoryService(
                 directories(), importedRepositories, github, commands, lock(), json);
