@@ -21,6 +21,8 @@ import org.springframework.web.client.RestClient;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.github.client.GitHubAppClient;
 import qg.qgent.github.service.GitHubRepositoryService;
+import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.service.SandboxCommands;
@@ -42,22 +44,37 @@ class GitHubToolsTest {
     }
 
     private void token() {
-        when(repositories.repositoryToken(1L, 2L, "owner/repo")).thenReturn(new GitHubRepositoryService.RepositoryToken("token", 42L));
+        when(repositories.repositoryToken(1L, 2L, "owner/repo"))
+            .thenReturn(new GitHubRepositoryService.RepositoryToken("secret-gh-token", 42L));
     }
 
     private GitHubRepositoryService.CatalogRepository repository(long id) {
-        return new GitHubRepositoryService.CatalogRepository(id, "owner/repo" + id, "main", "url", false, true);
+        return new GitHubRepositoryService.CatalogRepository(
+            id, "owner/repo" + id, "main", "https://github.com/owner/repo" + id, false, true);
     }
 
     @Test
-    void onlyThreeToolsAndRepositorySchemaHasNoScope() {
-        when(repositories.catalog(1L, 2L)).thenReturn(new GitHubRepositoryService.Catalog("ACTIVE", List.of(repository(1234567890123L))));
+    void registersThreeEnglishToolsAndRepositorySchemaHasNoScope() {
+        when(repositories.catalog(1L, 2L))
+            .thenReturn(new GitHubRepositoryService.Catalog("ACTIVE", List.of(repository(1234567890123L))));
         var registry = new ToolRegistry(new ObjectMapper());
         registry.register(tools);
-        assertThat(registry.callbacks()).extracting(c -> c.name()).containsExactlyInAnyOrder("github_list_repositories", "github_request", "github_git");
-        var callback = registry.callbacks().stream().filter(c -> c.name().equals("github_list_repositories")).findFirst().orElseThrow();
+        assertThat(registry.callbacks())
+            .extracting(ToolCallback::name)
+            .containsExactlyInAnyOrder("github_list_repositories", "github_request", "github_git");
+        for (ToolCallback cb : registry.callbacks()) {
+            assertThat(cb.structured()).isTrue();
+            assertThat(cb.description()).isNotBlank().doesNotContain("仅列出", "调用全部", "在工作区执行");
+        }
+        var callback = registry.callbacks().stream()
+            .filter(c -> c.name().equals("github_list_repositories"))
+            .findFirst().orElseThrow();
         assertThat(callback.inputSchema()).doesNotContain("scope", "TEAM");
-        assertThat(callback.call("{}")).contains("\"providerRepositoryId\":\"1234567890123\"", "\"nextPage\":null", "\"ok\":true");
+        ToolOutput out = callback.execute("{}");
+        assertThat(out.isOk()).isTrue();
+        assertThat(out.text())
+            .contains("owner/repo1234567890123", "1234567890123", "main")
+            .doesNotContain("\"ok\":true", "Next page:");
     }
 
     @Test
@@ -75,8 +92,9 @@ class GitHubToolsTest {
         try {
             var http = GitHubAppClient.httpBuilder().baseUrl("http://127.0.0.1:" + github.getAddress().getPort()).build();
             var client = new GitHubTools(http, repositories, 1L, 2L, commands, session);
-            var result = client.request("PATCH", "/repos/owner/repo/pulls/44", Map.of("state", "closed"));
-            assertThat(result).containsEntry("ok", true).containsEntry("status", 200);
+            ToolOutput result = client.request("PATCH", "/repos/owner/repo/pulls/44", Map.of("state", "closed"));
+            assertThat(result.isOk()).isTrue();
+            assertThat(result.text()).contains("Updated", "200");
         } finally {
             github.stop(0);
         }
@@ -86,71 +104,147 @@ class GitHubToolsTest {
     void githubRequestOnlyParallelsReadCalls() {
         var registry = new ToolRegistry(new ObjectMapper());
         registry.register(tools);
-        var request = registry.callbacks().stream().filter(c -> c.name().equals("github_request")).findFirst().orElseThrow();
+        var request = registry.callbacks().stream()
+            .filter(c -> c.name().equals("github_request"))
+            .findFirst().orElseThrow();
         assertThat(request.parallel("{\"method\":\"GET\",\"path\":\"/repos/owner/repo/pulls\"}")).isTrue();
         assertThat(request.parallel("{\"method\":\"POST\",\"path\":\"/repos/owner/repo/issues\",\"body\":{}}")).isFalse();
     }
 
     @Test
     void pagesOnlyLocalImportsWithoutSandbox() {
-        when(repositories.catalog(1L, 2L)).thenReturn(new GitHubRepositoryService.Catalog("ACTIVE", List.of(repository(42), repository(43), repository(44))));
-        var first = tools.listRepositories(1, 2);
-        assertThat(first).containsEntry("nextPage", 2).containsEntry("connectionStatus", "ACTIVE");
-        assertThat((List<Map<String, Object>>) first.get("items")).hasSize(2).first().satisfies(item -> assertThat(item).containsEntry("providerRepositoryId", "42").containsEntry("imported", true));
-        var second = tools.listRepositories(2, 2);
-        assertThat(second).containsEntry("nextPage", null);
-        assertThat((List<?>) second.get("items")).hasSize(1);
+        when(repositories.catalog(1L, 2L))
+            .thenReturn(new GitHubRepositoryService.Catalog("ACTIVE", List.of(repository(42), repository(43), repository(44))));
+        ToolOutput first = tools.listRepositories(1, 2);
+        assertThat(first.isOk()).isTrue();
+        assertThat(first.text())
+            .contains("owner/repo42", "42", "owner/repo43", "43", "Next page:")
+            .doesNotContain("owner/repo44", "\"ok\":true");
+        ToolOutput second = tools.listRepositories(2, 2);
+        assertThat(second.isOk()).isTrue();
+        assertThat(second.text())
+            .contains("owner/repo44", "44")
+            .doesNotContain("Next page:");
         verifyNoInteractions(commands, session);
     }
 
     @Test
-    void explainsMissingConnection() {
-        when(repositories.catalog(1L, 2L)).thenReturn(new GitHubRepositoryService.Catalog("NOT_CONNECTED", List.of()));
-        var result = tools.listRepositories(null, null);
-        assertThat(result).containsEntry("ok", true).containsEntry("connectionStatus", "NOT_CONNECTED");
-        assertThat(result.get("message")).asString().contains("尚未连接");
-        assertThat(result.get("nextAction")).asString().contains("团队所有者");
+    void explainsMissingAndSuspendedConnectionsInEnglish() {
+        when(repositories.catalog(1L, 2L))
+            .thenReturn(new GitHubRepositoryService.Catalog("NOT_CONNECTED", List.of()));
+        ToolOutput missing = tools.listRepositories(null, null);
+        assertThat(missing.isOk()).isTrue();
+        assertThat(missing.text()).contains("NOT_CONNECTED", "Next:").doesNotContain("尚未连接");
+
+        when(repositories.catalog(1L, 2L))
+            .thenReturn(new GitHubRepositoryService.Catalog("ALL_SUSPENDED", List.of(repository(42))));
+        ToolOutput suspended = tools.listRepositories(null, null);
+        assertThat(suspended.isOk()).isTrue();
+        assertThat(suspended.text()).contains("ALL_SUSPENDED", "owner/repo42", "Next:");
     }
 
     @Test
-    void genericGetPreservesPrAndIssueDetailsWithoutLossyProjection() {
+    void formatsPrAndIssueDetailsAsReadableTextPreservingBodyAndKeyFields() {
         token();
-        String pr = "{\"number\":12,\"body\":\"text\",\"merged\":true,\"head\":{\"ref\":\"feature\"}}";
-        String issue = "{\"number\":5,\"labels\":[{\"name\":\"bug\"}],\"assignees\":[{\"login\":\"hubot\"}]}";
-        server.expect(requestTo(API + "/repos/owner/repo/pulls/12")).andExpect(header("Authorization", "Bearer token")).andRespond(withSuccess(pr, MediaType.APPLICATION_JSON));
-        server.expect(requestTo(API + "/repos/owner/repo/issues/5")).andRespond(withSuccess(issue, MediaType.APPLICATION_JSON));
-        assertThat((Map<String, Object>) tools.request("GET", "/repos/owner/repo/pulls/12", null).get("data")).containsEntry("merged", true).containsEntry("body", "text").containsEntry("head", Map.of("ref", "feature"));
-        var issueResult = tools.request("GET", "/repos/owner/repo/issues/5", null);
-        assertThat((Map<String, Object>) issueResult.get("data")).containsEntry("labels", List.of(Map.of("name", "bug"))).containsEntry("assignees", List.of(Map.of("login", "hubot")));
-        assertThat(issueResult).doesNotContainKey("truncated");
+        String pr = "{\"number\":12,\"title\":\"Fix auth\",\"state\":\"closed\",\"merged\":true,"
+            + "\"user\":{\"login\":\"alice\",\"avatar_url\":\"https://avatars.example/a\",\"node_id\":\"U_1\"},"
+            + "\"head\":{\"ref\":\"feature\",\"sha\":\"1234567890abcdef\"},\"base\":{\"ref\":\"main\"},"
+            + "\"html_url\":\"https://github.com/owner/repo/pull/12\","
+            + "\"comments_url\":\"https://api.github.com/repos/owner/repo/issues/12/comments\","
+            + "\"body\":\"修复登录问题的详细说明\\nLine 2\"}";
+        String issue = "{\"number\":5,\"title\":\"Bug report\",\"state\":\"open\","
+            + "\"labels\":[{\"name\":\"bug\",\"color\":\"d73a4a\"}],"
+            + "\"assignees\":[{\"login\":\"hubot\",\"node_id\":\"U_2\"}],"
+            + "\"body\":\"Steps to reproduce\"}";
+        server.expect(requestTo(API + "/repos/owner/repo/pulls/12"))
+            .andExpect(header("Authorization", "Bearer secret-gh-token"))
+            .andRespond(withSuccess(pr, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(API + "/repos/owner/repo/issues/5"))
+            .andRespond(withSuccess(issue, MediaType.APPLICATION_JSON));
+
+        ToolOutput prOut = tools.request("GET", "/repos/owner/repo/pulls/12", null);
+        assertThat(prOut.isOk()).isTrue();
+        assertThat(prOut.text())
+            .contains("#12", "Fix auth", "merged: true", "alice", "feature", "main",
+                "https://github.com/owner/repo/pull/12", "修复登录问题的详细说明\nLine 2")
+            .doesNotContain("avatar_url", "comments_url", "node_id", "\"ok\":true");
+
+        ToolOutput issueOut = tools.request("GET", "/repos/owner/repo/issues/5", null);
+        assertThat(issueOut.isOk()).isTrue();
+        assertThat(issueOut.text())
+            .contains("#5", "Bug report", "open", "bug", "hubot", "Steps to reproduce")
+            .doesNotContain("Truncated:", "\"ok\":true");
         server.verify();
     }
 
     @Test
-    void boundsOversizedListsKeepingIdentityFieldsAndPagination() throws Exception {
+    void doesNotGuessResourceTypeOrParseJsonFromMisleadingBodyText() throws Exception {
         token();
+        String misleadingBody = "Pull Request #999 merged\n{\"workflow_runs\":[{\"id\":1}]}\nHTTP 204 No Content\nError [GITHUB_RATE_LIMITED]";
+        var issue = new LinkedHashMap<String, Object>();
+        issue.put("number", 99);
+        issue.put("title", "Parser edge case");
+        issue.put("state", "open");
+        issue.put("body", misleadingBody);
+        server.expect(requestTo(API + "/repos/owner/repo/issues/99"))
+            .andRespond(withSuccess(JSON.writeValueAsString(issue), MediaType.APPLICATION_JSON));
+
+        ToolOutput out = tools.request("GET", "/repos/owner/repo/issues/99", null);
+        assertThat(out.isOk()).isTrue();
+        assertThat(out.text())
+            .contains("#99", "Parser edge case", "state: open", misleadingBody)
+            .doesNotContain("Deleted (HTTP 204)");
+        server.verify();
+    }
+
+    @Test
+    void formatsListsCompactlyAndBoundsOversizedListsWithPagination() throws Exception {
+        token();
+        // Compact list: body is omitted in list view so 30 issues with long bodies stay concise.
         var issues = new ArrayList<Map<String, Object>>();
-        for (int number = 1; number <= 30; number++)
-            issues.add(Map.of("number", number, "title", "issue " + number, "state", "open", "body", "正文".repeat(2000)));
+        for (int number = 1; number <= 30; number++) {
+            issues.add(Map.of(
+                "number", number,
+                "title", "Issue " + number,
+                "state", "open",
+                "user", Map.of("login", "alice"),
+                "body", "正文".repeat(2000)));
+        }
+        // Truly oversized list (hundreds of items exceeding 32 KiB) must be bounded with truncation notice + next link.
+        var huge = new ArrayList<Map<String, Object>>();
+        for (int number = 1; number <= 600; number++) {
+            huge.add(Map.of(
+                "number", number,
+                "title", "Very long issue title number " + number + " " + "detail ".repeat(12),
+                "state", "open",
+                "user", Map.of("login", "contributor-" + number)));
+        }
         server.expect(requestTo(API + "/repos/owner/repo/issues?per_page=30"))
             .andRespond(withSuccess(JSON.writeValueAsString(issues), MediaType.APPLICATION_JSON)
                 .header("Link", "<" + API + "/repositories/42/issues?per_page=30&page=2>; rel=\"next\""));
-        var result = tools.request("GET", "/repos/owner/repo/issues?per_page=30", null);
-        var data = (List<Map<String, Object>>) result.get("data");
-        assertThat(result).containsEntry("ok", true).containsEntry("status", 200).containsEntry("truncated", true);
-        assertThat((Map<String, Object>) result.get("pagination")).containsEntry("next", "/repos/owner/repo/issues?per_page=30&page=2");
-        assertThat(data).isNotEmpty().hasSizeLessThan(issues.size());
-        assertThat(data.getFirst()).containsEntry("number", 1).containsEntry("state", "open").containsKey("title");
-        assertThat(result.get("nextAction")).asString().contains("per_page", "pagination.next");
-        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
-        assertThat(JSON.readTree(JSON.writeValueAsString(result)).get("data").isArray()).isTrue();
+        server.expect(requestTo(API + "/repos/owner/repo/issues?per_page=100"))
+            .andRespond(withSuccess(JSON.writeValueAsString(huge), MediaType.APPLICATION_JSON)
+                .header("Link", "<" + API + "/repositories/42/issues?per_page=100&page=2>; rel=\"next\""));
+
+        ToolOutput compact = tools.request("GET", "/repos/owner/repo/issues?per_page=30", null);
+        assertThat(compact.isOk()).isTrue();
+        assertThat(compact.text())
+            .contains("#1", "Issue 1", "open", "#30", "Issue 30", "Next page: /repos/owner/repo/issues?per_page=30&page=2")
+            .doesNotContain("正文正文正文");
+
+        ToolOutput bounded = tools.request("GET", "/repos/owner/repo/issues?per_page=100", null);
+        assertThat(bounded.isOk()).isTrue();
+        assertThat(bounded.text().length()).isLessThanOrEqualTo(32 * 1024);
+        assertThat(bounded.text())
+            .contains("#1", "open", "Next page: /repos/owner/repo/issues?per_page=100&page=2", "Truncated:", "per_page")
+            .doesNotContain("#600");
         server.verify();
     }
 
     @Test
-    void clipsOversizedFieldsInSingleObjectsAndKeepsIdentityData() throws Exception {
+    void clipsOversizedSingleObjectBodyWhileKeepingIdentityMetadata() throws Exception {
         token();
-        String body = "行\n".repeat(20000);
+        String body = "行😀\n".repeat(15000);
         var issue = new LinkedHashMap<String, Object>();
         issue.put("id", 987654321);
         issue.put("number", 7);
@@ -161,16 +255,22 @@ class GitHubToolsTest {
         issue.put("body", body);
         server.expect(requestTo(API + "/repos/owner/repo/issues/7"))
             .andRespond(withSuccess(JSON.writeValueAsString(issue), MediaType.APPLICATION_JSON));
-        var result = tools.request("GET", "/repos/owner/repo/issues/7", null);
-        var data = (Map<String, Object>) result.get("data");
-        assertThat(result).containsEntry("truncated", true);
-        assertThat((Map<String, Object>) result.get("pagination")).containsEntry("next", null);
-        assertThat(data).containsEntry("id", 987654321).containsEntry("number", 7).containsEntry("title", "长正文").containsEntry("state", "open")
-            .containsEntry("user", Map.of("login", "hubot")).containsEntry("labels", List.of(Map.of("name", "bug")));
-        assertThat((String) data.get("body")).hasSizeLessThan(body.length()).contains("已截断");
-        assertThat(result.get("nextAction")).asString().contains("per_page", "第 1 页");
-        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
-        assertThat(JSON.readTree(JSON.writeValueAsString(result)).get("data").get("body").isTextual()).isTrue();
+
+        ToolOutput result = tools.request("GET", "/repos/owner/repo/issues/7", null);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text().length()).isLessThanOrEqualTo(32 * 1024);
+        assertThat(result.text())
+            .contains("987654321", "#7", "长正文", "open", "hubot", "bug", "Truncated:")
+            .doesNotContain("Next page:");
+        // Verify no broken UTF-16 surrogate pair from clipping.
+        String text = result.text();
+        for (int i = 0; i < text.length(); i++) {
+            if (Character.isHighSurrogate(text.charAt(i))) {
+                assertThat(i + 1).isLessThan(text.length());
+                assertThat(Character.isLowSurrogate(text.charAt(i + 1))).isTrue();
+                i++;
+            }
+        }
         server.verify();
     }
 
@@ -178,81 +278,183 @@ class GitHubToolsTest {
     void trimsOversizedNestedArraysAndKeepsPerItemIdentity() throws Exception {
         token();
         var files = new ArrayList<Map<String, Object>>();
-        for (int index = 1; index <= 40; index++)
-            files.add(Map.of("filename", "src/File" + index + ".java", "status", "modified", "patch", "@@ -1 +1 @@\n" + "-a\n+b\n".repeat(300)));
+        for (int index = 1; index <= 80; index++) {
+            files.add(Map.of(
+                "filename", "src/File" + index + ".java",
+                "status", "modified",
+                "patch", "@@ -1 +1 @@\n" + "-a\n+b\n".repeat(300)));
+        }
         var commit = new LinkedHashMap<String, Object>();
-        commit.put("sha", "abc123");
+        commit.put("sha", "abc1234567890");
         commit.put("commit", Map.of("message", "change"));
         commit.put("files", files);
-        server.expect(requestTo(API + "/repos/owner/repo/commits/abc123"))
+        server.expect(requestTo(API + "/repos/owner/repo/commits/abc1234567890"))
             .andRespond(withSuccess(JSON.writeValueAsString(commit), MediaType.APPLICATION_JSON));
-        var result = tools.request("GET", "/repos/owner/repo/commits/abc123", null);
-        var data = (Map<String, Object>) result.get("data");
-        var kept = (List<Map<String, Object>>) data.get("files");
-        assertThat(result).containsEntry("truncated", true);
-        assertThat(data).containsEntry("sha", "abc123").containsEntry("commit", Map.of("message", "change"));
-        assertThat(kept).isNotEmpty().hasSizeLessThan(files.size());
-        assertThat(kept.getFirst()).containsEntry("filename", "src/File1.java");
-        assertThat(JSON.writeValueAsString(result)).hasSizeLessThan(32 * 1024);
+
+        ToolOutput result = tools.request("GET", "/repos/owner/repo/commits/abc1234567890", null);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text().length()).isLessThanOrEqualTo(32 * 1024);
+        assertThat(result.text())
+            .contains("abc1234567890", "change", "src/File1.java", "modified", "Truncated:")
+            .doesNotContain("src/File80.java");
         server.verify();
     }
 
     @Test
-    void createsPrAndNormalizesPagination() {
+    void rendersUnknownAndUncommonResourcesAsReadableOutline() throws Exception {
         token();
-        server.expect(requestTo(API + "/repos/owner/repo/pulls")).andExpect(method(HttpMethod.POST)).andExpect(content().json("{\"title\":\"change\",\"head\":\"feat\",\"base\":\"main\"}"))
-            .andRespond(withSuccess("{\"number\":12}", MediaType.APPLICATION_JSON).header("Link", "<" + API + "/repositories/42/pulls?state=all&cursor=abc>; rel=\"next\""));
-        var result = tools.request("POST", "/repos/owner/repo/pulls", Map.of("title", "change", "head", "feat", "base", "main"));
-        assertThat(result).containsEntry("ok", true).containsEntry("status", 200).containsEntry("data", Map.of("number", 12));
-        assertThat((Map<String, Object>) result.get("pagination")).containsEntry("next", "/repos/owner/repo/pulls?state=all&cursor=abc");
+        String unknownObject = "{\"region\":\"us-east\",\"metrics\":{\"p99Ms\":142,\"errorRate\":0.01},"
+            + "\"alerts\":[{\"code\":\"HIGH_LATENCY\",\"severity\":\"warn\",\"owner\":\"sre\"}]}";
+        String unknownArray = "[{\"code\":\"A1\",\"tier\":\"gold\"},{\"code\":\"B2\",\"tier\":\"silver\"}]";
+        server.expect(requestTo(API + "/repos/owner/repo/custom/stats"))
+            .andRespond(withSuccess(unknownObject, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(API + "/repos/owner/repo/custom/rules"))
+            .andRespond(withSuccess(unknownArray, MediaType.APPLICATION_JSON));
+
+        ToolOutput objOut = tools.request("GET", "/repos/owner/repo/custom/stats", null);
+        assertThat(objOut.isOk()).isTrue();
+        assertThat(objOut.text())
+            .contains("region: us-east", "p99Ms", "142", "HIGH_LATENCY", "warn", "sre")
+            .doesNotContain("\"region\":\"us-east\"");
+
+        ToolOutput arrOut = tools.request("GET", "/repos/owner/repo/custom/rules", null);
+        assertThat(arrOut.isOk()).isTrue();
+        assertThat(arrOut.text())
+            .contains("A1", "gold", "B2", "silver")
+            .doesNotContain("{\"code\":\"A1\"");
         server.verify();
     }
 
     @Test
-    void paginationCanBePassedBackAndLastPageHasNullNext() {
+    void formatsCommentsListsWrapperCollectionsAndPutMergeResults() {
         token();
-        server.expect(requestTo(API + "/repos/owner/repo/issues?state=all")).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Link", "<" + API + "/repositories/42/issues?state=all&page=2>; rel=\"next\""));
-        server.expect(requestTo(API + "/repos/owner/repo/issues?state=all&page=2")).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-        var first = tools.request("GET", "/repos/owner/repo/issues?state=all", null);
-        String next = (String) ((Map<?, ?>) first.get("pagination")).get("next");
-        assertThat(next).isEqualTo("/repos/owner/repo/issues?state=all&page=2");
-        var last = tools.request("GET", next, null);
-        assertThat(last).containsEntry("data", List.of());
-        assertThat((Map<String, Object>) last.get("pagination")).containsEntry("next", null);
+        String comments = "[{\"id\":501,\"user\":{\"login\":\"bob\"},\"body\":\"Looks good to me!\"}]";
+        String runs = "{\"total_count\":2,\"workflow_runs\":[{\"id\":9001,\"name\":\"CI\",\"status\":\"completed\",\"conclusion\":\"success\"}]}";
+        String merged = "{\"sha\":\"deadbeef1234567890\",\"merged\":true,\"message\":\"Pull Request successfully merged\"}";
+        server.expect(requestTo(API + "/repos/owner/repo/issues/1/comments"))
+            .andRespond(withSuccess(comments, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(API + "/repos/owner/repo/actions/runs"))
+            .andRespond(withSuccess(runs, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(API + "/repos/owner/repo/pulls/12/merge"))
+            .andExpect(method(HttpMethod.PUT))
+            .andRespond(withSuccess(merged, MediaType.APPLICATION_JSON));
+
+        ToolOutput commentsOut = tools.request("GET", "/repos/owner/repo/issues/1/comments", null);
+        assertThat(commentsOut.isOk()).isTrue();
+        assertThat(commentsOut.text()).contains("id:501", "Looks good to me!", "by bob");
+
+        ToolOutput runsOut = tools.request("GET", "/repos/owner/repo/actions/runs", null);
+        assertThat(runsOut.isOk()).isTrue();
+        assertThat(runsOut.text()).contains("total_count: 2", "CI", "completed/success");
+
+        ToolOutput mergeOut = tools.request("PUT", "/repos/owner/repo/pulls/12/merge", Map.of("merge_method", "squash"));
+        assertThat(mergeOut.isOk()).isTrue();
+        assertThat(mergeOut.text())
+            .contains("Updated", "200", "deadbeef1234567890", "merged: true", "Pull Request successfully merged");
+        server.verify();
+    }
+
+    @Test
+    void createsPrWithActionSummaryAndNormalizesPagination() {
+        token();
+        String createdPr = "{\"number\":12,\"title\":\"change\",\"state\":\"open\",\"html_url\":\"https://github.com/owner/repo/pull/12\"}";
+        server.expect(requestTo(API + "/repos/owner/repo/pulls"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(content().json("{\"title\":\"change\",\"head\":\"feat\",\"base\":\"main\"}"))
+            .andRespond(withStatus(HttpStatus.CREATED)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(createdPr)
+                .header("Link", "<" + API + "/repositories/42/pulls?state=all&cursor=abc>; rel=\"next\""));
+
+        ToolOutput result = tools.request("POST", "/repos/owner/repo/pulls", Map.of("title", "change", "head", "feat", "base", "main"));
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+            .contains("Created", "201", "#12", "change", "https://github.com/owner/repo/pull/12",
+                "Next page: /repos/owner/repo/pulls?state=all&cursor=abc");
+        server.verify();
+    }
+
+    @Test
+    void paginationCanBePassedBackAndLastPageHasNoNextLine() {
+        token();
+        server.expect(requestTo(API + "/repos/owner/repo/issues?state=all"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON)
+                .header("Link", "<" + API + "/repositories/42/issues?state=all&page=2>; rel=\"next\""));
+        server.expect(requestTo(API + "/repos/owner/repo/issues?state=all&page=2"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+
+        ToolOutput first = tools.request("GET", "/repos/owner/repo/issues?state=all", null);
+        assertThat(first.isOk()).isTrue();
+        assertThat(first.text()).contains("Next page: /repos/owner/repo/issues?state=all&page=2");
+
+        String nextLine = first.text().lines()
+            .filter(line -> line.startsWith("Next page: "))
+            .findFirst().orElseThrow()
+            .substring("Next page: ".length());
+        ToolOutput last = tools.request("GET", nextLine, null);
+        assertThat(last.isOk()).isTrue();
+        assertThat(last.text()).contains("Empty list").doesNotContain("Next page:");
         server.verify();
     }
 
     @Test
     void rejectsPaginationForDifferentRepositoryOrHost() {
         token();
-        server.expect(requestTo(API + "/repos/owner/repo/pulls")).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Link", "<" + API + "/repositories/99/pulls?page=2>; rel=\"next\""));
-        server.expect(requestTo(API + "/repos/owner/repo/issues")).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON).header("Link", "<https://evil.example/repos/owner/repo/issues?page=2>; rel=\"next\""));
-        assertThat(tools.request("GET", "/repos/owner/repo/pulls", null)).containsEntry("errorCode", "GITHUB_PAGINATION_UNSUPPORTED");
-        assertThat(tools.request("GET", "/repos/owner/repo/issues", null)).containsEntry("errorCode", "GITHUB_PAGINATION_UNSUPPORTED");
+        server.expect(requestTo(API + "/repos/owner/repo/pulls"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON)
+                .header("Link", "<" + API + "/repositories/99/pulls?page=2>; rel=\"next\""));
+        server.expect(requestTo(API + "/repos/owner/repo/issues"))
+            .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON)
+                .header("Link", "<https://evil.example/repos/owner/repo/issues?page=2>; rel=\"next\""));
+
+        ToolOutput wrongRepo = tools.request("GET", "/repos/owner/repo/pulls", null);
+        assertThat(wrongRepo.isFailed()).isTrue();
+        assertThat(wrongRepo.errorCode()).isEqualTo("GITHUB_PAGINATION_UNSUPPORTED");
+
+        ToolOutput wrongHost = tools.request("GET", "/repos/owner/repo/issues", null);
+        assertThat(wrongHost.isFailed()).isTrue();
+        assertThat(wrongHost.errorCode()).isEqualTo("GITHUB_PAGINATION_UNSUPPORTED");
     }
 
     @Test
-    void deleteWithoutBodyReturnsNullData() {
+    void deleteWithoutBodyReturnsConciseEmptyResult() {
         token();
-        server.expect(requestTo(API + "/repos/owner/repo/labels/x")).andExpect(method(HttpMethod.DELETE)).andRespond(withStatus(HttpStatus.NO_CONTENT));
-        assertThat(tools.request("DELETE", "/repos/owner/repo/labels/x", null)).containsEntry("ok", true).containsEntry("status", 204).containsEntry("data", null);
+        server.expect(requestTo(API + "/repos/owner/repo/labels/x"))
+            .andExpect(method(HttpMethod.DELETE))
+            .andRespond(withStatus(HttpStatus.NO_CONTENT));
+
+        ToolOutput out = tools.request("DELETE", "/repos/owner/repo/labels/x", null);
+        assertThat(out.isOk()).isTrue();
+        assertThat(out.text()).contains("Deleted", "204");
+        server.verify();
     }
 
     @Test
-    void translatesHttpFailuresAndRetainsRetryInformation() {
+    void translatesHttpFailuresAndRetainsStatusAndRetryInformation() {
         token();
-        HttpStatus[] statuses = {HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN, HttpStatus.NOT_FOUND, HttpStatus.BAD_GATEWAY, HttpStatus.TOO_MANY_REQUESTS};
-        String[] codes = {"GITHUB_AUTH_FAILED", "GITHUB_FORBIDDEN_OR_RATE_LIMITED", "GITHUB_NOT_FOUND_OR_INACCESSIBLE", "GITHUB_REQUEST_FAILED", "GITHUB_RATE_LIMITED"};
+        HttpStatus[] statuses = {
+            HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN, HttpStatus.NOT_FOUND,
+            HttpStatus.BAD_GATEWAY, HttpStatus.TOO_MANY_REQUESTS
+        };
+        String[] codes = {
+            "GITHUB_AUTH_FAILED", "GITHUB_FORBIDDEN_OR_RATE_LIMITED", "GITHUB_NOT_FOUND_OR_INACCESSIBLE",
+            "GITHUB_REQUEST_FAILED", "GITHUB_RATE_LIMITED"
+        };
         for (HttpStatus status : statuses) {
             var response = withStatus(status);
             if (status == HttpStatus.TOO_MANY_REQUESTS) response.header("Retry-After", "30");
             server.expect(requestTo(API + "/repos/owner/repo")).andRespond(response);
         }
         for (int i = 0; i < statuses.length; i++) {
-            var result = tools.request("GET", "/repos/owner/repo", null);
-            assertThat(result).containsEntry("errorCode", codes[i]).containsEntry("httpStatus", statuses[i].value());
-            if (statuses[i] == HttpStatus.TOO_MANY_REQUESTS) assertThat(result).containsEntry("retryAfterSeconds", 30L);
-            else assertThat(result).doesNotContainKey("retryAfterSeconds");
+            ToolOutput result = tools.request("GET", "/repos/owner/repo", null);
+            assertThat(result.isFailed()).isTrue();
+            assertThat(result.errorCode()).isEqualTo(codes[i]);
+            assertThat(result.text()).contains(codes[i], "HTTP " + statuses[i].value(), "Next:");
+            if (statuses[i] == HttpStatus.TOO_MANY_REQUESTS) {
+                assertThat(result.text()).contains("30s");
+            } else {
+                assertThat(result.text()).doesNotContain("retry after");
+            }
         }
         server.verify();
     }
@@ -260,44 +462,80 @@ class GitHubToolsTest {
     @Test
     void networkFailureDoesNotRetryOrClaimKnownOutcome() {
         token();
-        server.expect(requestTo(API + "/repos/owner/repo/issues")).andRespond(withException(new java.io.IOException("connection reset")));
-        var result = tools.request("POST", "/repos/owner/repo/issues", Map.of("title", "test"));
-        assertThat(result).containsEntry("errorCode", "GITHUB_REQUEST_FAILED").doesNotContainKey("httpStatus");
-        assertThat(result.get("nextAction")).asString().contains("先查询确认");
+        server.expect(requestTo(API + "/repos/owner/repo/issues"))
+            .andRespond(withException(new java.io.IOException("connection reset")));
+        ToolOutput result = tools.request("POST", "/repos/owner/repo/issues", Map.of("title", "test"));
+        assertThat(result.isFailed()).isTrue();
+        assertThat(result.errorCode()).isEqualTo("GITHUB_REQUEST_FAILED");
+        assertThat(result.text())
+            .contains("GITHUB_REQUEST_FAILED", "Next:")
+            .doesNotContain("HTTP ");
         server.verify();
     }
 
     @Test
     void importAccessAndConfigurationFailuresAreExplicit() {
-        when(repositories.repositoryToken(1L, 2L, "owner/repo")).thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "REPOSITORY_NOT_IMPORTED", "请先导入"));
-        assertThat(tools.request("GET", "/repos/owner/repo/pulls", null)).containsEntry("errorCode", "REPOSITORY_NOT_IMPORTED");
-        assertThat(tools.git(List.of("fetch"), ".", "owner/repo")).containsEntry("errorCode", "REPOSITORY_NOT_IMPORTED");
-        when(repositories.catalog(1L, 2L)).thenThrow(new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在"));
-        assertThat(tools.listRepositories(null, null)).containsEntry("errorCode", "PROJECT_ACCESS_DENIED");
-        doThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "GITHUB_APP_NOT_CONFIGURED", "未配置")).when(repositories).repositoryToken(1L, 2L, "owner/repo");
-        assertThat(tools.request("GET", "/repos/owner/repo", null)).containsEntry("errorCode", "GITHUB_NOT_CONFIGURED");
+        when(repositories.repositoryToken(1L, 2L, "owner/repo"))
+            .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "REPOSITORY_NOT_IMPORTED", "Repository is not imported"));
+        assertThat(tools.request("GET", "/repos/owner/repo/pulls", null).errorCode()).isEqualTo("REPOSITORY_NOT_IMPORTED");
+        assertThat(tools.git(List.of("fetch"), ".", "owner/repo").errorCode()).isEqualTo("REPOSITORY_NOT_IMPORTED");
+
+        when(repositories.catalog(1L, 2L))
+            .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "Project not found"));
+        assertThat(tools.listRepositories(null, null).errorCode()).isEqualTo("PROJECT_ACCESS_DENIED");
+
+        doThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "GITHUB_APP_NOT_CONFIGURED", "Not configured"))
+            .when(repositories).repositoryToken(1L, 2L, "owner/repo");
+        assertThat(tools.request("GET", "/repos/owner/repo", null).errorCode()).isEqualTo("GITHUB_NOT_CONFIGURED");
         verifyNoInteractions(commands);
     }
 
     @Test
     void invalidArgumentsNeverReachRemoteServices() {
-        assertThat(tools.listRepositories(0, null)).containsEntry("errorCode", "INVALID_ARGUMENT");
-        assertThat(tools.listRepositories(null, 101)).containsEntry("errorCode", "INVALID_ARGUMENT");
-        assertThat(tools.request("TRACE", "/repos/owner/repo", null)).containsEntry("errorCode", "INVALID_ARGUMENT");
-        assertThat(tools.request("GET", "https://evil.example/repos/owner/repo", null)).containsEntry("errorCode", "INVALID_ARGUMENT");
-        assertThat(tools.request("GET", "/user/repos", null)).containsEntry("errorCode", "INVALID_ARGUMENT");
+        assertThat(tools.listRepositories(0, null).errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(tools.listRepositories(null, 101).errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(tools.request("TRACE", "/repos/owner/repo", null).errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(tools.request("GET", "https://evil.example/repos/owner/repo", null).errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(tools.request("GET", "/user/repos", null).errorCode()).isEqualTo("INVALID_ARGUMENT");
         verifyNoInteractions(repositories, commands);
     }
 
     @Test
-    void gitFetchAndPushUseTransientAuthenticationAndReturnCommandOutcome() {
+    void gitFetchAndPushUseTransientAuthenticationAndFormatCommandOutcomeWithRedaction() {
         token();
-        var failure = ToolResult.ok();
-        failure.put("exitCode", 1);
-        when(commands.run(any(), anyString(), anyList(), anyMap())).thenReturn(failure);
+        var nonZero = ToolResult.ok();
+        nonZero.put("status", "SUCCEEDED");
+        nonZero.put("exitCode", 1);
+        nonZero.put("stdout", Map.of("text", "", "truncated", false));
+        nonZero.put("stderr", Map.of("text", "fatal: remote rejected (token secret-gh-token)", "truncated", false));
+        when(commands.run(any(), anyString(), anyList(), anyMap())).thenReturn(nonZero);
+
         for (String operation : List.of("fetch", "push")) {
-            assertThat(tools.git(List.of(operation, "origin"), "backend", "owner/repo")).isEqualTo(failure);
-            verify(commands).run(eq(3L), eq("backend"), eq(List.of("git", operation, "origin")), org.mockito.ArgumentMatchers.<Map<String, String>>argThat(env -> env.get("GIT_CONFIG_VALUE_0").startsWith("AUTHORIZATION: basic ")));
+            ToolOutput out = tools.git(List.of(operation, "origin"), "backend", "owner/repo");
+            assertThat(out.isOk()).isTrue();
+            assertThat(out.text())
+                .contains("exitCode: 1", "stderr:", "fatal: remote rejected")
+                .doesNotContain("stdout:", "secret-gh-token", "\"ok\":true");
+            verify(commands).run(
+                eq(3L),
+                eq("backend"),
+                eq(List.of("git", operation, "origin")),
+                org.mockito.ArgumentMatchers.<Map<String, String>>argThat(
+                    env -> env.get("GIT_CONFIG_VALUE_0").startsWith("AUTHORIZATION: basic ")));
         }
+
+        var failed = ToolResult.error("COMMAND_TIMED_OUT", "Command timed out");
+        failed.put("status", "TIMED_OUT");
+        failed.put("exitCode", -1);
+        failed.put("stdout", Map.of("text", "partial output", "truncated", true));
+        failed.put("stderr", Map.of("text", "", "truncated", false));
+        when(commands.run(any(), anyString(), anyList(), anyMap())).thenReturn(failed);
+
+        ToolOutput timedOut = tools.git(List.of("fetch", "origin"), "backend", "owner/repo");
+        assertThat(timedOut.isFailed()).isTrue();
+        assertThat(timedOut.errorCode()).isEqualTo("COMMAND_TIMED_OUT");
+        assertThat(timedOut.text())
+            .contains("COMMAND_TIMED_OUT", "TIMED_OUT", "partial output", "truncated")
+            .doesNotContain("stderr:");
     }
 }
