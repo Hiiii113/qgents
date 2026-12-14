@@ -6,9 +6,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.service.TopicService;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
@@ -302,6 +304,21 @@ public class AgentRunService {
             .map(cancellationSignals::get)
             .filter(java.util.Objects::nonNull)
             .forEach(Runnable::run);
+    }
+
+    /**
+     * 按根运行 ID 停止运行：可见性按会话成员判定，停止权限独立按发起人或项目管理员判定。
+     */
+    public int cancelRun(Long actor, Long projectId, Long runId) {
+        AgentRunEntity run = runs.selectById(runId);
+        if (run == null || !projectId.equals(run.getProjectId()) || run.getParentRunId() != null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "AGENT_RUN_NOT_FOUND", "运行不存在或无权访问");
+        }
+        topics.requireTopicMember(projectId, run.getTopicId(), actor);
+        if (!actor.equals(run.getCreatedBy())) {
+            access.requireProjectAdmin(projectId, actor);
+        }
+        return cancelRoot(runId);
     }
 
     /**

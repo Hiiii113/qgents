@@ -27,7 +27,7 @@ public class AgentRunController {
     private final AgentStreamService streams;
 
     /**
-     * Topic 内最近的运行（含子运行），用于刷新、断线恢复与降级轮询。
+     * 会话内最近的根运行（子运行步骤已聚合到根运行），用于刷新、断线恢复与面板打开。
      */
     @GetMapping("/api/v1/projects/{projectId}/agent-runs")
     public ApiResponse<List<AgentRunSnapshot>> recent(
@@ -35,6 +35,7 @@ public class AgentRunController {
         @PathVariable Long projectId,
         @RequestParam Long topicId,
         @RequestParam(defaultValue = "20") int limit,
+        @RequestParam(defaultValue = "false") boolean activeOnly,
         HttpServletRequest request) {
         if (limit < 1 || limit > MAX_RECENT_RUNS) {
             throw new ApiException(
@@ -43,7 +44,7 @@ public class AgentRunController {
                 "limit 必须为 1～" + MAX_RECENT_RUNS);
         }
         return ApiResponse.ok(
-            streams.recentRuns(projectId, topicId, userId, limit),
+            streams.recentRuns(projectId, topicId, userId, limit, activeOnly),
             (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
     }
 }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.harness.mapper.AgentPlanMapper">
+
+    <insert id="upsert">
+        INSERT INTO agent_plans (project_id, topic_id, agent_id, steps_json, revision, updated_at)
+        VALUES (#{projectId}, #{topicId}, #{agentId}, #{stepsJson}, 1, #{updatedAt})
+        ON DUPLICATE KEY UPDATE
+            steps_json = VALUES(steps_json),
+            revision = revision + 1,
+            updated_at = VALUES(updated_at)
+    </insert>
+
+    <select id="selectByTopicAndAgent" resultType="qg.qgent.harness.entity.AgentPlanEntity">
+        SELECT * FROM agent_plans
+        WHERE topic_id = #{topicId} AND agent_id = #{agentId}
+    </select>
+
+    <select id="selectByProjectAndTopic" resultType="qg.qgent.harness.entity.AgentPlanEntity">
+        SELECT * FROM agent_plans
+        WHERE project_id = #{projectId} AND topic_id = #{topicId}
+        ORDER BY updated_at DESC, id DESC
+    </select>
+
+</mapper>

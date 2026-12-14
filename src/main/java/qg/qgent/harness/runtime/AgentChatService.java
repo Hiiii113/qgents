@@ -20,6 +20,7 @@ import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.tool.ChatHistorySearchTool;
+import qg.qgent.chat.tool.DirectMessageTool;
 import qg.qgent.chat.tool.TopicMessageTool;
 import qg.qgent.github.tool.GitHubCapability;
 import qg.qgent.github.tool.GitHubTools;
@@ -29,12 +30,15 @@ import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.model.ModelMessage;
+import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
+import qg.qgent.harness.tool.ReadAgentPlanTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.UpdatePlanTool;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
@@ -104,6 +108,7 @@ public class AgentChatService {
     private final Executor childExecutor;
     private final int maxSubagents;
     private final HarnessMetrics metrics;
+    private final AgentPlanService plans;
     private final Map<TopicAgent, MentionSlot> mentionSlots = new ConcurrentHashMap<>();
     private final AtomicLong mentionArrivalSeq = new AtomicLong();
 
@@ -182,7 +187,63 @@ public class AgentChatService {
             mcp,
             childExecutor,
             maxSubagents,
-            HarnessMetrics.noop());
+            HarnessMetrics.noop(),
+            null);
+    }
+
+    public AgentChatService(
+        GitHubCapability github,
+        SandboxCommands workspaceCommands,
+        WorkspaceService workspaces,
+        WorkspaceRepositoryService repositories,
+        AgentLoop loop,
+        ObjectMapper json,
+        BriefingService briefing,
+        SkillService skills,
+        ChatHistoryService history,
+        MessageService messages,
+        AgentRunService runService,
+        AgentStreamService streams,
+        SandboxSessionManager sessions,
+        SandboxFiles files,
+        AttachmentService attachments,
+        ProjectMemoryService memories,
+        TopicMemoryService groupMemory,
+        AgentMemoryService agentMemories,
+        AgentService agents,
+        AgentApplicationService agentApplications,
+        ProjectAccessService access,
+        McpToolCallbacks mcp,
+        Executor childExecutor,
+        int maxSubagents,
+        HarnessMetrics metrics) {
+        this(
+            github,
+            workspaceCommands,
+            workspaces,
+            repositories,
+            loop,
+            json,
+            briefing,
+            skills,
+            history,
+            messages,
+            runService,
+            streams,
+            sessions,
+            files,
+            attachments,
+            memories,
+            groupMemory,
+            agentMemories,
+            agents,
+            agentApplications,
+            access,
+            mcp,
+            childExecutor,
+            maxSubagents,
+            metrics,
+            null);
     }
 
     @Autowired
@@ -211,7 +272,8 @@ public class AgentChatService {
         McpToolCallbacks mcp,
         @Qualifier("agentSubagentExecutor") Executor childExecutor,
         @Value("${app.agent.max-subagents:8}") int maxSubagents,
-        HarnessMetrics metrics) {
+        HarnessMetrics metrics,
+        AgentPlanService plans) {
         if (maxSubagents < 1) throw new IllegalArgumentException("max-subagents 必须大于 0");
         this.github = github;
         this.workspaceCommands = workspaceCommands;
@@ -238,6 +300,7 @@ public class AgentChatService {
         this.childExecutor = childExecutor;
         this.maxSubagents = maxSubagents;
         this.metrics = metrics;
+        this.plans = plans;
     }
 
     /**
@@ -787,8 +850,31 @@ public class AgentChatService {
                         work.topicId,
                         work.agentId)
                     : null;
+            DirectMessageTool directMessageTool =
+                canDelegate && work.direct
+                    ? new DirectMessageTool(messages, work.topicId, work.agentId)
+                    : null;
+            UpdatePlanTool updatePlanTool =
+                canDelegate && plans != null
+                    ? new UpdatePlanTool(
+                        plans,
+                        work.projectId,
+                        work.topicId,
+                        work.agentId,
+                        updated -> streams.planUpdated(work.rootRunId, updated))
+                    : null;
+            ReadAgentPlanTool readAgentPlanTool =
+                !work.direct && plans != null
+                    ? new ReadAgentPlanTool(plans, work.projectId, work.topicId)
+                    : null;
             this.session =
-                new WorkspaceSession(work, execution, workspaces, sessions, runService);
+                new WorkspaceSession(
+                    work,
+                    execution,
+                    workspaces,
+                    sessions,
+                    runService,
+                    workspace -> streams.workspaceChanged(work.rootRunId, workspace));
             this.githubTools = github.tools(work.actorId, work.projectId, session);
             this.workspaceTools =
                 new WorkspaceTools(
@@ -811,6 +897,9 @@ public class AgentChatService {
                 codingTools);
             if (applicationTools != null) registry.register(applicationTools);
             if (topicMessageTool != null) registry.register(topicMessageTool);
+            if (directMessageTool != null) registry.register(directMessageTool);
+            if (updatePlanTool != null) registry.register(updatePlanTool);
+            if (readAgentPlanTool != null) registry.register(readAgentPlanTool);
             List<ToolCallback> available = new ArrayList<>(registry.callbacks());
             if (!work.projectAdmin)
                 available.removeIf(
