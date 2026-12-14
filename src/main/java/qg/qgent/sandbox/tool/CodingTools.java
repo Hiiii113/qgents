@@ -2,22 +2,18 @@ package qg.qgent.sandbox.tool;
 
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.workspace.service.WorkSession;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-
 /**
- * 面向模型的文件工具；读取版本留在内部，错误与真实结果回给 loop。
+ * 面向模型的文件工具：直接返回原文和简洁英文结果，不维护文件版本缓存。
  */
 public class CodingTools {
     private final WorkSession session;
     private final SandboxFiles files;
-    private final Map<String, String> hashes = new ConcurrentHashMap<>();
-    private Long selected;
 
     public CodingTools(WorkSession session, SandboxFiles files) {
         this.session = session;
@@ -27,87 +23,79 @@ public class CodingTools {
     @ParallelTool
     @Tool(
         name = "read_file",
-        description = "按行读取 UTF-8 文件，返回行号、总行数和截断信息。用 nextLine 继续读取。修改前先读取；文件版本由系统保存，无需复制哈希。")
-    public ToolResult readFile(
-        @ToolParam(description = "工作区相对文件路径") String path,
-        @ToolParam(description = "起始行号，从 1 开始，默认 1", required = false) Integer startLine,
-        @ToolParam(description = "最多返回行数，1～1000，默认 200", required = false) Integer lineCount) {
+        description =
+            "Read raw UTF-8 text from a workspace file without line numbers. "
+                + "Returns at most 2000 lines or 50 KiB per call, whichever comes first. "
+                + "Use startLine and lineCount to select a range, and follow the continuation hint "
+                + "(startLine, plus byteOffset for ultra-long lines) to read further.")
+    public ToolOutput readFile(
+        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = "1-based starting line number (default 1)", required = false)
+        Integer startLine,
+        @ToolParam(description = "Maximum number of lines to return, 1-2000 (default 2000)", required = false)
+        Integer lineCount,
+        @ToolParam(
+            description = "0-based UTF-8 byte offset within startLine to continue an ultra-long line (default 0)",
+            required = false)
+        Integer byteOffset) {
         path = resolveFile(path);
-        ToolResult result =
-            files.readFile(
-                workspaceId(),
-                path,
-                number(startLine, 1, Integer.MAX_VALUE),
-                number(lineCount, 200, 1000));
-        if (Boolean.TRUE.equals(result.get("ok"))) hashes.put(path, (String) result.get("sha256"));
-        return result;
+        return files.readFile(
+            session.ensure(),
+            path,
+            number(startLine, 1, 1, Integer.MAX_VALUE, "startLine"),
+            number(lineCount, FileReadTool.DEFAULT_MAX_LINES, 1, FileReadTool.MAX_LINES, "lineCount"),
+            number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset"));
     }
 
     @Tool(
         name = "write_file",
         description =
-            "写入完整 UTF-8 文件，自动创建父目录。新文件直接创建；已有文件必须先 read_file，使用已读取版本替换。已有未读取文件会拒绝，避免意外覆盖。")
-    public ToolResult writeFile(
-        @ToolParam(description = "工作区相对文件路径") String path,
-        @ToolParam(description = "完整文件内容，允许空文本，最多 256KB") String content) {
+            "Create or completely overwrite a UTF-8 file in the workspace, creating missing parent directories. "
+                + "No prior read_file call is required.")
+    public ToolOutput writeFile(
+        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = "Full UTF-8 file content (empty string allowed, max 256 KiB)")
+        String content) {
         path = resolveFile(path);
-        if (content == null) throw new IllegalArgumentException("content 不能为 null");
-        Long id = workspaceId();
-        String hash = hashes.get(path);
-        return outcome(
-            path,
-            hash == null
-                ? files.writeFile(id, path, content)
-                : files.replaceFile(id, path, hash, content));
+        if (content == null) {
+            throw new IllegalArgumentException("content must not be null");
+        }
+        return files.writeFile(session.ensure(), path, content);
     }
 
     @Tool(
         name = "edit_file",
         description =
-            "替换已有 UTF-8 文件的准确文本。先 read_file；默认 oldText 必须只匹配一处，多处时增加上下文或显式 replaceAll。newText 为空表示删除匹配文本。")
-    public ToolResult editFile(
-        @ToolParam(description = "工作区相对文件路径") String path,
-        @ToolParam(description = "准确旧文本，可包含多行上下文") String oldText,
-        @ToolParam(description = "替换文本，允许空字符串") String newText,
-        @ToolParam(description = "是否替换所有匹配，默认 false", required = false) Boolean replaceAll) {
+            "Replace exact text in an existing UTF-8 file while preserving line endings. "
+                + "By default oldText must match once; add surrounding context or set replaceAll=true for multiple matches. "
+                + "Pass empty newText to delete matched text.")
+    public ToolOutput editFile(
+        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = "Exact text to replace (may span multiple lines)") String oldText,
+        @ToolParam(description = "Replacement text (empty string deletes the matched text)") String newText,
+        @ToolParam(description = "Replace all matches instead of requiring a unique match (default false)", required = false)
+        Boolean replaceAll) {
         path = resolveFile(path);
-        Long id = workspaceId();
-        if (oldText == null || oldText.isEmpty() || newText == null)
-            throw new IllegalArgumentException("oldText 不能为空，newText 不能为 null");
-        String hash = hashes.get(path);
-        if (hash == null) return ToolResult.error("FILE_NOT_READ", "请先 read_file 再编辑：" + path);
-        return outcome(
-            path,
-            files.editFile(id, path, hash, oldText, newText, Boolean.TRUE.equals(replaceAll)));
-    }
-
-    private ToolResult outcome(String path, ToolResult result) {
-        if (Boolean.TRUE.equals(result.get("ok"))) hashes.put(path, (String) result.get("sha256"));
-        return result;
-    }
-
-    private synchronized Long workspaceId() {
-        Long id = session.ensure();
-        if (!id.equals(selected)) {
-            hashes.clear();
-            selected = id;
+        if (oldText == null || oldText.isEmpty() || newText == null) {
+            throw new IllegalArgumentException("oldText must not be empty and newText must not be null");
         }
-        return id;
-    }
-
-    private String resolve(String value) {
-        return WorkSession.resolveDirectory(".", value);
+        return files.editFile(
+            session.ensure(), path, oldText, newText, Boolean.TRUE.equals(replaceAll));
     }
 
     private String resolveFile(String value) {
-        String path = resolve(value);
-        if (".".equals(path)) throw new IllegalArgumentException("需要工作区内文件路径");
+        String path = WorkSession.resolveDirectory(".", value);
+        if (".".equals(path)) {
+            throw new IllegalArgumentException("A workspace-relative file path is required");
+        }
         return path;
     }
 
-    private static int number(Integer value, int fallback, int max) {
+    private static int number(Integer value, int fallback, int min, int max, String name) {
         int result = value == null ? fallback : value;
-        if (result < 1 || result > max) throw new IllegalArgumentException("数值超出范围：1～" + max);
+        if (result < min || result > max) {
+            throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+        }
         return result;
     }
 }

@@ -18,7 +18,7 @@ public class RepositoryFileResolver {
         Path candidate = resolve(repository, relativePath);
         try {
             if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                throw invalid("文件不存在");
+                throw invalid("File not found");
             }
             Path real = candidate.toRealPath();
             requireInside(real, repository);
@@ -26,7 +26,7 @@ public class RepositoryFileResolver {
         } catch (SandboxException exception) {
             throw exception;
         } catch (Exception exception) {
-            throw invalid("无法解析文件路径");
+            throw invalid("Unable to resolve file path");
         }
     }
 
@@ -35,11 +35,11 @@ public class RepositoryFileResolver {
         Path parent = candidate.getParent();
         try {
             if (parent == null) {
-                throw invalid("写入文件的父目录不存在或越界");
+                throw invalid("Parent directory is missing or outside the workspace");
             }
             if (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)
                 && Files.isSymbolicLink(candidate)) {
-                throw invalid("写入目标不能是符号链接");
+                throw invalid("Write target must not be a symbolic link");
             }
             validateParentChain(repository, parent);
             Files.createDirectories(parent);
@@ -49,18 +49,18 @@ public class RepositoryFileResolver {
             if (exception instanceof SandboxException sandboxException) {
                 throw sandboxException;
             }
-            throw invalid("写入文件的父目录不存在或越界");
+            throw invalid("Parent directory is missing or outside the workspace");
         }
     }
 
     private Path resolve(Path repository, String relativePath) {
         if (relativePath == null || relativePath.isBlank()) {
-            throw invalid("文件路径必须是仓库内相对路径");
+            throw invalid("File path must be a workspace-relative path");
         }
         try {
             Path relative = Path.of(relativePath);
             if (relative.isAbsolute() || containsParentTraversal(relative)) {
-                throw invalid("文件路径必须是仓库内相对路径");
+                throw invalid("File path must be a workspace-relative path");
             }
             Path candidate = repository.resolve(relative).normalize();
             requireInside(candidate, repository);
@@ -68,7 +68,7 @@ public class RepositoryFileResolver {
         } catch (SandboxException exception) {
             throw exception;
         } catch (RuntimeException exception) {
-            throw invalid("文件路径必须是仓库内相对路径");
+            throw invalid("File path must be a workspace-relative path");
         }
     }
 
@@ -83,7 +83,7 @@ public class RepositoryFileResolver {
 
     private void requireInside(Path path, Path repository) {
         if (!path.startsWith(repository)) {
-            throw invalid("文件路径越过仓库边界");
+            throw invalid("File path escapes the workspace boundary");
         }
     }
 
@@ -100,10 +100,10 @@ public class RepositoryFileResolver {
         while (current != null && current.startsWith(repository)) {
             if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
                 if (Files.isSymbolicLink(current)) {
-                    throw invalid("目录路径不能包含符号链接");
+                    throw invalid("Directory path must not contain symbolic links");
                 }
                 if (!Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS)) {
-                    throw invalid("目录路径的父级必须是目录");
+                    throw invalid("Parent path segment must be a directory");
                 }
             }
             if (current.equals(repository)) {
@@ -111,7 +111,7 @@ public class RepositoryFileResolver {
             }
             current = current.getParent();
         }
-        throw invalid("文件路径越过仓库边界");
+        throw invalid("File path escapes the workspace boundary");
     }
 
     private SandboxException invalid(String message) {
