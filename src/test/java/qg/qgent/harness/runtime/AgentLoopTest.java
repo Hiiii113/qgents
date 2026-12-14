@@ -23,6 +23,11 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ClassPathResource;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelFailureException;
@@ -297,6 +302,94 @@ class AgentLoopTest {
         assertThat(result.text()).contains("最大调用轮次");
         assertThat(tools.calls).isEqualTo(2);
         verify(model, times(2)).stream(any(), any());
+    }
+
+    @Test
+    void defaultMaxRoundsContinuesPast30RoundsToCompletion() {
+        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 4, Duration.ofMinutes(5));
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = calls.incrementAndGet();
+                            return n <= 35 ? toolCall("count") : reply("完成");
+                        });
+        Counter tools = new Counter();
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("长任务")),
+                        () -> callbacks(tools),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("完成");
+        assertThat(result.rounds()).isEqualTo(36);
+        assertThat(tools.calls).isEqualTo(35);
+        verify(model, times(36)).stream(any(), any());
+    }
+
+    @Test
+    void defaultMaxRoundsStopsAt100Rounds() {
+        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 4, Duration.ofMinutes(5));
+        when(model.stream(any(), any())).thenReturn(toolCall("count"));
+        Counter tools = new Counter();
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("循环")),
+                        () -> callbacks(tools),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(result.rounds()).isEqualTo(100);
+        assertThat(result.text()).contains("最大调用轮次", "100");
+        assertThat(tools.calls).isEqualTo(100);
+        verify(model, times(100)).stream(any(), any());
+    }
+
+    @Test
+    void applicationYamlDefaultsMaxRoundsTo100AndAllowsEnvOverride() throws Exception {
+        assertThat(resolveMaxRoundsFromApplicationYaml(java.util.Map.of())).isEqualTo(100);
+
+        int overridden =
+                resolveMaxRoundsFromApplicationYaml(java.util.Map.of("APP_AGENT_MAX_ROUNDS", "35"));
+        assertThat(overridden).isEqualTo(35);
+
+        AgentLoop loop = loop(overridden);
+        when(model.stream(any(), any())).thenReturn(toolCall("count"));
+        Counter tools = new Counter();
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("循环")),
+                        () -> callbacks(tools),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.rounds()).isEqualTo(35);
+        assertThat(tools.calls).isEqualTo(35);
+        verify(model, times(35)).stream(any(), any());
+    }
+
+    private static int resolveMaxRoundsFromApplicationYaml(java.util.Map<String, Object> overrides)
+            throws Exception {
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("testOverrides", overrides));
+        List<PropertySource<?>> yamlSources =
+                new YamlPropertySourceLoader()
+                        .load("application", new ClassPathResource("application.yaml"));
+        for (PropertySource<?> source : yamlSources) {
+            environment.getPropertySources().addLast(source);
+        }
+        return environment.getRequiredProperty("app.agent.max-rounds", Integer.class);
     }
 
     @Test
@@ -737,7 +830,35 @@ class AgentLoopTest {
         assertThat(retry)
                 .anySatisfy(
                         message ->
-                                assertThat(text(message)).contains("max_tokens", "file_edit"));
+                                assertThat(text(message))
+                                        .contains("max_tokens", "edit_file")
+                                        .doesNotContain("file_edit")
+                                        .doesNotContainPattern("[\\u4e00-\\u9fff]"));
+    }
+
+    @Test
+    void twoConsecutiveTruncatedToolCallsStillRecoverOnSecondRetry() {
+        AgentLoop loop = loop(5);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        truncatedToolCall("count"),
+                        truncatedToolCall("count"),
+                        reply("第二次重试成功"));
+        Counter tools = new Counter();
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Agent",
+                        List.of(new ModelMessage.UserMessage("大改动")),
+                        () -> callbacks(tools),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("第二次重试成功");
+        assertThat(result.rounds()).isEqualTo(3);
+        assertThat(tools.calls).isZero();
+        verify(model, times(3)).stream(any(), any());
     }
 
     @Test

@@ -62,14 +62,15 @@ app:
     base-url: ${AI_BASE_URL:https://api.deepseek.com}
     model: ${AI_MODEL:deepseek-flash}
     temperature: 0.2
-    max-tokens: ${AI_MAX_TOKENS:4096}
+    context-window: ${AI_CONTEXT_WINDOW:1048576}
+    max-tokens: ${AI_MAX_TOKENS:65536}
   mcp:
     encryption-key: ${MCP_TOKEN_ENCRYPTION_KEY:}
     public-base-url: ${MCP_PUBLIC_BASE_URL:}
   # 所有 Agent 共用工具循环；普通文本回复结束，不强制工具调用。
   agent:
     # 每次 Agent loop 的最大轮次，防止工具调用无限继续。
-    max-rounds: ${APP_AGENT_MAX_ROUNDS:30}
+    max-rounds: ${APP_AGENT_MAX_ROUNDS:100}
     # 单轮模型调用的总时限，包含等待首段和消费完整流的时间。
     model-call-timeout: ${APP_AGENT_MODEL_CALL_TIMEOUT:5m}
     # 同一步中已声明可并行工具的最大在途数；1 表示串行执行。
