@@ -2549,8 +2549,19 @@ class AgentChatServiceTest {
         var agentMemories = mock(AgentMemoryService.class);
         when(agentMemories.view(any(), any())).thenReturn("# 你的分工");
         var plans = qg.qgent.support.TestPlans.empty();
+        var workspaceRepos = mock(WorkspaceRepositoryService.class);
         BriefingService briefing =
-                new BriefingService(groups, history, skills, memories, groupMemory, agentMemories, plans);
+                new BriefingService(
+                        groups,
+                        history,
+                        skills,
+                        memories,
+                        groupMemory,
+                        agentMemories,
+                        plans,
+                        workspaces,
+                        workspaceRepos,
+                        java.time.Clock.systemUTC());
         AgentEntity agent = new AgentEntity();
         agent.setId(agentId);
         agent.setProjectId(project);
@@ -2567,7 +2578,7 @@ class AgentChatServiceTest {
                         github,
                         mock(SandboxCommands.class),
                         workspaces,
-                        mock(WorkspaceRepositoryService.class),
+                        workspaceRepos,
                         loop,
                         new ObjectMapper(),
                         briefing,

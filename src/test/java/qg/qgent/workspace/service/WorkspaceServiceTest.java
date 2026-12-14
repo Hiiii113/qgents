@@ -50,6 +50,29 @@ class WorkspaceServiceTest {
     }
 
     @Test
+    void findDefaultReturnsEmptyWithoutInsertingWhenAbsent() {
+        Long projectId = TestIds.next();
+        when(mapper.selectOne(any())).thenReturn(null);
+
+        assertThat(new WorkspaceService(mapper).findDefault(projectId)).isEmpty();
+        org.mockito.Mockito.verify(mapper, org.mockito.Mockito.never())
+                .insert(any(WorkspaceEntity.class));
+    }
+
+    @Test
+    void findReturnsMatchingProjectWorkspaceOnly() {
+        Long projectId = TestIds.next();
+        WorkspaceEntity existing = workspace();
+        existing.setProjectId(projectId);
+        when(mapper.selectById(existing.getId())).thenReturn(existing);
+        WorkspaceService service = new WorkspaceService(mapper);
+
+        assertThat(service.find(projectId, existing.getId())).containsSame(existing);
+        assertThat(service.find(TestIds.next(), existing.getId())).isEmpty();
+        assertThat(service.find(projectId, TestIds.next())).isEmpty();
+    }
+
+    @Test
     void selectingWorkspaceChecksProjectOwnership() {
         WorkspaceEntity existing = workspace();
         Long projectId = TestIds.next();

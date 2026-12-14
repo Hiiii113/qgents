@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
@@ -33,6 +34,10 @@ import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
+import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.service.WorkspaceRepositoryService;
+import qg.qgent.workspace.service.WorkspaceRepositoryService.RepositoryView;
+import qg.qgent.workspace.service.WorkspaceService;
 
 /** Tests concise English system prompts, skill catalog placement, and partitioned user briefing. */
 class BriefingServiceTest {
@@ -47,6 +52,8 @@ class BriefingServiceTest {
     private final TopicMemoryService groupMemories = mock(TopicMemoryService.class);
     private final AgentMemoryService agentMemories = mock(AgentMemoryService.class);
     private final AgentPlanService plans = qg.qgent.support.TestPlans.empty();
+    private final WorkspaceService workspaces = mock(WorkspaceService.class);
+    private final WorkspaceRepositoryService repositories = mock(WorkspaceRepositoryService.class);
     private final BriefingService service =
             new BriefingService(
                     groups,
@@ -56,6 +63,8 @@ class BriefingServiceTest {
                     groupMemories,
                     agentMemories,
                     plans,
+                    workspaces,
+                    repositories,
                     FIXED_CLOCK);
 
     @Test
@@ -397,6 +406,140 @@ class BriefingServiceTest {
                         "<plan>",
                         "<recent_messages>",
                         "Model:");
+    }
+
+    @Test
+    void environmentSnapshotReportsUncreatedDefaultWithoutCreatingWorkspaceOrListingRepos() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+        when(workspaces.findDefault(projectId)).thenReturn(Optional.empty());
+
+        String message =
+                service.userMessage(
+                        actor,
+                        projectId,
+                        topicId,
+                        agentId,
+                        Scope.ROOT,
+                        false,
+                        null,
+                        "deepseek-chat",
+                        null,
+                        TaskSource.task(false, false, actor),
+                        "什么是 HTTP 幂等性？");
+
+        assertThat(message)
+                .contains(
+                        "<environment>",
+                        "OS: Linux (Docker sandbox)",
+                        "Sandbox working directory: /workspace",
+                        "Workspace: none (default workspace not yet created)",
+                        "Prepared repositories: none");
+        verify(workspaces, never()).defaultWorkspace(any());
+        verify(workspaces, never()).create(any());
+        verify(repositories, never()).list(any(), any());
+    }
+
+    @Test
+    void environmentSnapshotDistinguishesDefaultNotSelectedAndSelectedMultiRepoWorkspaces() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+
+        WorkspaceEntity defaultWs = workspace(11L, projectId, true);
+        when(workspaces.findDefault(projectId)).thenReturn(Optional.of(defaultWs));
+        when(repositories.list(projectId, defaultWs))
+                .thenReturn(
+                        List.of(
+                                new RepositoryView(
+                                        "42",
+                                        "owner/backend",
+                                        "42",
+                                        "qgents/default-repo-42",
+                                        "abcdef1234567890abcdef1234567890abcdef12",
+                                        "READY",
+                                        true,
+                                        true),
+                                new RepositoryView(
+                                        "43",
+                                        "owner/frontend",
+                                        "43",
+                                        null,
+                                        "9876543210fedcba9876543210fedcba98765432",
+                                        "READY",
+                                        true,
+                                        true),
+                                new RepositoryView(
+                                        "44",
+                                        "owner/gone",
+                                        "44",
+                                        null,
+                                        null,
+                                        "MISSING",
+                                        true,
+                                        true)));
+
+        String rootMessage =
+                service.userMessage(
+                        actor,
+                        projectId,
+                        topicId,
+                        agentId,
+                        Scope.ROOT,
+                        false,
+                        null,
+                        "deepseek-chat",
+                        null,
+                        TaskSource.task(false, false, actor),
+                        "检查两个仓库");
+
+        assertThat(rootMessage)
+                .contains(
+                        "OS: Linux (Docker sandbox)",
+                        "Sandbox working directory: /workspace",
+                        "Workspace: 11 (default, not yet selected)",
+                        "path=42 (owner/backend), branch=qgents/default-repo-42, head=abcdef1",
+                        "path=43 (owner/frontend), branch=(detached), head=9876543")
+                .doesNotContain("abcdef1234567890", "owner/gone");
+
+        WorkspaceEntity selectedWs = workspace(21L, projectId, false);
+        when(workspaces.find(projectId, 21L)).thenReturn(Optional.of(selectedWs));
+        when(repositories.list(projectId, selectedWs)).thenReturn(List.of());
+
+        String childMessage =
+                service.userMessage(
+                        actor,
+                        projectId,
+                        topicId,
+                        agentId,
+                        Scope.CHILD,
+                        false,
+                        null,
+                        "deepseek-chat",
+                        21L,
+                        TaskSource.subagent(agentId),
+                        "在隔离工作区继续");
+
+        assertThat(childMessage)
+                .contains(
+                        "Workspace: 21 (selected)",
+                        "Prepared repositories: none")
+                .doesNotContain("default, not yet selected");
+    }
+
+    private WorkspaceEntity workspace(Long id, Long projectId, boolean isDefault) {
+        WorkspaceEntity ws = new WorkspaceEntity();
+        ws.setId(id);
+        ws.setProjectId(projectId);
+        ws.setIsDefault(isDefault);
+        return ws;
     }
 
     private void assertSectionOrder(String text, String... markers) {
