@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   启动 Qgents Agent 独立评测（不启 Web 端口、不跑后台定时任务）。
 .EXAMPLE
