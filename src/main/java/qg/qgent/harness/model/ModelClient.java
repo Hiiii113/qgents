@@ -21,6 +21,14 @@ public interface ModelClient {
         return null;
     }
 
+    default long contextWindow() {
+        return AiModelProperties.DEFAULT_CONTEXT_WINDOW;
+    }
+
+    default long maxTokens() {
+        return AiModelProperties.DEFAULT_MAX_TOKENS;
+    }
+
     record Request(List<ModelMessage> messages, List<ToolDefinition> tools) {
         public Request {
             messages = List.copyOf(messages);

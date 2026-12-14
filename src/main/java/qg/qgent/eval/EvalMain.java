@@ -125,6 +125,7 @@ public final class EvalMain {
         Map<String, Object> config = new LinkedHashMap<>();
         if (env != null) {
             putIfPresent(config, "temperature", env.getProperty("app.ai.temperature"));
+            putIfPresent(config, "contextWindow", env.getProperty("app.ai.context-window"));
             putIfPresent(config, "maxTokens", env.getProperty("app.ai.max-tokens"));
             putIfPresent(config, "maxRounds", env.getProperty("app.agent.max-rounds"));
             putIfPresent(
@@ -186,6 +187,9 @@ public final class EvalMain {
             }
             if (profile.temperature() != null) {
                 overrides.put("app.ai.temperature", profile.temperature());
+            }
+            if (profile.contextWindow() != null) {
+                overrides.put("app.ai.context-window", profile.contextWindow());
             }
             if (profile.maxTokens() != null) {
                 overrides.put("app.ai.max-tokens", profile.maxTokens());

@@ -1,7 +1,16 @@
 # 评测模型与计价档案：
-# 1. 可直接通过 `./eval.ps1 --profile deepseek-chat` 使用预设；
+# 1. 可直接通过 `./eval.ps1 --profile deepseek-flash` 使用预设；
 # 2. 也可随时通过命令行 `--base-url <url> --model <id> --api-key <key>` 临时覆盖任意 OpenAI 兼容模型。
 profiles:
+  deepseek-flash:
+    baseUrl: https://api.deepseek.com
+    model: deepseek-flash
+    apiKeyEnv: DEEPSEEK_API_KEY
+    temperature: 0.2
+    contextWindow: 1048576
+    maxTokens: 65536
+    currency: USD
+
   deepseek-chat:
     baseUrl: https://api.deepseek.com
     model: deepseek-chat
