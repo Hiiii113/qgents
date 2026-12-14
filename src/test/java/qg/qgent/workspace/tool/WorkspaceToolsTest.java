@@ -6,9 +6,9 @@ import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.*;
@@ -17,7 +17,8 @@ class WorkspaceToolsTest {
     private final WorkspaceService workspaces = mock(WorkspaceService.class);
     private final WorkspaceRepositoryService repositories = mock(WorkspaceRepositoryService.class);
     private final WorkSession session = mock(WorkSession.class);
-    private final WorkspaceTools tools = new WorkspaceTools(1L, 7L, workspaces, repositories, null, session);
+    private final WorkspaceTools tools =
+            new WorkspaceTools(1L, 7L, workspaces, repositories, null, session);
 
     @BeforeEach
     void setUp() {
@@ -26,66 +27,116 @@ class WorkspaceToolsTest {
     }
 
     @Test
-    void listIncludesRepositoriesWithoutStartingSandbox() {
+    void listIncludesDefaultSelectedStateAndRepositoriesWithoutStartingSandbox() {
         var first = workspace(11L, true);
         var second = workspace(12L, false);
-        var repository = new WorkspaceRepositoryService.RepositoryView("42", "owner/repo", "42", "branch", "abc", "READY", true, true);
+        var repository =
+                new WorkspaceRepositoryService.RepositoryView(
+                        "42",
+                        "owner/repo",
+                        "42",
+                        "qgents/default-repo-42",
+                        "abcdef1234567890abcdef1234567890abcdef12",
+                        "READY",
+                        true,
+                        true);
         when(workspaces.list(7L)).thenReturn(List.of(first, second));
         when(repositories.list(7L, first)).thenReturn(List.of(repository));
-        var result = tools.listWorkspaces();
-        assertThat(result).containsEntry("currentWorkspaceId", "11");
-        var items = (List<Map<String, Object>>) result.get("workspaces");
-        assertThat(items).hasSize(2);
-        assertThat(items.get(0)).containsEntry("workspaceId", "11").containsEntry("isDefault", true).containsEntry("selected", true).containsEntry("repositories", List.of(repository));
-        assertThat(items.get(1)).containsEntry("workspaceId", "12").containsEntry("selected", false);
+        when(repositories.list(7L, second)).thenReturn(List.of());
+
+        ToolOutput result = tools.listWorkspaces();
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.text())
+                .contains(
+                        "Current workspace: 11",
+                        "Workspace 11 (default, selected)",
+                        "path=42 (repoId=42, owner/repo), branch=qgents/default-repo-42, head=abcdef1, state=READY",
+                        "Workspace 12",
+                        "repositories: none")
+                .doesNotContain("\"ok\"", "abcdef1234567890", "Workspace 12 (selected)");
         verify(session, never()).ensure();
         verify(session, never()).ensure(anyLong());
+
         when(session.workspaceId()).thenReturn(null);
-        assertThat(tools.listWorkspaces()).containsEntry("currentWorkspaceId", null);
+        ToolOutput unselected = tools.listWorkspaces();
+        assertThat(unselected.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(unselected.text())
+                .contains("Current workspace: none", "Workspace 11 (default)")
+                .doesNotContain("Workspace 11 (default, selected)");
     }
 
     @Test
     void validatesWholeBatchBeforeCreatingResources() {
-        assertThatThrownBy(() -> tools.prepareWorkspace(null, true, " ", specs(repository("42")))).hasMessageContaining("任务意图不能为空");
-        assertThatThrownBy(() -> tools.prepareWorkspace(null, true, "隔离任务", List.of())).hasMessageContaining("至少指定一个仓库");
-        assertThatThrownBy(() -> tools.prepareWorkspace("11", true, "隔离任务", specs(repository("42")))).hasMessageContaining("不能指定 workspaceId");
-        assertThatThrownBy(() -> tools.prepareWorkspace(null, true, "任务", specs((WorkspaceTools.RepositorySpec) null))).hasMessageContaining("仓库条目不能为空");
-        assertThatThrownBy(() -> tools.prepareWorkspace(null, false, null, specs(repository("abc")))).hasMessageContaining("资源 ID 无效");
+        assertThatThrownBy(() -> tools.prepareWorkspace(null, true, " ", specs(repository("42"))))
+                .hasMessageContaining("instruction");
+        assertThatThrownBy(() -> tools.prepareWorkspace(null, true, "isolate", List.of()))
+                .hasMessageContaining("repository");
+        assertThatThrownBy(() -> tools.prepareWorkspace("11", true, "isolate", specs(repository("42"))))
+                .hasMessageContaining("workspaceId");
+        assertThatThrownBy(
+                        () ->
+                                tools.prepareWorkspace(
+                                        null, true, "task", specs((WorkspaceTools.RepositorySpec) null)))
+                .hasMessageContaining("Repository");
+        assertThatThrownBy(() -> tools.prepareWorkspace(null, false, null, specs(repository("abc"))))
+                .hasMessageContaining("Invalid resource ID");
         verifyNoInteractions(workspaces, repositories);
         verify(session, never()).ensure(anyLong());
     }
 
     @Test
-    void prepareWorkspaceSchemaDescribesRepositoryFieldsAndRejectsNumericOnes() throws Exception {
+    void prepareWorkspaceSchemaUsesConciseEnglishAndRejectsNumericFields() throws Exception {
         var json = new ObjectMapper();
         var registry = new ToolRegistry(json);
         registry.register(tools);
-        var callback = registry.callbacks().stream().filter(item -> item.name().equals("prepare_workspace")).findFirst().orElseThrow();
+        var callback =
+                registry.callbacks().stream()
+                        .filter(item -> item.name().equals("prepare_workspace"))
+                        .findFirst()
+                        .orElseThrow();
         var nested = json.readTree(callback.inputSchema()).at("/properties/repositories/items");
         assertThat(nested.at("/type").asText()).isEqualTo("object");
         assertThat(nested.at("/properties")).hasSize(3);
-        assertThat(nested.at("/required")).extracting(node -> node.asText()).containsExactly("providerRepositoryId");
+        assertThat(nested.at("/required"))
+                .extracting(node -> node.asText())
+                .containsExactly("providerRepositoryId");
         assertThat(nested.at("/additionalProperties").asBoolean()).isFalse();
-        assertThat(nested.at("/properties/providerRepositoryId/description").asText()).contains("十进制字符串");
-        assertThat(nested.at("/properties/base/description").asText()).contains("起始提交");
-        assertThat(nested.at("/properties/branch/description").asText()).contains("分支");
-        assertThatThrownBy(() -> callback.call("{\"repositories\":[{\"providerRepositoryId\":43}]}")).hasMessageContaining("providerRepositoryId 必须是十进制字符串");
-        assertThatThrownBy(() -> callback.call("{\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":7}]}")).hasMessageContaining("base 必须是字符串");
+        assertThat(nested.at("/properties/providerRepositoryId/description").asText())
+                .contains("decimal string");
+        assertThat(nested.at("/properties/base/description").asText()).contains("Base");
+        assertThat(nested.at("/properties/branch/description").asText()).contains("branch");
+        assertThatThrownBy(
+                        () -> callback.execute("{\"repositories\":[{\"providerRepositoryId\":43}]}"))
+                .hasMessageContaining("providerRepositoryId must be a decimal string");
+        assertThatThrownBy(
+                        () ->
+                                callback.execute(
+                                        "{\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":7}]}"))
+                .hasMessageContaining("base must be a string");
     }
 
     @Test
-    void prepareWorkspaceBindsNestedRepositoryArgumentsThroughTheRegistry() throws Exception {
+    void prepareWorkspaceBindsNestedRepositoryArgumentsThroughTheRegistry() {
         var current = workspace(11L, true);
         when(workspaces.require(7L, 11L)).thenReturn(current);
-        when(repositories.prepare(1L, 7L, current, 42L, "main", "task")).thenReturn(prepared("42", "READY", null));
+        when(repositories.prepare(1L, 7L, current, 42L, "main", "task"))
+                .thenReturn(prepared("42", "READY", null));
         var json = new ObjectMapper();
         var registry = new ToolRegistry(json);
         registry.register(tools);
-        var callback = registry.callbacks().stream().filter(item -> item.name().equals("prepare_workspace")).findFirst().orElseThrow();
-        var result = json.readTree(callback.call(
-            "{\"workspaceId\":\"11\",\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":\"main\",\"branch\":\"task\"}]}"));
-        assertThat(result.at("/ok").asBoolean()).isTrue();
-        assertThat(result.at("/repositories/0/providerRepositoryId").asText()).isEqualTo("42");
+        var callback =
+                registry.callbacks().stream()
+                        .filter(item -> item.name().equals("prepare_workspace"))
+                        .findFirst()
+                        .orElseThrow();
+
+        ToolOutput result =
+                callback.execute(
+                        "{\"workspaceId\":\"11\",\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":\"main\",\"branch\":\"task\"}]}");
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.text())
+                .contains("Prepared existing workspace 11", "repo 42", "state=READY", "path=42")
+                .doesNotContain("\"ok\"");
         verify(repositories).prepare(1L, 7L, current, 42L, "main", "task");
     }
 
@@ -93,13 +144,32 @@ class WorkspaceToolsTest {
     void createsIsolatedWorkspaceAndReportsPartialFailure() {
         var created = workspace(21L, false);
         when(workspaces.create(7L)).thenReturn(created);
-        when(repositories.prepare(1L, 7L, created, 42L, null, null)).thenReturn(prepared("42", "READY", null));
-        when(repositories.prepare(1L, 7L, created, 43L, "release", null)).thenReturn(prepared("43", "FAILED", "指定的基线不存在"));
-        var result = tools.prepareWorkspace(null, true, "隔离任务", specs(repository("42"), repository("43", "release", null)));
-        assertThat(result).containsEntry("workspaceId", "21").containsEntry("errorCode", "WORKSPACE_REPOSITORY_NOT_READY");
-        var items = (List<Map<String, Object>>) result.get("repositories");
-        assertThat(items.get(0)).containsEntry("state", "READY").containsEntry("head", "abc").containsEntry("baseCommit", "base");
-        assertThat(items.get(1)).containsEntry("state", "FAILED").containsEntry("error", "指定的基线不存在");
+        when(repositories.prepare(1L, 7L, created, 42L, null, null))
+                .thenReturn(prepared("42", "READY", null));
+        when(repositories.prepare(1L, 7L, created, 43L, "release", null))
+                .thenReturn(prepared("43", "FAILED", "指定的基线不存在"));
+
+        ToolOutput result =
+                tools.prepareWorkspace(
+                        null,
+                        true,
+                        "隔离任务",
+                        specs(repository("42"), repository("43", "release", null)));
+
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(result.errorCode()).isEqualTo("WORKSPACE_REPOSITORY_NOT_READY");
+        assertThat(result.text())
+                .contains(
+                        "WORKSPACE_REPOSITORY_NOT_READY",
+                        "Created and switched to workspace 21",
+                        "repo 42",
+                        "state=READY",
+                        "baseCommit=base",
+                        "head=abc",
+                        "branch=branch",
+                        "repo 43",
+                        "state=FAILED",
+                        "error=指定的基线不存在");
         verify(session).select(21L);
     }
 
@@ -108,14 +178,40 @@ class WorkspaceToolsTest {
         var current = workspace(11L, true);
         when(workspaces.require(7L, 11L)).thenReturn(current);
         when(workspaces.defaultWorkspace(7L)).thenReturn(current);
-        when(repositories.prepare(1L, 7L, current, 42L, "main", "task")).thenReturn(new WorkspaceRepositoryService.Preparation("42", "owner/repo", "42", "base", "head", "original", "READY", null, "复用已有工作树"));
-        for (String selected : new String[]{null, "11"}) {
-            var result = tools.prepareWorkspace(selected, false, null, specs(repository("42", "main", "task")));
-            assertThat(result).containsEntry("ok", true).containsEntry("workspaceId", "11");
-            assertThat(((List<Map<String, Object>>) result.get("repositories")).getFirst()).containsEntry("note", "复用已有工作树").containsEntry("head", "head").containsEntry("branch", "original");
+        when(repositories.prepare(1L, 7L, current, 42L, "main", "task"))
+                .thenReturn(
+                        new WorkspaceRepositoryService.Preparation(
+                                "42",
+                                "owner/repo",
+                                "42",
+                                "base",
+                                "head",
+                                "original",
+                                "READY",
+                                null,
+                                "复用已有工作树"));
+
+        for (String selected : new String[] {null, "11"}) {
+            ToolOutput result =
+                    tools.prepareWorkspace(selected, false, null, specs(repository("42", "main", "task")));
+            assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+            assertThat(result.text())
+                    .contains(
+                            "Prepared existing workspace 11",
+                            "path=42",
+                            "baseCommit=base",
+                            "head=head",
+                            "branch=original",
+                            "state=READY",
+                            "note=复用已有工作树")
+                    .doesNotContain("Created and switched");
         }
         when(session.workspaceId()).thenReturn(null);
-        assertThat(tools.prepareWorkspace(null, null, null, specs(repository("42", "main", "task")))).containsEntry("ok", true);
+        ToolOutput defaultResult =
+                tools.prepareWorkspace(null, null, null, specs(repository("42", "main", "task")));
+        assertThat(defaultResult.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(defaultResult.text())
+                .contains("Prepared existing workspace 11 (selection unchanged)");
         verify(workspaces, never()).create(anyLong());
         verify(session, never()).select(anyLong());
     }
@@ -125,9 +221,18 @@ class WorkspaceToolsTest {
         var created = workspace(21L, false);
         when(workspaces.create(7L)).thenReturn(created);
         when(session.ensure(21L)).thenThrow(new IllegalStateException("无法启动沙箱"));
-        var result = tools.prepareWorkspace(null, true, "隔离任务", specs(repository("42")));
-        assertThat(result).containsEntry("workspaceId", "21").containsEntry("errorCode", "WORKSPACE_ENVIRONMENT_FAILED");
-        assertThat(((List<Map<String, Object>>) result.get("repositories")).getFirst()).containsEntry("state", "NOT_STARTED");
+
+        ToolOutput result = tools.prepareWorkspace(null, true, "隔离任务", specs(repository("42")));
+
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(result.errorCode()).isEqualTo("WORKSPACE_ENVIRONMENT_FAILED");
+        assertThat(result.text())
+                .contains(
+                        "WORKSPACE_ENVIRONMENT_FAILED",
+                        "无法启动沙箱",
+                        "Workspace 21 (created, not selected)",
+                        "repo 42",
+                        "state=NOT_STARTED");
         verifyNoInteractions(repositories);
         verify(session, never()).select(anyLong());
     }
@@ -136,23 +241,78 @@ class WorkspaceToolsTest {
     void unexpectedErrorKeepsCompletedItemsAndStopsRemainingWork() {
         var created = workspace(21L, false);
         when(workspaces.create(7L)).thenReturn(created);
-        when(repositories.prepare(1L, 7L, created, 42L, null, null)).thenReturn(prepared("42", "READY", null));
-        when(repositories.prepare(1L, 7L, created, 43L, null, null)).thenThrow(new IllegalStateException("无法保存仓库准备记录"));
-        var result = tools.prepareWorkspace(null, true, "隔离任务", specs(repository("42"), repository("43"), repository("44")));
-        assertThat(result).containsEntry("errorCode", "WORKSPACE_REPOSITORY_PREPARATION_FAILED");
-        assertThat((List<Map<String, Object>>) result.get("repositories")).extracting(item -> item.get("state")).containsExactly("READY", "FAILED", "NOT_STARTED");
+        when(repositories.prepare(1L, 7L, created, 42L, null, null))
+                .thenReturn(prepared("42", "READY", null));
+        when(repositories.prepare(1L, 7L, created, 43L, null, null))
+                .thenThrow(new IllegalStateException("无法保存仓库准备记录"));
+
+        ToolOutput result =
+                tools.prepareWorkspace(
+                        null, true, "隔离任务", specs(repository("42"), repository("43"), repository("44")));
+
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(result.errorCode()).isEqualTo("WORKSPACE_REPOSITORY_PREPARATION_FAILED");
+        assertThat(result.text())
+                .contains(
+                        "WORKSPACE_REPOSITORY_PREPARATION_FAILED",
+                        "Created and switched to workspace 21",
+                        "repo 42: state=READY",
+                        "repo 43: state=FAILED",
+                        "repo 44: state=NOT_STARTED");
         verify(repositories, never()).prepare(1L, 7L, created, 44L, null, null);
     }
 
     @Test
-    void useWorkspaceRequiresProjectOwnershipAndDoesNotStartSandbox() {
-        when(workspaces.require(7L, 12L)).thenReturn(workspace(12L, false));
-        assertThat(tools.useWorkspace("12")).containsEntry("workspaceId", "12");
+    void useWorkspaceSelectsAndReturnsPreparedRepositoriesWithoutStartingSandbox() {
+        var target = workspace(12L, false);
+        when(workspaces.require(7L, 12L)).thenReturn(target);
+        when(repositories.list(7L, target))
+                .thenReturn(
+                        List.of(
+                                new WorkspaceRepositoryService.RepositoryView(
+                                        "42",
+                                        "owner/backend",
+                                        "42",
+                                        "qgents/ws-12-repo-42",
+                                        "1234567890abcdef1234567890abcdef12345678",
+                                        "READY",
+                                        true,
+                                        true),
+                                new WorkspaceRepositoryService.RepositoryView(
+                                        "43",
+                                        "owner/frontend",
+                                        "43",
+                                        "feat/ui",
+                                        "fedcba9876543210fedcba9876543210fedcba98",
+                                        "READY",
+                                        true,
+                                        true)));
+
+        ToolOutput result = tools.useWorkspace("12");
+
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.text())
+                .contains(
+                        "Selected workspace 12.",
+                        "Prepared repositories:",
+                        "path=42 (owner/backend), branch=qgents/ws-12-repo-42, head=1234567",
+                        "path=43 (owner/frontend), branch=feat/ui, head=fedcba9")
+                .doesNotContain("\"ok\"", "1234567890abcdef");
         verify(session).select(12L);
+        verify(session, never()).ensure();
         verify(session, never()).ensure(anyLong());
+
+        var emptyTarget = workspace(13L, true);
+        when(workspaces.require(7L, 13L)).thenReturn(emptyTarget);
+        when(repositories.list(7L, emptyTarget)).thenReturn(List.of());
+        ToolOutput emptyResult = tools.useWorkspace("13");
+        assertThat(emptyResult.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(emptyResult.text())
+                .contains("Selected workspace 13 (default).", "Prepared repositories: none");
     }
 
-    private static List<WorkspaceTools.RepositorySpec> specs(WorkspaceTools.RepositorySpec... specifications) {
+    private static List<WorkspaceTools.RepositorySpec> specs(
+            WorkspaceTools.RepositorySpec... specifications) {
         return java.util.Arrays.asList(specifications);
     }
 
@@ -165,7 +325,8 @@ class WorkspaceToolsTest {
     }
 
     private WorkspaceRepositoryService.Preparation prepared(String id, String state, String error) {
-        return new WorkspaceRepositoryService.Preparation(id, "owner/repo", id, "base", "abc", "branch", state, error, null);
+        return new WorkspaceRepositoryService.Preparation(
+                id, "owner/repo", id, "base", "abc", "branch", state, error, null);
     }
 
     private WorkspaceEntity workspace(Long id, boolean isDefault) {

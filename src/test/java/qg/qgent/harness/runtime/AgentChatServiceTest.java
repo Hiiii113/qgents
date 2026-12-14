@@ -1654,13 +1654,13 @@ class AgentChatServiceTest {
                                 workspace.getId(),
                                 java.util.UUID.randomUUID(),
                                 WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
                     workspacesByRun.put(runId, invocation.getArgument(0));
                     codeCalls.countDown();
                     await(releaseCodeCalls);
-                    return qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found");
+                    return qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found");
                 });
 
         var future =
@@ -1731,11 +1731,11 @@ class AgentChatServiceTest {
                                 invocation.getArgument(2),
                                 java.util.UUID.randomUUID(),
                                 "workspaces/" + java.util.UUID.randomUUID()));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
                     locations.put(runId, new CodeLocation(invocation.getArgument(0), invocation.getArgument(1)));
-                    return qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found");
+                    return qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found");
                 });
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "分别处理两个工作区");
@@ -2258,8 +2258,8 @@ class AgentChatServiceTest {
                                 workspace.getId(),
                                 java.util.UUID.randomUUID(),
                                 WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt()))
-                .thenReturn(qg.qgent.harness.tool.ToolResult.error("FILE_NOT_FOUND", "not found"));
+        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenReturn(qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
         org.mockito.Mockito.doAnswer(
                         invocation -> {
                             AgentRunEntity child =
@@ -2550,8 +2550,19 @@ class AgentChatServiceTest {
         var agentMemories = mock(AgentMemoryService.class);
         when(agentMemories.view(any(), any())).thenReturn("# 你的分工");
         var plans = qg.qgent.support.TestPlans.empty();
+        var workspaceRepos = mock(WorkspaceRepositoryService.class);
         BriefingService briefing =
-                new BriefingService(groups, history, skills, memories, groupMemory, agentMemories, plans);
+                new BriefingService(
+                        groups,
+                        history,
+                        skills,
+                        memories,
+                        groupMemory,
+                        agentMemories,
+                        plans,
+                        workspaces,
+                        workspaceRepos,
+                        java.time.Clock.systemUTC());
         AgentEntity agent = new AgentEntity();
         agent.setId(agentId);
         agent.setProjectId(project);
@@ -2568,7 +2579,7 @@ class AgentChatServiceTest {
                         github,
                         mock(SandboxCommands.class),
                         workspaces,
-                        mock(WorkspaceRepositoryService.class),
+                        workspaceRepos,
                         loop,
                         new ObjectMapper(),
                         briefing,

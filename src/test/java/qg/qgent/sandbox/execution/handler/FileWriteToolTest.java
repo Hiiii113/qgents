@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.execution.handler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -12,7 +13,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
@@ -20,19 +21,16 @@ class FileWriteToolTest {
     @TempDir Path repository;
 
     @Test
-    void writesOnlyWhenExpectedHashMatches() throws Exception {
+    void overwritesExistingFileDirectlyWithoutVersionHash() throws Exception {
         Path file = repository.resolve("example.txt");
         Files.writeString(file, "旧内容", StandardCharsets.UTF_8);
         FileWriteTool tool = tool();
-        String expectedHash = FileReadTool.sha256(Files.readAllBytes(file));
 
-        ToolResult result =
-            tool.write(repository, "example.txt", expectedHash, "新内容", "replace");
+        ToolOutput result = tool.write(repository, "example.txt", "新内容");
 
+        assertTrue(result.isOk());
         assertEquals("新内容", Files.readString(file));
-        assertEquals(
-            FileReadTool.sha256("新内容".getBytes(StandardCharsets.UTF_8)), result.get("sha256"));
-        assertEquals(true, result.get("changed"));
+        assertTrue(result.text().contains("Wrote example.txt"));
     }
 
     @Test
@@ -40,41 +38,34 @@ class FileWriteToolTest {
         Path file = repository.resolve("example.txt");
         Files.writeString(file, "原内容", StandardCharsets.UTF_8);
         FileWriteTool tool = tool();
-        String expectedHash = FileReadTool.sha256(Files.readAllBytes(file));
 
-        ToolResult result =
-            tool.write(repository, "example.txt", expectedHash, "原内容", "replace");
+        ToolOutput result = tool.write(repository, "example.txt", "原内容");
 
-        assertEquals(false, result.get("changed"));
+        assertTrue(result.isOk());
+        assertTrue(result.text().contains("No changes to example.txt"));
     }
 
     @Test
-    void createsEmptyNewFileReportsChanged() throws Exception {
+    void createsEmptyNewFileAndReportsCreated() throws Exception {
         FileWriteTool tool = tool();
 
-        ToolResult result =
-            tool.write(repository, "empty.txt", FileReadTool.sha256(new byte[0]), "", "create");
+        ToolOutput result = tool.write(repository, "empty.txt", "");
 
-        // 新建空文件：previous 与 next 都为空字节数组，但存在性已变化，必须记为真实变更
+        assertTrue(result.isOk());
         assertTrue(Files.exists(repository.resolve("empty.txt")));
         assertEquals(0, Files.size(repository.resolve("empty.txt")));
-        assertEquals(true, result.get("changed"));
+        assertTrue(result.text().contains("Created empty.txt"));
     }
 
     @Test
     void createsMissingParentDirectories() throws Exception {
         FileWriteTool tool = tool();
 
-        ToolResult result =
-            tool.write(
-                repository,
-                "src/main/App.java",
-                FileReadTool.sha256(new byte[0]),
-                "class App {}",
-                "create");
+        ToolOutput result = tool.write(repository, "src/main/App.java", "class App {}");
 
+        assertTrue(result.isOk());
         assertEquals("class App {}", Files.readString(repository.resolve("src/main/App.java")));
-        assertEquals(true, result.get("changed"));
+        assertTrue(result.text().contains("Created src/main/App.java"));
     }
 
     @Test
@@ -92,32 +83,23 @@ class FileWriteToolTest {
         SandboxException error =
             assertThrows(
                 SandboxException.class,
-                () ->
-                    tool.write(
-                        repository,
-                        "linked/escape.txt",
-                        FileReadTool.sha256(new byte[0]),
-                        "must not escape",
-                        "replace"));
+                () -> tool.write(repository, "linked/escape.txt", "must not escape"));
 
         assertEquals("TOOL_PATH_INVALID", error.getCode());
-        org.junit.jupiter.api.Assertions.assertFalse(Files.exists(outside.resolve("escape.txt")));
+        assertFalse(Files.exists(outside.resolve("escape.txt")));
     }
 
     @Test
-    void rejectsWriteWhenFileChanged() throws Exception {
-        Files.writeString(repository.resolve("example.txt"), "已经变化", StandardCharsets.UTF_8);
+    void rejectsOverwritingNonUtf8ExistingFile() throws Exception {
+        Path file = repository.resolve("binary.dat");
+        Files.write(file, new byte[] {(byte) 0xFF, (byte) 0xFE});
         FileWriteTool tool = tool();
 
-        assertThrows(
-            SandboxException.class,
-            () ->
-                tool.write(
-                    repository,
-                    "example.txt",
-                    FileReadTool.sha256("旧内容".getBytes(StandardCharsets.UTF_8)),
-                    "新内容",
-                    "replace"));
+        SandboxException error =
+            assertThrows(SandboxException.class, () -> tool.write(repository, "binary.dat", "text"));
+
+        assertEquals("TOOL_PATH_INVALID", error.getCode());
+        assertEquals(2, Files.size(file));
     }
 
     @Test
@@ -134,12 +116,7 @@ class FileWriteToolTest {
             file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
         FileWriteTool tool = tool();
 
-        tool.write(
-            repository,
-            "example.txt",
-            FileReadTool.sha256(Files.readAllBytes(file)),
-            "new",
-            "replace");
+        tool.write(repository, "example.txt", "new");
 
         assertEquals(10001L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
         assertEquals(10001L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());
@@ -162,12 +139,7 @@ class FileWriteToolTest {
         properties.setContainerUser("0:0");
         FileWriteTool tool = tool(properties);
 
-        tool.write(
-            repository,
-            "example.txt",
-            FileReadTool.sha256(Files.readAllBytes(file)),
-            "new",
-            "replace");
+        tool.write(repository, "example.txt", "new");
 
         assertEquals(0L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
         assertEquals(0L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());

@@ -70,7 +70,8 @@ import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.MemoryDocument;
@@ -121,14 +122,16 @@ class ToolOutputBoundaryFlowTest {
                     "c-plan",
                     "update_plan",
                     "{\"steps\":[{\"content\":\"核对输出边界\",\"status\":\"in_progress\"}]}");
-                case 3 -> toolCall("c-legacy-ok", "read_file", "{\"path\":\"src/App.java\"}");
-                case 4 -> toolCall("c-legacy-err", "read_file", "{\"path\":\"missing.java\"}");
+                case 3 -> toolCall("c-read-ok", "read_file", "{\"path\":\"src/App.java\"}");
+                case 4 -> toolCall("c-read-err", "read_file", "{\"path\":\"missing.java\"}");
+                case 5 -> toolCall("c-legacy-ok", "legacy_probe", "{\"mode\":\"ok\"}");
+                case 6 -> toolCall("c-legacy-err", "legacy_probe", "{\"mode\":\"fail\"}");
                 default -> reply("全部核对完成");
             };
         });
 
         AgentChatService.Outcome outcome =
-            fx.chatService.runTask(fx.topicTask(), "核对记忆、计划与未迁移文件工具");
+            fx.chatService.runTask(fx.topicTask(), "核对记忆、计划、文件工具与未迁移工具");
 
         assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
 
@@ -137,10 +140,16 @@ class ToolOutputBoundaryFlowTest {
         assertThat(memResponse).isEqualTo("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}");
         String planResponse = lastToolResponse(requests.get(2));
         assertThat(planResponse).contains("Updated plan", "revision 1", "0/1 completed").doesNotContain("\"ok\"");
-        String legacyOkResponse = lastToolResponse(requests.get(3));
-        assertThat(legacyOkResponse).contains("\"ok\":true", "src/App.java");
-        String legacyErrResponse = lastToolResponse(requests.get(4));
-        assertThat(legacyErrResponse).contains("\"ok\":false", "FILE_NOT_FOUND");
+        String readOkResponse = lastToolResponse(requests.get(3));
+        assertThat(readOkResponse).isEqualTo("class App {}\n").doesNotContain("\"ok\"");
+        String readErrResponse = lastToolResponse(requests.get(4));
+        assertThat(readErrResponse)
+            .isEqualTo("Error [TOOL_PATH_INVALID]: File not found")
+            .doesNotContain("\"ok\"");
+        String legacyOkResponse = lastToolResponse(requests.get(5));
+        assertThat(legacyOkResponse).contains("\"ok\":true", "probe");
+        String legacyErrResponse = lastToolResponse(requests.get(6));
+        assertThat(legacyErrResponse).contains("\"ok\":false", "LEGACY_FAIL");
 
         // Compare recorded agent_run_tools rows:
         assertThat(fx.toolRows)
@@ -148,8 +157,10 @@ class ToolOutputBoundaryFlowTest {
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("c-mem", "ok", null),
                 org.assertj.core.groups.Tuple.tuple("c-plan", "ok", null),
+                org.assertj.core.groups.Tuple.tuple("c-read-ok", "ok", null),
+                org.assertj.core.groups.Tuple.tuple("c-read-err", "failed", "TOOL_PATH_INVALID"),
                 org.assertj.core.groups.Tuple.tuple("c-legacy-ok", "ok", null),
-                org.assertj.core.groups.Tuple.tuple("c-legacy-err", "failed", "FILE_NOT_FOUND"));
+                org.assertj.core.groups.Tuple.tuple("c-legacy-err", "failed", "LEGACY_FAIL"));
 
         // Verify DB-recovered active snapshot keeps plan adoption & step statuses intact.
         AgentRunEntity root = fx.runStore.get(outcome.runId());
@@ -164,7 +175,9 @@ class ToolOutputBoundaryFlowTest {
                 org.assertj.core.groups.Tuple.tuple("读取项目记忆", ExecutionStepStatus.SUCCEEDED),
                 org.assertj.core.groups.Tuple.tuple("更新计划", ExecutionStepStatus.SUCCEEDED),
                 org.assertj.core.groups.Tuple.tuple("读取文件 App.java", ExecutionStepStatus.SUCCEEDED),
-                org.assertj.core.groups.Tuple.tuple("读取文件 missing.java", ExecutionStepStatus.FAILED));
+                org.assertj.core.groups.Tuple.tuple("读取文件 missing.java", ExecutionStepStatus.FAILED),
+                org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.SUCCEEDED),
+                org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.FAILED));
     }
 
     @Test
@@ -603,16 +616,26 @@ class ToolOutputBoundaryFlowTest {
             BriefingService briefing =
                 new BriefingService(topics, history, skills, projectMemory, topicMemory, agentMemory, planService);
 
-            // Legacy unmigrated ToolResult tool (CodingTools -> SandboxFiles)
+            // Migrated plain-text ToolOutput coding tool (CodingTools -> SandboxFiles)
             SandboxFiles files = mock(SandboxFiles.class);
-            ToolResult legacyOk = ToolResult.ok();
-            legacyOk.put("path", "src/App.java");
-            legacyOk.put("sha256", "abc123");
-            legacyOk.put("content", "class App {}");
-            when(files.readFile(eq(defaultWorkspaceId), eq("src/App.java"), anyInt(), anyInt()))
-                .thenReturn(legacyOk);
-            when(files.readFile(eq(defaultWorkspaceId), eq("missing.java"), anyInt(), anyInt()))
-                .thenReturn(ToolResult.error("FILE_NOT_FOUND", "文件不存在"));
+            when(files.readFile(eq(defaultWorkspaceId), eq("src/App.java"), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.ok("class App {}\n"));
+            when(files.readFile(eq(defaultWorkspaceId), eq("missing.java"), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+
+            // Synthetic unmigrated legacy JSON ToolCallback to verify backward compatibility
+            McpToolCallbacks mcp = mock(McpToolCallbacks.class);
+            ToolCallback legacyProbe =
+                new ToolCallback(
+                    "legacy_probe",
+                    "Legacy JSON probe",
+                    "{}",
+                    false,
+                    args ->
+                        args.contains("fail")
+                            ? "{\"ok\":false,\"errorCode\":\"LEGACY_FAIL\",\"error\":\"failed\"}"
+                            : "{\"ok\":true,\"data\":\"probe\"}");
+            when(mcp.forRun(any(), any(), any())).thenReturn(List.of(legacyProbe));
 
             this.chatService =
                 new AgentChatService(
@@ -637,7 +660,7 @@ class ToolOutputBoundaryFlowTest {
                     agentService,
                     mock(AgentApplicationService.class),
                     access,
-                    mock(McpToolCallbacks.class),
+                    mcp,
                     childExecutor,
                     4,
                     HarnessMetrics.noop(),
