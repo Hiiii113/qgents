@@ -9,7 +9,7 @@ import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
 import qg.qgent.harness.model.ModelMessage.ToolResponse;
 import qg.qgent.harness.tool.ToolCallback;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 
 import java.util.ArrayList;
@@ -174,37 +174,42 @@ final class ToolCallExecutor {
             if (callback == null) {
                 outcome = "unknown";
                 errorCode = "TOOL_NOT_FOUND";
-                result = error(errorCode, "本轮没有工具：" + call.name());
+                result = ToolOutput.error(errorCode, "Unknown tool: " + call.name()).text();
             } else {
                 try {
-                    result =
+                    ToolOutput output =
                         SandboxExecutionContext.within(
-                            runId, call.id(), () -> callback.call(call.arguments()));
-                    JsonNode node = parseJson(result);
-                    Boolean ok = extractOk(node);
-                    if (Boolean.TRUE.equals(ok)) {
-                        state = AgentRunToolEntity.STATE_OK;
-                        errorCode = null;
-                        outcome = "ok";
-                    } else if (ok == null) {
-                        state = AgentRunToolEntity.STATE_DONE;
-                        errorCode = null;
-                        outcome = "ok";
-                    } else if (stopped(cancelled)) {
-                        state = AgentRunToolEntity.STATE_CANCELLED;
-                        errorCode = null;
-                        outcome = "cancelled";
-                    } else {
-                        state = AgentRunToolEntity.STATE_FAILED;
-                        errorCode = extractErrorCode(node);
-                        outcome = "error";
+                            runId, call.id(), () -> invokeCallback(callback, call.arguments()));
+                    result = output.text();
+                    switch (output.status()) {
+                        case OK -> {
+                            state = AgentRunToolEntity.STATE_OK;
+                            errorCode = null;
+                            outcome = "ok";
+                        }
+                        case DONE -> {
+                            state = AgentRunToolEntity.STATE_DONE;
+                            errorCode = null;
+                            outcome = "ok";
+                        }
+                        case FAILED -> {
+                            if (stopped(cancelled)) {
+                                state = AgentRunToolEntity.STATE_CANCELLED;
+                                errorCode = null;
+                                outcome = "cancelled";
+                            } else {
+                                state = AgentRunToolEntity.STATE_FAILED;
+                                errorCode = output.errorCode();
+                                outcome = "error";
+                            }
+                        }
                     }
                 } catch (RuntimeException exception) {
                     if (stopped(cancelled)) {
                         state = AgentRunToolEntity.STATE_CANCELLED;
                         errorCode = null;
                         outcome = "cancelled";
-                        result = error("RUN_CANCELLED", "Agent 运行已取消");
+                        result = ToolOutput.error("RUN_CANCELLED", "Agent run cancelled").text();
                     } else {
                         state = AgentRunToolEntity.STATE_FAILED;
                         outcome = "error";
@@ -215,12 +220,11 @@ final class ToolCallExecutor {
                                 : exception instanceof IllegalArgumentException
                                     ? "INVALID_ARGUMENT"
                                     : "TOOL_FAILED";
-                        result =
-                            error(
-                                errorCode,
-                                exception.getMessage() == null
-                                    ? "工具执行失败"
-                                    : exception.getMessage());
+                        String message =
+                            exception.getMessage() == null || exception.getMessage().isBlank()
+                                ? "Tool execution failed"
+                                : exception.getMessage();
+                        result = ToolOutput.error(errorCode, message).text();
                     }
                 }
             }
@@ -232,6 +236,22 @@ final class ToolCallExecutor {
             sink.toolFinished(call.id(), call.name(), state, errorCode, result);
         }
         return new ToolResponse(call.id(), call.name(), result);
+    }
+
+    private ToolOutput invokeCallback(ToolCallback callback, String arguments) {
+        if (callback.structured()) {
+            return callback.execute(arguments);
+        }
+        String raw = callback.call(arguments);
+        JsonNode node = parseJson(raw);
+        Boolean ok = extractOk(node);
+        if (Boolean.TRUE.equals(ok)) {
+            return ToolOutput.ok(raw);
+        }
+        if (Boolean.FALSE.equals(ok)) {
+            return ToolOutput.errorRaw(extractErrorCode(node), raw);
+        }
+        return ToolOutput.done(raw);
     }
 
     private JsonNode parseJson(String result) {
@@ -256,14 +276,6 @@ final class ToolCallExecutor {
         if (code == null || !code.isTextual()) return null;
         String value = code.textValue().strip();
         return value.isEmpty() ? null : value;
-    }
-
-    private String error(String code, String message) {
-        try {
-            return json.writeValueAsString(ToolResult.error(code, message));
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("无法编码工具结果", exception);
-        }
     }
 
     private static boolean parallel(

@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import qg.qgent.attachment.service.AttachmentKind;
@@ -21,6 +20,7 @@ import qg.qgent.attachment.service.AttachmentService.AttachmentImage;
 import qg.qgent.attachment.service.AttachmentService.AttachmentPreviewMetadata;
 import qg.qgent.attachment.service.AttachmentService.AttachmentTextChunk;
 import qg.qgent.common.web.ApiException;
+import qg.qgent.harness.tool.ToolOutput;
 
 class ReadAttachmentToolTest {
     private final AttachmentService attachments = mock(AttachmentService.class);
@@ -34,22 +34,19 @@ class ReadAttachmentToolTest {
                             staged.add(new Staged(attachmentId, fileName, imageUri)));
 
     @Test
-    void textAttachmentReturnsChunkWithContinuationCursor() {
+    void textAttachmentReturnsPlainTextChunkWithExecutableContinuationCursor() {
         when(attachments.previewMetadata(1L, 2L, 9L))
                 .thenReturn(new AttachmentPreviewMetadata(AttachmentKind.TEXT, 100L));
         when(attachments.readTextChunk(1L, 2L, 9L, 0L, ReadAttachmentTool.TEXT_CHUNK_BYTES))
                 .thenReturn(
-                        new AttachmentTextChunk("notes.txt", "text/plain", 100L, 0L, "hello", 5L));
+                        new AttachmentTextChunk("notes.txt", "text/plain", 100L, 0L, "hello\n中文原文", 5L));
 
-        Map<String, Object> result = tool.readAttachment("9", null);
+        ToolOutput result = tool.readAttachment("9", null);
 
-        assertThat(result)
-                .containsEntry("ok", true)
-                .containsEntry("fileName", "notes.txt")
-                .containsEntry("content", "hello")
-                .containsEntry("offset", 0L)
-                .containsEntry("nextOffset", 5L)
-                .containsEntry("hasMore", true);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("Attachment 9", "notes.txt", "text/plain", "100 bytes", "offset 0..5", "truncated", "offset=5", "hello\n中文原文")
+                .doesNotContain("\"ok\"", "null");
     }
 
     @Test
@@ -60,19 +57,18 @@ class ReadAttachmentToolTest {
         when(attachments.readImage(1L, 2L, 9L))
                 .thenReturn(new AttachmentImage("photo.png", "image/png", bytes));
 
-        Map<String, Object> result = tool.readAttachment("9", null);
+        ToolOutput result = tool.readAttachment("9", null);
 
-        assertThat(result)
-                .containsEntry("ok", true)
-                .containsEntry("imagePrepared", true)
-                .doesNotContainKey("content");
+        String expectedBase64 = Base64.getEncoder().encodeToString(bytes);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("9", "photo.png", "image/png", "next model turn")
+                .doesNotContain(expectedBase64, "\"ok\"");
         assertThat(staged).hasSize(1);
         assertThat(staged.getFirst().attachmentId()).isEqualTo("9");
         assertThat(staged.getFirst().fileName()).isEqualTo("photo.png");
         assertThat(staged.getFirst().imageUri().toString())
-                .isEqualTo(
-                        "data:image/png;base64,"
-                                + Base64.getEncoder().encodeToString(bytes));
+                .isEqualTo("data:image/png;base64," + expectedBase64);
     }
 
     @Test
@@ -105,7 +101,7 @@ class ReadAttachmentToolTest {
     }
 
     @Test
-    void offsetIsPassedThroughForContinuation() {
+    void offsetIsPassedThroughAndOmitsContinuationAtEndOfFile() {
         when(attachments.previewMetadata(1L, 2L, 9L))
                 .thenReturn(new AttachmentPreviewMetadata(AttachmentKind.CODE, 100L));
         when(attachments.readTextChunk(1L, 2L, 9L, 5L, ReadAttachmentTool.TEXT_CHUNK_BYTES))
@@ -113,10 +109,12 @@ class ReadAttachmentToolTest {
                         new AttachmentTextChunk(
                                 "Main.java", "text/x-java", 100L, 5L, "tail", null));
 
-        Map<String, Object> result = tool.readAttachment("9", 5L);
+        ToolOutput result = tool.readAttachment("9", 5L);
 
-        assertThat(result).containsEntry("content", "tail").containsEntry("hasMore", false);
-        assertThat(result.get("nextOffset")).isNull();
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("Attachment 9", "Main.java", "offset 5..end", "tail")
+                .doesNotContain("truncated", "nextOffset", "null");
         verify(attachments).readTextChunk(1L, 2L, 9L, 5L, ReadAttachmentTool.TEXT_CHUNK_BYTES);
     }
 

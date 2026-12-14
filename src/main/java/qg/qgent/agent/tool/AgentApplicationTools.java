@@ -8,12 +8,10 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -42,17 +40,17 @@ public class AgentApplicationTools {
     @Tool(
         name = "submit_agent_application",
         description =
-            "帮当前用户向项目管理员申请创建自定义 Agent。"
-                + "先根据对话整理名称、职责描述和系统提示词，向用户确认后再提交；头像 URL 可省略。"
-                + "提交后用普通文本把名称、职责和系统提示词摘要告诉用户，说明申请待项目管理员审批，"
-                + "通过后才能邀请加入 Topic；管理员 @你 表示同意或拒绝时再审批。")
-    public ToolResult submitAgentApplication(
-        @ToolParam(description = "Agent 名称，最多 120 字符") String name,
-        @ToolParam(description = "Agent 职责描述，可省略", required = false) String description,
-        @ToolParam(description = "Agent 系统提示词，说明它的身份、职责和协作方式") String systemPrompt,
-        @ToolParam(description = "可选头像 URL；没有就省略", required = false) String avatarUrl) {
+            "Submit a custom Agent application for project admin approval. "
+                + "Confirm name, description, and systemPrompt with the user first (avatarUrl optional). "
+                + "After submitting, summarize the details for the user and note it stays pending until a project admin approves.")
+    public ToolOutput submitAgentApplication(
+        @ToolParam(description = "Agent name (max 120 chars)") String name,
+        @ToolParam(description = "Optional role description", required = false) String description,
+        @ToolParam(description = "Agent system prompt defining identity, responsibilities, and collaboration style")
+        String systemPrompt,
+        @ToolParam(description = "Optional avatar URL", required = false) String avatarUrl) {
         if (name == null || name.isBlank() || systemPrompt == null || systemPrompt.isBlank()) {
-            return ToolResult.error("INVALID_ARGUMENT", "name 和 systemPrompt 不能为空");
+            return ToolOutput.error("INVALID_ARGUMENT", "name and systemPrompt must not be blank");
         }
         return call(() -> {
             AgentApplicationRequest request = new AgentApplicationRequest();
@@ -61,10 +59,12 @@ public class AgentApplicationTools {
             request.setSystemPrompt(systemPrompt);
             request.setAvatarUrl(avatarUrl == null || avatarUrl.isBlank() ? null : avatarUrl);
             AgentEntity application = applications.apply(actor, projectId, request);
-            ToolResult result = ToolResult.ok();
-            result.put("applicationId", application.getId().toString());
-            result.put("status", application.getStatus());
-            return result;
+            return ToolOutput.ok(
+                "Submitted agent application (applicationId="
+                    + application.getId()
+                    + ", status="
+                    + application.getStatus()
+                    + ").");
         });
     }
 
@@ -77,17 +77,35 @@ public class AgentApplicationTools {
     @Tool(
         name = "list_pending_agent_applications",
         description =
-            "取出本项目全部待审批的自定义 Agent 申请，每项含 applicationId、名称、职责和系统提示词摘要。"
-                + "提示词超过 400 字时截断并标 systemPromptTruncated。"
-                + "在项目默认 Topic用普通文本 @项目管理员，说明名称、职责和提示词摘要并问是否同意；"
-                + "不要声称申请已经生效。")
-    public ToolResult listPendingAgentApplications() {
+            "List all pending custom Agent applications in this project (applicationId, name, description, and systemPrompt excerpt truncated at 400 chars). "
+                + "Use this to present pending applications to project admins in the default Topic; do not claim approval before approving.")
+    public ToolOutput listPendingAgentApplications() {
         return call(() -> {
             List<AgentEntity> pending = applications.pendingApplications(actor, projectId);
-            ToolResult result = ToolResult.ok();
-            result.put(
-                "applications", pending.stream().map(AgentApplicationTools::summary).toList());
-            return result;
+            if (pending.isEmpty()) {
+                return ToolOutput.ok("No pending agent applications.");
+            }
+            StringBuilder out = new StringBuilder();
+            out.append("Pending agent applications (").append(pending.size()).append("):");
+            for (AgentEntity application : pending) {
+                out.append("\n- applicationId=")
+                    .append(application.getId())
+                    .append(" name=")
+                    .append(application.getName());
+                if (application.getDescription() != null && !application.getDescription().isBlank()) {
+                    out.append("\n  description: ").append(application.getDescription());
+                }
+                String systemPrompt =
+                    application.getSystemPrompt() == null ? "" : application.getSystemPrompt();
+                if (!systemPrompt.isEmpty()) {
+                    boolean truncated = systemPrompt.length() > MAX_SYSTEM_PROMPT_CHARS;
+                    out.append("\n  systemPrompt: ").append(excerpt(systemPrompt));
+                    if (truncated) {
+                        out.append(" [truncated]");
+                    }
+                }
+            }
+            return ToolOutput.ok(out.toString());
         });
     }
 
@@ -97,18 +115,19 @@ public class AgentApplicationTools {
     @Tool(
         name = "approve_agent_application",
         description =
-            "项目管理员 @你 表示同意某条待审批申请后审批通过。"
-                + "传入该申请的 applicationId；服务端核验真实发送者的项目管理员身份与申请状态，"
-                + "失败时如实说明审批未生效。")
-    public ToolResult approveAgentApplication(
-        @ToolParam(description = "待审批申请的 applicationId，来自 list_pending_agent_applications")
+            "Approve a pending custom Agent application after a project admin explicitly agrees. "
+                + "Server verifies admin permission and application status.")
+    public ToolOutput approveAgentApplication(
+        @ToolParam(description = "Pending applicationId from list_pending_agent_applications")
         String applicationId) {
         return call(() -> {
             AgentEntity agent = applications.approve(actor, projectId, parseId(applicationId));
-            ToolResult result = ToolResult.ok();
-            result.put("applicationId", agent.getId().toString());
-            result.put("status", agent.getStatus());
-            return result;
+            return ToolOutput.ok(
+                "Approved agent application (applicationId="
+                    + agent.getId()
+                    + ", status="
+                    + agent.getStatus()
+                    + ").");
         });
     }
 
@@ -117,28 +136,21 @@ public class AgentApplicationTools {
      */
     @Tool(
         name = "reject_agent_application",
-        description = "项目管理员 @你 表示拒绝某条待审批申请后拒绝该申请。" + "传入该申请的 applicationId；服务端同样核验真实管理员与申请状态。")
-    public ToolResult rejectAgentApplication(
-        @ToolParam(description = "待审批申请的 applicationId，来自 list_pending_agent_applications")
+        description =
+            "Reject a pending custom Agent application after a project admin explicitly declines. "
+                + "Server verifies admin permission and application status.")
+    public ToolOutput rejectAgentApplication(
+        @ToolParam(description = "Pending applicationId from list_pending_agent_applications")
         String applicationId) {
         return call(() -> {
             AgentEntity agent = applications.reject(actor, projectId, parseId(applicationId));
-            ToolResult result = ToolResult.ok();
-            result.put("applicationId", agent.getId().toString());
-            result.put("status", agent.getStatus());
-            return result;
+            return ToolOutput.ok(
+                "Rejected agent application (applicationId="
+                    + agent.getId()
+                    + ", status="
+                    + agent.getStatus()
+                    + ").");
         });
-    }
-
-    private static Map<String, Object> summary(AgentEntity application) {
-        String systemPrompt = application.getSystemPrompt() == null ? "" : application.getSystemPrompt();
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put("applicationId", application.getId().toString());
-        item.put("name", application.getName());
-        item.put("description", application.getDescription() == null ? "" : application.getDescription());
-        item.put("systemPrompt", excerpt(systemPrompt));
-        item.put("systemPromptTruncated", systemPrompt.length() > MAX_SYSTEM_PROMPT_CHARS);
-        return item;
     }
 
     private static String excerpt(String systemPrompt) {
@@ -152,11 +164,12 @@ public class AgentApplicationTools {
             return Long.valueOf(value);
         } catch (NumberFormatException exception) {
             throw new ApiException(
-                HttpStatus.BAD_REQUEST, "AGENT_APPLICATION_ID_INVALID", "申请 ID 无效");
+                HttpStatus.BAD_REQUEST, "AGENT_APPLICATION_ID_INVALID", "Invalid applicationId");
         }
     }
 
-    private ToolResult call(Supplier<ToolResult> action) {
-        return ToolErrors.call("AGENT_APPLICATION_UNAVAILABLE", "Agent 申请操作失败", action);
+    private ToolOutput call(Supplier<ToolOutput> action) {
+        return ToolErrors.execute(
+            "AGENT_APPLICATION_UNAVAILABLE", "Agent application operation failed", action);
     }
 }

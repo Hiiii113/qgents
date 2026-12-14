@@ -6,9 +6,8 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
-
 
 /** 当前会话的历史检索。 */
 public final class ChatHistorySearchTool {
@@ -25,36 +24,38 @@ public final class ChatHistorySearchTool {
     }
 
     @ParallelTool
-    @Tool(name = "search_chat_history", description = "按非空关键词检索当前会话聊天记录；按 limit 返回摘要（每条 200 字），全文用 read_chat_message；truncated 为 true 表示命中超过 limit 未全部返回。")
-    public ToolResult searchChatHistory(
-        @ToolParam(description = "非空检索关键词") String query,
-        @ToolParam(description = "最大命中数，默认 10、最多 50", required = false) Integer limit) {
-        if (query == null || query.isBlank())
-            return ToolResult.error("CHAT_HISTORY_QUERY_REQUIRED", "search_chat_history 需要非空 query");
-        return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天记录检索失败", () -> {
-            Long source = topicId;
+    @Tool(
+        name = "search_chat_history",
+        description =
+            "Search messages in the current conversation by keyword. "
+                + "Returns excerpts (up to 200 chars each); call read_chat_message with messageId for full text.")
+    public ToolOutput searchChatHistory(
+        @ToolParam(description = "Non-blank search keyword") String query,
+        @ToolParam(description = "Max results (default 10, max 50)", required = false) Integer limit) {
+        if (query == null || query.isBlank()) {
+            return ToolOutput.error("CHAT_HISTORY_QUERY_REQUIRED", "query must not be blank");
+        }
+        return ToolErrors.execute("CHAT_HISTORY_UNAVAILABLE", "Failed to search chat history", () -> {
             int count = Math.max(1, Math.min(limit == null ? 10 : limit, 50));
             ChatHistoryService.SearchResult search =
-                history.searchChatHistory(actor, projectId, source, query, count);
-            ToolResult result = ToolResult.ok();
-            result.put("topic", source.toString());
-            result.put("messages", ChatToolOutput.digest(search.messages(), count));
-            if (search.truncated()) result.put("truncated", true);
-            return result;
+                history.searchChatHistory(actor, projectId, topicId, query, count);
+            return ToolOutput.ok(
+                ChatToolOutput.formatSearch(topicId, search.messages(), count, search.truncated()));
         });
     }
 
     @ParallelTool
-    @Tool(name = "read_chat_message", description = "按消息 ID 读取当前会话的全文及 replyToId。")
-    public ToolResult readChatMessage(
-        @ToolParam(description = "消息 ID，来自上下文、检索结果或 replyToId") String messageId) {
-        return ToolErrors.call("CHAT_HISTORY_UNAVAILABLE", "聊天消息读取失败", () -> {
-            Long id = parseId(messageId, "MESSAGE_ID_INVALID", "messageId 必须是消息 ID");
-            Long source = topicId;
-            ToolResult result = ToolResult.ok();
-            result.put("topic", source.toString());
-            result.put("message", history.readChatMessage(actor, projectId, source, id));
-            return result;
+    @Tool(
+        name = "read_chat_message",
+        description =
+            "Read the full text, replyToId, and attachment reference of a message in the current conversation by messageId.")
+    public ToolOutput readChatMessage(
+        @ToolParam(description = "Message ID from context, search_chat_history, or replyToId")
+        String messageId) {
+        return ToolErrors.execute("CHAT_HISTORY_UNAVAILABLE", "Failed to read chat message", () -> {
+            Long id = parseId(messageId, "MESSAGE_ID_INVALID", "messageId must be a numeric message ID");
+            var message = history.readChatMessage(actor, projectId, topicId, id);
+            return ToolOutput.ok(ChatToolOutput.formatMessage(topicId, message));
         });
     }
 
@@ -65,5 +66,4 @@ public final class ChatHistorySearchTool {
             throw new ApiException(HttpStatus.BAD_REQUEST, code, message);
         }
     }
-
 }

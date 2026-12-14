@@ -27,7 +27,7 @@ class ChildRunsTest {
 
     private static final int NOTIFIED_RESULT_LIMIT = 4000;
     private static final String TRUNCATED_MARKER =
-            "\n... (truncated; full result saved in subagent run record)";
+            "\n...[truncated; full result saved in subagent run record]";
 
     @Test
     void bindingTheLazyDefaultWorkspaceSelectsTheDefaultWorkspace() {
@@ -135,10 +135,13 @@ class ChildRunsTest {
 
         var status = children.status(runId.toString(), true);
 
-        assertThat(status.get("result"))
-                .isEqualTo(
+        assertThat(status.isOk()).isTrue();
+        assertThat(status.text())
+                .contains("Subagent " + runId, "status=SUCCEEDED", "still running", TRUNCATED_MARKER)
+                .endsWith(
                         "r".repeat(NOTIFIED_RESULT_LIMIT - TRUNCATED_MARKER.length())
-                                + TRUNCATED_MARKER);
+                                + TRUNCATED_MARKER)
+                .doesNotContain("\"ok\"");
         // 子运行记录仍保留完整正文。
         assertThat(run.getResult()).hasSize(NOTIFIED_RESULT_LIMIT + 100);
     }
@@ -182,7 +185,8 @@ class ChildRunsTest {
                 children.start(
                         run, "检查", null, text -> conversation());
 
-        assertThat(started.get("runId")).isEqualTo(runId.toString());
+        assertThat(started.isOk()).isTrue();
+        assertThat(started.text()).contains("runId=" + runId).doesNotContain("\"ok\"");
         // 异常路径也要把已执行轮次与用量结算到子运行。
         assertThat(run.getPromptTokens()).isEqualTo(100);
         assertThat(run.getCachedTokens()).isEqualTo(60);

@@ -21,6 +21,18 @@ public final class ToolErrors {
         }
     }
 
+    public static ToolOutput execute(
+        String unavailableCode, String unavailableMessage, Supplier<ToolOutput> action) {
+        try {
+            return action.get();
+        } catch (ApiException e) {
+            return ToolOutput.error(e.code(), e.getMessage());
+        } catch (RuntimeException e) {
+            return ToolOutput.error(
+                unavailableCode, unavailableMessage + ": " + e.getClass().getSimpleName());
+        }
+    }
+
     private ToolErrors() {
     }
 }
