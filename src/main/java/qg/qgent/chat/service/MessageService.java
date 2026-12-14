@@ -387,7 +387,12 @@ public class MessageService {
             if (agentId != null) {
                 eventPublisher.publishEvent(
                     new DirectMessageSentEvent(
-                        authorUserId, projectId, topicId, message.getId(), agentId));
+                        authorUserId,
+                        projectId,
+                        topicId,
+                        message.getId(),
+                        agentId,
+                        message.getSequenceNo()));
             }
         } else if (!mentions.isEmpty() && (authorUserId != null || senderAgentId != null)) {
             // 新建人类消息或 Agent 消息携带有效提及时统一发布事件；幂等返回不重复通知或启动 Agent。

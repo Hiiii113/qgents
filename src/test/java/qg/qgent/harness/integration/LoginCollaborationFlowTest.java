@@ -275,7 +275,7 @@ class LoginCollaborationFlowTest {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
                     String userText = text(req.messages().get(1));
-                    if (sys.contains("临时子 Agent")) {
+                    if (sys.contains("temporary subagent")) {
                         childStarted.countDown();
                         return Mono.create(sink -> sink.onCancel(() -> {}));
                     }

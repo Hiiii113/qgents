@@ -679,16 +679,20 @@ public class AgentLoop {
 
         private synchronized List<ModelMessage> takeStagedImages() {
             if (stagedImages.isEmpty()) return List.of();
-            StringBuilder text = new StringBuilder("以下图片由 read_attachment 读取，按工具调用顺序附在本消息中：\n");
+            StringBuilder text =
+                new StringBuilder(
+                    "<staged_images source=\"read_attachment\">\n"
+                        + "Images read via read_attachment, attached in tool call order:\n");
             List<URI> images = new ArrayList<>();
             for (StagedImage image : stagedImages) {
-                text.append("- 附件 ").append(image.attachmentId());
+                text.append("- attachment ").append(image.attachmentId());
                 if (image.fileName() != null && !image.fileName().isBlank()) {
                     text.append(' ').append(image.fileName());
                 }
                 text.append('\n');
                 images.add(image.imageUri());
             }
+            text.append("</staged_images>");
             stagedImages.clear();
             return List.of(new ModelMessage.UserMessage(text.toString(), images));
         }

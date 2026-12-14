@@ -224,6 +224,10 @@ public class AgentChatService {
         try {
             while (current != null) {
                 try {
+                    Long triggerSenderId =
+                        current.event().senderId() != null
+                            ? current.event().senderId()
+                            : (current.event().isAgentSender() ? null : current.event().actor());
                     reply(
                         new TaskRun(
                             current.agentId(),
@@ -232,7 +236,9 @@ public class AgentChatService {
                             current.event().actor(),
                             current.event().messageId(),
                             false,
-                            current.event().isAgentSender()),
+                            current.event().isAgentSender(),
+                            triggerSenderId,
+                            current.event().sequenceNo()),
                         current.instruction(),
                         key);
                 } catch (RuntimeException exception) {
@@ -273,7 +279,10 @@ public class AgentChatService {
                 event.conversationId(),
                 event.actor(),
                 event.messageId(),
-                true),
+                true,
+                false,
+                event.actor(),
+                event.sequenceNo()),
             instruction,
             null);
     }
@@ -364,19 +373,27 @@ public class AgentChatService {
         int rounds = 0;
         try {
             String input =
-                userInput(
+                briefing.userMessage(
                     task.actorId(),
                     task.projectId(),
                     task.topicId(),
                     task.agentId(),
                     Scope.ROOT,
-                    instruction,
                     task.direct(),
-                    task.triggerMessageId());
+                    task.triggerMessageId(),
+                    loop.modelName(),
+                    taskSource(task),
+                    instruction);
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
                 loop.conversation(
-                    briefing.systemPrompt(agent, Scope.ROOT, task.direct(), projectAdmin),
+                    briefing.systemPrompt(
+                        agent,
+                        task.actorId(),
+                        task.projectId(),
+                        Scope.ROOT,
+                        task.direct(),
+                        projectAdmin),
                     List.of(user));
             ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
@@ -456,7 +473,9 @@ public class AgentChatService {
         Long actorId,
         Long triggerMessageId,
         boolean direct,
-        boolean triggeredByAgent) {
+        boolean triggeredByAgent,
+        Long triggerSenderId,
+        Long triggerSequenceNo) {
         public TaskRun(
             Long agentId,
             Long projectId,
@@ -464,7 +483,36 @@ public class AgentChatService {
             Long actorId,
             Long triggerMessageId,
             boolean direct) {
-            this(agentId, projectId, topicId, actorId, triggerMessageId, direct, false);
+            this(
+                agentId,
+                projectId,
+                topicId,
+                actorId,
+                triggerMessageId,
+                direct,
+                false,
+                actorId,
+                null);
+        }
+
+        public TaskRun(
+            Long agentId,
+            Long projectId,
+            Long topicId,
+            Long actorId,
+            Long triggerMessageId,
+            boolean direct,
+            boolean triggeredByAgent) {
+            this(
+                agentId,
+                projectId,
+                topicId,
+                actorId,
+                triggerMessageId,
+                direct,
+                triggeredByAgent,
+                triggeredByAgent ? null : actorId,
+                null);
         }
     }
 
@@ -486,22 +534,20 @@ public class AgentChatService {
                 ignored -> new ConversationTools(work, execution, canDelegate));
     }
 
-    /**
-     * 用户消息 = 稳定背景与近期上下文在前，本轮任务在最后，便于复用稳定前缀；触发消息不重复注入。
-     */
-    private String userInput(
-        Long actor,
-        Long projectId,
-        Long topicId,
-        Long agentId,
-        Scope scope,
-        String instruction,
-        boolean direct,
-        Long triggerMessageId) {
-        return briefing.context(
-                actor, projectId, topicId, agentId, scope, direct, triggerMessageId)
-            + "\n当前任务：\n"
-            + instruction;
+    private BriefingService.TaskSource taskSource(TaskRun task) {
+        if (task.triggerMessageId() == null) {
+            return BriefingService.TaskSource.task(
+                task.direct(), task.triggeredByAgent(), task.triggerSenderId());
+        }
+        if (task.direct()) {
+            return BriefingService.TaskSource.directMessage(
+                task.triggerSenderId(), task.triggerMessageId(), task.triggerSequenceNo());
+        }
+        return BriefingService.TaskSource.topicMention(
+            task.triggeredByAgent(),
+            task.triggerSenderId(),
+            task.triggerMessageId(),
+            task.triggerSequenceNo());
     }
 
     private boolean claimOrEnqueue(TopicAgent key, PendingMention mention) {
@@ -641,16 +687,21 @@ public class AgentChatService {
 
     private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {
         if (mentions.isEmpty()) return List.of();
-        StringBuilder text = new StringBuilder("运行期间收到新的 @ 提及消息（按发送顺序）：\n");
+        StringBuilder text =
+            new StringBuilder(
+                "<appended_mentions source=\"topic_mention\">\n"
+                    + "New @ mentions received during this run (in send order):\n");
         for (PendingMention mention : mentions) {
             if (mention.event().sequenceNo() != null) {
                 text.append('[').append(mention.event().sequenceNo()).append("] ");
             }
-            text.append(mentionSenderLabel(mention.event()))
-                .append('：')
-                .append(mention.instruction())
-                .append('\n');
+            text.append(mentionSenderLabel(mention.event()));
+            if (mention.event().messageId() != null) {
+                text.append(" (message ID ").append(mention.event().messageId()).append(')');
+            }
+            text.append(": ").append(mention.instruction()).append('\n');
         }
+        text.append("</appended_mentions>");
         return List.of(new ModelMessage.UserMessage(text.toString()));
     }
 
@@ -831,18 +882,26 @@ public class AgentChatService {
                 selected,
                 text ->
                     loop.conversation(
-                        briefing.systemPrompt(work.agent, Scope.CHILD, work.direct, false),
+                        briefing.systemPrompt(
+                            work.agent,
+                            work.actorId,
+                            work.projectId,
+                            Scope.CHILD,
+                            work.direct,
+                            false),
                         List.of(
                             new ModelMessage.UserMessage(
-                                userInput(
+                                briefing.userMessage(
                                     work.actorId,
                                     work.projectId,
                                     work.topicId,
                                     work.agentId,
                                     Scope.CHILD,
-                                    text,
                                     work.direct,
-                                    null)))));
+                                    null,
+                                    loop.modelName(),
+                                    BriefingService.TaskSource.subagent(work.agentId),
+                                    text)))));
         }
 
         @Tool(name = "wait_subagent", description = "等待指定子 Agent 最多 30 秒；等待超时返回当前状态，可再次等待。")
