@@ -43,8 +43,18 @@ public class DirectMessageSentListener {
             if (message == null) {
                 return;
             }
+            DirectMessageSentEvent enriched =
+                event.sequenceNo() != null || message.getSequenceNo() == null
+                    ? event
+                    : new DirectMessageSentEvent(
+                        event.actor(),
+                        event.projectId(),
+                        event.conversationId(),
+                        event.messageId(),
+                        event.agentId(),
+                        message.getSequenceNo());
             agentChatService.replyToDirectMessage(
-                event, messageService.agentInstruction(message));
+                enriched, messageService.agentInstruction(message));
         } catch (RuntimeException e) {
             log.warn(
                 "direct message agent run skipped, conversationId={}, agentId={}: {}",

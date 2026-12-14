@@ -24,7 +24,8 @@ import java.util.function.Function;
 final class ChildRuns {
     // 注入父 Agent 历史的结果上限（含截断标记）；完整结果仍保存在子运行记录里。
     private static final int NOTIFIED_RESULT_LIMIT = 4000;
-    private static final String NOTIFIED_RESULT_TRUNCATED = "\n…（已截断，完整结果见子运行记录）";
+    private static final String NOTIFIED_RESULT_TRUNCATED =
+        "\n... (truncated; full result saved in subagent run record)";
 
     private final Long rootRunId;
     private final int limit;
@@ -459,12 +460,17 @@ final class ChildRuns {
                 notifications.put(
                     child.run.getId(),
                     new UserMessage(
-                        "子 Agent "
+                        "<subagent_notification source=\"subagent\" run_id=\""
                             + child.run.getId()
-                            + " 已结束，状态："
+                            + "\" status=\""
                             + child.run.getStatus()
-                            + "。执行结果：\n"
-                            + boundedResult(child.run.getResult())));
+                            + "\">\nSubagent "
+                            + child.run.getId()
+                            + " finished with status "
+                            + child.run.getStatus()
+                            + ".\nResult:\n"
+                            + boundedResult(child.run.getResult())
+                            + "\n</subagent_notification>"));
                 if (child.releaseReservation()) active--;
                 child.finishTurn(child.run);
                 lock.notifyAll();

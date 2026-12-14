@@ -386,7 +386,7 @@ class AgentPlanAndDeliveryFlowTest {
         AtomicInteger childRound = new AtomicInteger();
         when(fx.model.stream(any(), any())).thenAnswer(inv -> {
             ModelClient.Request request = inv.getArgument(0);
-            boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("临时子 Agent");
+            boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("temporary subagent");
             if (child) {
                 return childRound.incrementAndGet() == 1
                     ? toolCall("read_file", "{\"path\":\"src/Demo.java\"}")

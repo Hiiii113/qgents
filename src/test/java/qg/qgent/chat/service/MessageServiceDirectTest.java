@@ -110,6 +110,7 @@ class MessageServiceDirectTest {
                             assertThat(event.actor()).isEqualTo(actor);
                             assertThat(event.conversationId()).isEqualTo(conversationId);
                             assertThat(event.agentId()).isEqualTo(agentId);
+                            assertThat(event.sequenceNo()).isEqualTo(1L);
                         });
         verify(eventPublisher, never()).publishEvent(any(MessageSentEvent.class));
         verify(eventService)

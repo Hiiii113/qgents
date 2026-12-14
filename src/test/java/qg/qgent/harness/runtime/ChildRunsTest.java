@@ -26,7 +26,8 @@ import qg.qgent.workspace.service.WorkspaceService;
 class ChildRunsTest {
 
     private static final int NOTIFIED_RESULT_LIMIT = 4000;
-    private static final String TRUNCATED_MARKER = "\n…（已截断，完整结果见子运行记录）";
+    private static final String TRUNCATED_MARKER =
+            "\n... (truncated; full result saved in subagent run record)";
 
     @Test
     void bindingTheLazyDefaultWorkspaceSelectsTheDefaultWorkspace() {
@@ -94,8 +95,13 @@ class ChildRunsTest {
 
         UserMessage notification = (UserMessage) children.updates().drain().getFirst();
         assertThat(notification.text())
-                .contains("子 Agent " + runId + " 已结束，状态：SUCCEEDED")
-                .endsWith("执行结果：\n" + "a".repeat(cut - 1) + TRUNCATED_MARKER);
+                .contains(
+                        "<subagent_notification source=\"subagent\" run_id=\""
+                                + runId
+                                + "\" status=\"SUCCEEDED\">")
+                .contains("Subagent " + runId + " finished with status SUCCEEDED.")
+                .contains("Result:\n" + "a".repeat(cut - 1) + TRUNCATED_MARKER)
+                .endsWith("</subagent_notification>");
         assertThat(notification.text()).doesNotContain("尾部内容");
         assertThat(run.getResult()).isEqualTo(result);
     }

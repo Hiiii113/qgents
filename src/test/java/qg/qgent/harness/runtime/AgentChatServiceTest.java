@@ -122,7 +122,7 @@ class AgentChatServiceTest {
                 (ModelMessage.UserMessage) prompts.getValue().messages().get(1);
         assertThat(first.images()).isEmpty();
         assertThat(first.text())
-                .contains("[1] USER 1：[图片 photo.png，附件 ID 9，类型 image/png，2048 字节]")
+                .contains("[1] USER 1: [image photo.png, attachment ID 9, image/png, 2048 bytes]")
                 .doesNotContain("attachmentId");
         verify(fixture.attachments(), never()).readImage(any(), any(), any());
         verify(fixture.attachments(), never())
@@ -300,10 +300,10 @@ class AgentChatServiceTest {
         assertThat(appendedTexts).hasSize(1);
         String appended = appendedTexts.getFirst();
         assertThat(appended)
-                .contains("USER " + colleagueA)
-                .contains("错误码改成 401")
-                .contains("USER " + colleagueB)
-                .contains("顺便加审计日志");
+                .contains("<appended_mentions source=\"topic_mention\">")
+                .contains("[11] USER " + colleagueA + " (message ID " + earlierSeq.messageId() + "): 错误码改成 401")
+                .contains("[12] USER " + colleagueB + " (message ID " + laterSeq.messageId() + "): 顺便加审计日志")
+                .endsWith("</appended_mentions>");
         assertThat(appended.indexOf("错误码改成 401"))
                 .isLessThan(appended.indexOf("顺便加审计日志"));
         assertThat(appended.indexOf("错误码改成 401"))
@@ -1119,12 +1119,13 @@ class AgentChatServiceTest {
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
         verify(model).stream(prompts.capture(), any());
         ModelClient.Request request = prompts.getValue();
-        assertThat(request.messages())
-                .anySatisfy(
-                        item ->
-                                assertThat(text(item))
-                                        .contains("当前私聊")
-                                        .doesNotContain("当前Topic 记忆", "当前 Topic："));
+        assertThat(request.messages()).hasSize(2);
+        assertThat(text(request.messages().getFirst()))
+                .contains("direct chat", "Direct chats have no Topic memory")
+                .doesNotContain("<collaboration>");
+        assertThat(text(request.messages().get(1)))
+                .contains("<session>", "Direct chat", "Source: Direct message")
+                .doesNotContain("<topic_memory>", "Topic:");
         assertThat(request.tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .contains("read_memory", "edit_memory", "write_memory");
@@ -1170,7 +1171,7 @@ class AgentChatServiceTest {
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
         verify(model).stream(prompts.capture(), any());
         assertThat(((ModelMessage.SystemMessage) prompts.getValue().messages().getFirst()).text())
-                .contains("你是 评审助手", "负责代码评审", "你只评审 Pull Request");
+                .contains("You are 评审助手", "负责代码评审", "你只评审 Pull Request");
     }
 
     @Test
@@ -1293,6 +1294,7 @@ class AgentChatServiceTest {
                 message = TestIds.next();
         ModelClient model = model();
         AtomicInteger rootCalls = new AtomicInteger();
+        AtomicReference<String> childSystem = new AtomicReference<>();
         AtomicReference<String> childInput = new AtomicReference<>();
         AtomicReference<List<String>> childToolNames = new AtomicReference<>();
         CountDownLatch childStarted = new CountDownLatch(1),
@@ -1306,6 +1308,8 @@ class AgentChatServiceTest {
                                 request.tools().stream()
                                         .map(ModelClient.ToolDefinition::name)
                                         .toList());
+                        childSystem.set(
+                                ((ModelMessage.SystemMessage) request.messages().getFirst()).text());
                         childInput.set(
                                 ((ModelMessage.UserMessage) request.messages().get(1)).text());
                         childStarted.countDown();
@@ -1314,10 +1318,10 @@ class AgentChatServiceTest {
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 -> {
-                            assertThat(request.messages())
-                                    .anySatisfy(item ->
-                                            assertThat(text(item))
-                                                    .contains("published-skill", "适用于测试任务"));
+                            assertThat(text(request.messages().getFirst()))
+                                    .contains("<skills>", "published-skill", "适用于测试任务");
+                            assertThat(text(request.messages().get(1)))
+                                    .doesNotContain("published-skill");
                             assertThat(request.tools())
                                     .extracting(ModelClient.ToolDefinition::name)
                                     .contains(
@@ -1334,7 +1338,8 @@ class AgentChatServiceTest {
                             assertThat(request.messages())
                                     .anySatisfy(item ->
                                             assertThat(text(item))
-                                                    .contains("子 Agent")
+                                                    .contains("<subagent_notification")
+                                                    .contains("Subagent")
                                                     .contains("子任务结果"));
                             yield reply("已汇总子任务结果");
                         }
@@ -1356,10 +1361,12 @@ class AgentChatServiceTest {
         future.get(5, TimeUnit.SECONDS);
 
         assertThat(rootCalls.get()).isEqualTo(3);
+        assertThat(childSystem.get())
+                .contains("<skills>", "published-skill", "适用于测试任务", "activate_skill")
+                .doesNotContain("负责代码评审", "你只评审 Pull Request", "<collaboration>");
         assertThat(childInput.get())
-                .contains(
-                        "published-skill", "适用于测试任务", "activate_skill", "# 项目约定", "# 群约定", "# 你的分工")
-                .doesNotContain("root-only 群名", "近期Topic 消息");
+                .contains("# 项目约定", "# 群约定", "# 你的分工", "<environment>", "Source: Subagent delegation")
+                .doesNotContain("root-only 群名", "<session>", "<recent_messages>", "published-skill");
         assertThat(childToolNames.get())
                 .doesNotContain(
                         "start_subagent",
@@ -2292,7 +2299,7 @@ class AgentChatServiceTest {
                         "continue_subagent")
                 .contains("submit_agent_application", "message_subagent");
         assertThat(text(memberPrompts.getValue().messages().getFirst()))
-                .doesNotContain("list_pending_agent_applications");
+                .doesNotContain("current requester is a project admin");
 
         ModelClient adminModel = model();
         when(adminModel.stream(any(), any())).thenReturn(reply("已审批"));
@@ -2322,7 +2329,7 @@ class AgentChatServiceTest {
                         "approve_agent_application",
                         "reject_agent_application");
         assertThat(text(adminPrompts.getValue().messages().getFirst()))
-                .contains("list_pending_agent_applications");
+                .contains("current requester is a project admin");
     }
 
     @Test
@@ -2349,12 +2356,17 @@ class AgentChatServiceTest {
         verify(model).stream(prompts.capture(), any());
         String input = text(prompts.getValue().messages().get(1));
         assertThat(input)
-                .startsWith("当前项目记忆")
+                .startsWith("<project_memory>")
                 .contains("先看历史")
-                .doesNotContain("] USER " + actor + "：检查登录")
-                .endsWith("当前任务：\n检查登录");
-        assertThat(input.indexOf("当前项目记忆")).isLessThan(input.indexOf("当前 Topic："));
-        assertThat(input.indexOf("近期Topic 消息")).isLessThan(input.indexOf("当前任务："));
+                .contains("Source: Topic mention", "Message ID: " + message)
+                .doesNotContain("[2] USER " + actor + ": 检查登录")
+                .endsWith("检查登录\n</current_task>");
+        assertThat(input.indexOf("<project_memory>")).isLessThan(input.indexOf("<agent_memory>"));
+        assertThat(input.indexOf("<agent_memory>")).isLessThan(input.indexOf("<session>"));
+        assertThat(input.indexOf("<session>")).isLessThan(input.indexOf("<topic_memory>"));
+        assertThat(input.indexOf("<topic_memory>")).isLessThan(input.indexOf("<recent_messages>"));
+        assertThat(input.indexOf("<recent_messages>")).isLessThan(input.indexOf("<environment>"));
+        assertThat(input.indexOf("<environment>")).isLessThan(input.indexOf("<current_task>"));
     }
 
     @Test
@@ -2616,8 +2628,148 @@ class AgentChatServiceTest {
         return mock(ModelClient.class);
     }
 
+    @Test
+    void runTaskObservesRolePruningOrderEnvironmentAndNoFabricatedIdsInEval() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next(),
+                otherAgentId = TestIds.next();
+
+        // 1. Eval run (triggerMessageId == null) with project admin: real actor, no fabricated message ID or sequence.
+        ModelClient evalModel = model();
+        when(evalModel.modelName()).thenReturn("deepseek-flash");
+        when(evalModel.stream(any(), any())).thenReturn(reply("eval done"));
+        var evalFixture = fixture(evalModel, actor, project, topic, null, childExecutor);
+        when(evalFixture.access().isProjectAdmin(project, actor)).thenReturn(true);
+        when(evalFixture.history().recentMessages(actor, project, topic, 30))
+                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", actor.toString(), "已有背景")));
+
+        evalFixture
+                .service()
+                .runTask(
+                        new AgentChatService.TaskRun(
+                                evalFixture.agentId(), project, topic, actor, null, false),
+                        "评测任务正文");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> evalCaptor =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(evalModel).stream(evalCaptor.capture(), any());
+        ModelClient.Request evalRequest = evalCaptor.getValue();
+        assertThat(evalRequest.messages()).hasSize(2);
+        assertThat(evalRequest.messages().get(0)).isInstanceOf(ModelMessage.SystemMessage.class);
+        assertThat(evalRequest.messages().get(1)).isInstanceOf(ModelMessage.UserMessage.class);
+        String evalSystem = text(evalRequest.messages().get(0));
+        String evalUser = text(evalRequest.messages().get(1));
+        assertThat(evalSystem)
+                .contains(
+                        "<identity>",
+                        "<rules>",
+                        "<collaboration>",
+                        "<workspace>",
+                        "<memory>",
+                        "<skills>",
+                        "published-skill",
+                        "current requester is a project admin",
+                        "负责代码评审",
+                        "你只评审 Pull Request");
+        assertThat(evalUser)
+                .contains(
+                        "<project_memory>",
+                        "<agent_memory>",
+                        "<session>",
+                        "<topic_memory>",
+                        "<recent_messages>",
+                        "<environment>",
+                        "Model: deepseek-flash",
+                        "<current_task>",
+                        "Source: Topic task",
+                        "Sender: USER " + actor,
+                        "评测任务正文")
+                .doesNotContain("published-skill", "Message ID:", "Sequence:");
+
+        // 2. Agent-triggered Topic mention when initiating actor is admin: real AGENT sender, no admin privilege.
+        ModelClient agentTriggeredModel = model();
+        when(agentTriggeredModel.modelName()).thenReturn("deepseek-flash");
+        when(agentTriggeredModel.stream(any(), any())).thenReturn(reply("acked"));
+        Long triggerMessageId = TestIds.next();
+        var agentFixture =
+                fixture(agentTriggeredModel, actor, project, topic, triggerMessageId, childExecutor);
+        when(agentFixture.access().isProjectAdmin(project, actor)).thenReturn(true);
+
+        agentFixture
+                .service()
+                .runTask(
+                        new AgentChatService.TaskRun(
+                                agentFixture.agentId(),
+                                project,
+                                topic,
+                                actor,
+                                triggerMessageId,
+                                false,
+                                true,
+                                otherAgentId,
+                                9L),
+                        "请接手联调");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> agentCaptor =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(agentTriggeredModel).stream(agentCaptor.capture(), any());
+        String agentSystem = text(agentCaptor.getValue().messages().get(0));
+        String agentUser = text(agentCaptor.getValue().messages().get(1));
+        assertThat(agentSystem).doesNotContain("current requester is a project admin");
+        assertThat(agentCaptor.getValue().tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .doesNotContain("approve_agent_application", "reject_agent_application");
+        assertThat(agentUser)
+                .contains(
+                        "Source: Topic mention",
+                        "Sender: AGENT " + otherAgentId,
+                        "Message ID: " + triggerMessageId,
+                        "Sequence: 9",
+                        "请接手联调");
+
+        // 3. Direct message via runTask: no Topic memory, real DM metadata.
+        ModelClient dmModel = model();
+        when(dmModel.modelName()).thenReturn("deepseek-flash");
+        when(dmModel.stream(any(), any())).thenReturn(reply("dm done"));
+        Long dmConversationId = TestIds.next(), dmMessageId = TestIds.next();
+        var dmFixture = fixture(dmModel, actor, project, dmConversationId, dmMessageId, childExecutor);
+
+        dmFixture
+                .service()
+                .runTask(
+                        new AgentChatService.TaskRun(
+                                dmFixture.agentId(),
+                                project,
+                                dmConversationId,
+                                actor,
+                                dmMessageId,
+                                true,
+                                false,
+                                actor,
+                                3L),
+                        "私聊任务");
+
+        org.mockito.ArgumentCaptor<ModelClient.Request> dmCaptor =
+                org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(dmModel).stream(dmCaptor.capture(), any());
+        assertThat(text(dmCaptor.getValue().messages().get(0)))
+                .contains("Direct chats have no Topic memory")
+                .doesNotContain("<collaboration>");
+        assertThat(text(dmCaptor.getValue().messages().get(1)))
+                .contains(
+                        "Source: Direct message",
+                        "Sender: USER " + actor,
+                        "Message ID: " + dmMessageId,
+                        "Sequence: 3",
+                        "Model: deepseek-flash",
+                        "私聊任务")
+                .doesNotContain("<topic_memory>");
+        verify(dmFixture.groupMemory(), never()).read(any(), any());
+    }
+
     private boolean childPrompt(ModelClient.Request request) {
-        return text(request.messages().getFirst()).contains("临时子 Agent");
+        return text(request.messages().getFirst()).contains("temporary subagent");
     }
 
     private Mono<ModelClient.Reply> reply(String content) {

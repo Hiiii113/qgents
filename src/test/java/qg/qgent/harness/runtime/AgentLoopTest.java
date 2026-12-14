@@ -388,7 +388,11 @@ class AgentLoopTest {
         assertThat(instructions.get(instructions.size() - 2))
                 .isInstanceOf(ModelMessage.ToolResponseMessage.class);
         ModelMessage.UserMessage images = (ModelMessage.UserMessage) instructions.getLast();
-        assertThat(images.text()).contains("附件 7 7.png", "附件 8 8.png");
+        assertThat(images.text())
+                .contains(
+                        "<staged_images source=\"read_attachment\">",
+                        "attachment 7 7.png",
+                        "attachment 8 8.png");
         assertThat(images.images())
                 .extracting(uri -> uri.toString())
                 .containsExactly(dataUri("7"), dataUri("8"));
@@ -492,13 +496,13 @@ class AgentLoopTest {
         assertThat(
                         ((ModelMessage.UserMessage) requests.getAllValues().get(1).messages().getLast())
                                 .text())
-                .contains("附件 1")
-                .doesNotContain("附件 2");
+                .contains("<staged_images source=\"read_attachment\">", "attachment 1")
+                .doesNotContain("attachment 2");
         assertThat(
                         ((ModelMessage.UserMessage) requests.getAllValues().get(3).messages().getLast())
                                 .text())
-                .contains("附件 2")
-                .doesNotContain("附件 1");
+                .contains("<staged_images source=\"read_attachment\">", "attachment 2")
+                .doesNotContain("attachment 1");
     }
 
     public static class ImageTools {
