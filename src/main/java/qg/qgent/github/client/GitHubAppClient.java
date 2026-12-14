@@ -8,13 +8,14 @@ import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.github.config.GitHubAppProperties;
 
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.interfaces.RSAPrivateKey;
@@ -29,6 +30,10 @@ import java.util.Map;
  */
 @Component
 public class GitHubAppClient {
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(10))
+        .build();
+
     private final GitHubAppProperties properties;
     private final RestClient http;
     private final com.fasterxml.jackson.databind.ObjectMapper json =
@@ -45,8 +50,7 @@ public class GitHubAppClient {
     }
 
     public static RestClient.Builder httpBuilder() {
-        var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(10));
+        var factory = new JdkClientHttpRequestFactory(HTTP_CLIENT);
         factory.setReadTimeout(Duration.ofSeconds(60));
         return RestClient.builder()
             .baseUrl("https://api.github.com")

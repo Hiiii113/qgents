@@ -7,6 +7,8 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +19,7 @@ import org.springframework.http.*;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import qg.qgent.common.web.ApiException;
+import qg.qgent.github.client.GitHubAppClient;
 import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.ToolResult;
@@ -55,6 +58,28 @@ class GitHubToolsTest {
         var callback = registry.callbacks().stream().filter(c -> c.name().equals("github_list_repositories")).findFirst().orElseThrow();
         assertThat(callback.inputSchema()).doesNotContain("scope", "TEAM");
         assertThat(callback.call("{}")).contains("\"providerRepositoryId\":\"1234567890123\"", "\"nextPage\":null", "\"ok\":true");
+    }
+
+    @Test
+    void closesPullRequestWithPatchUsingProductionHttpClient() throws Exception {
+        token();
+        var github = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        github.createContext("/repos/owner/repo/pulls/44", exchange -> {
+            try (exchange) {
+                var body = JSON.readTree(exchange.getRequestBody());
+                boolean closes = exchange.getRequestMethod().equals("PATCH") && body.path("state").asText().equals("closed");
+                exchange.sendResponseHeaders(closes ? 200 : 400, -1);
+            }
+        });
+        github.start();
+        try {
+            var http = GitHubAppClient.httpBuilder().baseUrl("http://127.0.0.1:" + github.getAddress().getPort()).build();
+            var client = new GitHubTools(http, repositories, 1L, 2L, commands, session);
+            var result = client.request("PATCH", "/repos/owner/repo/pulls/44", Map.of("state", "closed"));
+            assertThat(result).containsEntry("ok", true).containsEntry("status", 200);
+        } finally {
+            github.stop(0);
+        }
     }
 
     @Test
