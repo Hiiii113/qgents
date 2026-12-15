@@ -20,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import qg.qgent.harness.tool.ToolOutput;
+import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
@@ -108,21 +110,44 @@ class SandboxCommandsTest {
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(result.isDone()).isFalse();
             release.countDown();
-            assertThat(result.get(5, TimeUnit.SECONDS)).containsEntry("exitCode", 0)
-                .containsEntry("running", false).containsEntry("status", "SUCCEEDED")
-                .containsEntry("stdout", Map.of("text", "done", "truncated", false))
-                .containsEntry("stderr", Map.of("text", "warning", "truncated", false));
+            ToolOutput output = result.get(5, TimeUnit.SECONDS);
+            assertThat(output.status()).isEqualTo(ToolOutput.Status.OK);
+            assertThat(output.errorCode()).isNull();
+            assertThat(output.text())
+                .isEqualTo("Exit code: 0\n\nstdout:\ndone\n\nstderr:\nwarning");
         } finally { release.countDown(); }
+    }
+
+    @Test
+    void emptyStdoutAndStderrSectionsAreOmitted() throws Exception {
+        when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(call -> output(call.getArgument(5), "only out", "", 0))
+            .thenAnswer(call -> output(call.getArgument(5), "", "only err", 2))
+            .thenAnswer(call -> output(call.getArgument(5), "", "", 0));
+
+        ToolOutput stdoutOnly = tools.runCommand(List.of("out"), null, null);
+        assertThat(stdoutOnly.text()).isEqualTo("Exit code: 0\n\nstdout:\nonly out");
+        assertThat(stdoutOnly.text()).doesNotContain("stderr:");
+
+        ToolOutput stderrOnly = tools.runCommand(List.of("err"), null, null);
+        assertThat(stderrOnly.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(stderrOnly.text()).isEqualTo("Exit code: 2\n\nstderr:\nonly err");
+        assertThat(stderrOnly.text()).doesNotContain("stdout:");
+
+        ToolOutput empty = tools.runCommand(List.of("quiet"), null, null);
+        assertThat(empty.text()).isEqualTo("Exit code: 0");
+        assertThat(empty.text()).doesNotContain("stdout:").doesNotContain("stderr:");
     }
 
     @Test
     void nonzeroProcessExitIsNotInfrastructureFailure() throws Exception {
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), "", "test failed", 5));
-        var result = SandboxExecutionContext.within(99L, "call-nonzero",
+        ToolOutput result = SandboxExecutionContext.within(99L, "call-nonzero",
             () -> tools.runCommand(List.of("test"), null, null));
-        assertThat(result).containsEntry("ok", true)
-            .containsEntry("exitCode", 5).containsEntry("status", "SUCCEEDED").containsEntry("running", false);
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.errorCode()).isNull();
+        assertThat(result.text()).isEqualTo("Exit code: 5\n\nstderr:\ntest failed");
         assertThat(rows.values()).singleElement().satisfies(row -> {
             assertThat(row.getAgentRunId()).isEqualTo(99L);
             assertThat(row.getToolCallId()).isEqualTo("call-nonzero");
@@ -138,21 +163,59 @@ class SandboxCommandsTest {
             new CountDownLatch(1).await(timeout.toMillis(), TimeUnit.MILLISECONDS);
             throw new InterruptedException("container timeout");
         });
-        assertThat(tools.runCommand(List.of("slow"), null, 1)).containsEntry("ok", false)
-            .containsEntry("status", "TIMED_OUT").containsEntry("exitCode", -1).containsEntry("running", false)
-            .containsEntry("stdout", Map.of("text", "partial stdout", "truncated", false))
-            .containsEntry("stderr", Map.of("text", "partial stderr", "truncated", false));
+        ToolOutput result = tools.runCommand(List.of("slow"), null, 1);
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(result.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
+        assertThat(result.text())
+            .contains("Status: TIMED_OUT")
+            .contains("stdout:\npartial stdout")
+            .contains("stderr:\npartial stderr")
+            .doesNotContain("/tmp/qgents-cmd-");
     }
 
     @Test
-    void realLongOutputIsTruncatedToBoundedTailForBothStreams() throws Exception {
-        String stdout = "begin" + "x".repeat(40000) + "END";
-        String stderr = "begin" + "e".repeat(30000) + "ERR";
+    void realLongOutputIsTruncatedToCombinedTailAndIncludesSandboxLogPathWithoutHostPath() throws Exception {
+        String stdout = "EARLY_OUT\n" + "x".repeat(40_000) + "END";
+        String stderr = "EARLY_ERR\n" + "e".repeat(40_000) + "ERR";
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), stdout, stderr, 0));
-        var result = tools.runCommand(List.of("verbose"), null, null);
-        assertThat(result).containsEntry("stdout", Map.of("text", stdout.substring(stdout.length() - 16000), "truncated", true))
-            .containsEntry("stderr", Map.of("text", stderr.substring(stderr.length() - 16000), "truncated", true));
+        when(container.stageFullLog(any(), anyLong(), any()))
+            .thenAnswer(call -> "/tmp/qgents-cmd-" + call.getArgument(1, Long.class) + ".log");
+
+        ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.text())
+            .contains("Exit code: 0")
+            .contains("END")
+            .contains("ERR")
+            .doesNotContain("EARLY_OUT")
+            .doesNotContain("EARLY_ERR")
+            .doesNotContain(root.toString())
+            .contains("/tmp/qgents-cmd-")
+            .contains("rg");
+        assertThat(result.text().getBytes(StandardCharsets.UTF_8).length)
+            .isLessThanOrEqualTo(CommandOutput.MAX_TAIL_BYTES + 512);
+    }
+
+    @Test
+    void stagingFailureStatesAvailableRangeAndNeverEmitsNonexistentPath() throws Exception {
+        StringBuilder lines = new StringBuilder();
+        for (int i = 1; i <= 2500; i++) {
+            lines.append("line-").append(i).append('\n');
+        }
+        when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(call -> output(call.getArgument(5), lines.toString(), "", 0));
+        when(container.stageFullLog(any(), anyLong(), any()))
+            .thenThrow(new IllegalStateException("No space left on device"));
+
+        ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
+        assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(result.text())
+            .contains("line-2500")
+            .doesNotContain("line-1\n")
+            .contains("2000 lines")
+            .contains("Failed to save full log to sandbox /tmp")
+            .doesNotContain("/tmp/qgents-cmd-");
     }
 
     @Test
@@ -171,9 +234,12 @@ class SandboxCommandsTest {
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
         executions.stopAndAwaitByAgentRun(1L);
         assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
-        assertThat(result.get(5, TimeUnit.SECONDS)).containsEntry("status", "CANCELLED")
-            .containsEntry("running", false).containsEntry("exitCode", -1)
-            .containsEntry("stdout", Map.of("text", "before cancellation", "truncated", false));
+        ToolOutput output = result.get(5, TimeUnit.SECONDS);
+        assertThat(output.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(output.text())
+            .contains("Status: CANCELLED")
+            .contains("stdout:\nbefore cancellation")
+            .doesNotContain("stderr:");
     }
 
     @Test
@@ -186,8 +252,9 @@ class SandboxCommandsTest {
             throw new AssertionError("cancelled process resumed");
         });
         var result = callers.submit(() -> tools.runCommand(List.of("ignores-container-timeout"), null, 1));
-        assertThat(result.get(9, TimeUnit.SECONDS)).containsEntry("status", "CANCELLED")
-            .containsEntry("exitCode", -1).containsEntry("running", false);
+        ToolOutput output = result.get(9, TimeUnit.SECONDS);
+        assertThat(output.status()).isEqualTo(ToolOutput.Status.FAILED);
+        assertThat(output.text()).contains("Status: CANCELLED");
         assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
@@ -221,10 +288,10 @@ class SandboxCommandsTest {
         Files.createDirectories(workspace.resolve("repo"));
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), call.getArgument(1) + ":" + call.<Duration>getArgument(3).toSeconds(), "", 0));
-        assertThat(tools.runCommand(List.of("pwd"), "src/../repo", null))
-            .containsEntry("stdout", Map.of("text", "/workspace/repo:120", "truncated", false));
-        assertThat(tools.runCommand(List.of("pwd"), null, 600))
-            .containsEntry("stdout", Map.of("text", "/workspace:600", "truncated", false));
+        assertThat(tools.runCommand(List.of("pwd"), "src/../repo", null).text())
+            .isEqualTo("Exit code: 0\n\nstdout:\n/workspace/repo:120");
+        assertThat(tools.runCommand(List.of("pwd"), null, 600).text())
+            .isEqualTo("Exit code: 0\n\nstdout:\n/workspace:600");
         int count = rows.size();
         for (int timeout : new int[]{0, 601})
             assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), null, timeout)).isInstanceOf(IllegalArgumentException.class);
@@ -234,16 +301,41 @@ class SandboxCommandsTest {
     }
 
     @Test
-    void authenticatedRunPreservesDirectoryAndEnvironmentAndGitUsesRoot() throws Exception {
+    void authenticatedRunPreservesDirectoryRedactsSecretsNeverStagesTempLogAndGitUsesRoot() throws Exception {
         Files.createDirectories(workspace.resolve("backend"));
+        String hugeSecret = "token=" + "credential-value-12345 ".repeat(6000) + "TAIL";
         when(container.execute(any(), anyString(), anyList(), any(), anyMap())).thenAnswer(call -> {
             assertThat(call.getArgument(3, Duration.class)).isEqualTo(Duration.ofSeconds(600));
-            assertThat(call.getArgument(4, Map.class)).containsEntry("AUTH", "credential-value");
-            return new CommandExecutionResult(0, List.of(call.getArgument(1, String.class)), List.of());
+            assertThat(call.getArgument(4, Map.class)).containsEntry("AUTH", "credential-value-12345");
+            List<String> cmd = call.getArgument(2);
+            String out = cmd.contains("push") ? call.getArgument(1, String.class) + "\n" + hugeSecret : call.getArgument(1, String.class);
+            return new CommandExecutionResult(0, List.of(out), List.of());
         });
-        assertThat(commands.run(11L, "backend", List.of("git", "push"), Map.of("AUTH", "credential-value")))
-            .containsEntry("stdout", Map.of("text", "/workspace/backend", "truncated", false));
-        assertThat(commands.git(11L, List.of("git", "fetch"), Map.of("AUTH", "credential-value")).stdout()).isEqualTo("/workspace");
+
+        ToolOutput pushResult = commands.run(11L, "backend", List.of("git", "push"), Map.of("AUTH", "credential-value-12345"));
+        assertThat(pushResult.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(pushResult.text())
+            .contains("[redacted]")
+            .contains("TAIL")
+            .doesNotContain("credential-value-12345")
+            .doesNotContain("/tmp/qgents-cmd-")
+            .contains("credentialed commands");
+        verify(container, never()).stageFullLog(any(), anyLong(), any());
+
+        assertThat(commands.git(11L, List.of("git", "fetch"), Map.of("AUTH", "credential-value-12345")).stdout())
+            .isEqualTo("/workspace");
+    }
+
+    @Test
+    void runCommandDefinitionUsesConciseEnglishDescriptions() {
+        var registry = new ToolRegistry(new ObjectMapper());
+        registry.register(tools);
+        var callback = registry.callbacks().stream()
+            .filter(item -> item.name().equals("run_command"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(callback.description()).contains("sandbox").contains("2000 lines").contains("50 KiB").contains("rg");
+        assertThat(callback.inputSchema()).contains("Working directory").contains("Timeout in seconds");
     }
 
     @Test

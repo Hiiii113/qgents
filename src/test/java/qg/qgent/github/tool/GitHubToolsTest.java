@@ -24,7 +24,6 @@ import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
-import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.workspace.service.WorkSession;
 
@@ -503,18 +502,15 @@ class GitHubToolsTest {
     @Test
     void gitFetchAndPushUseTransientAuthenticationAndFormatCommandOutcomeWithRedaction() {
         token();
-        var nonZero = ToolResult.ok();
-        nonZero.put("status", "SUCCEEDED");
-        nonZero.put("exitCode", 1);
-        nonZero.put("stdout", Map.of("text", "", "truncated", false));
-        nonZero.put("stderr", Map.of("text", "fatal: remote rejected (token secret-gh-token)", "truncated", false));
+        ToolOutput nonZero = ToolOutput.ok(
+            "Exit code: 1\n\nstderr:\nfatal: remote rejected (token secret-gh-token)");
         when(commands.run(any(), anyString(), anyList(), anyMap())).thenReturn(nonZero);
 
         for (String operation : List.of("fetch", "push")) {
             ToolOutput out = tools.git(List.of(operation, "origin"), "backend", "owner/repo");
             assertThat(out.isOk()).isTrue();
             assertThat(out.text())
-                .contains("exitCode: 1", "stderr:", "fatal: remote rejected")
+                .contains("Exit code: 1", "stderr:", "fatal: remote rejected")
                 .doesNotContain("stdout:", "secret-gh-token", "\"ok\":true");
             verify(commands).run(
                 eq(3L),
@@ -524,18 +520,16 @@ class GitHubToolsTest {
                     env -> env.get("GIT_CONFIG_VALUE_0").startsWith("AUTHORIZATION: basic ")));
         }
 
-        var failed = ToolResult.error("COMMAND_TIMED_OUT", "Command timed out");
-        failed.put("status", "TIMED_OUT");
-        failed.put("exitCode", -1);
-        failed.put("stdout", Map.of("text", "partial output", "truncated", true));
-        failed.put("stderr", Map.of("text", "", "truncated", false));
+        ToolOutput failed = ToolOutput.errorRaw(
+            "TOOL_EXECUTION_TIMED_OUT",
+            "Status: TIMED_OUT\nError: Command timed out\n\nstdout:\npartial output\n\n[Truncated: showing redacted tail (1 line, 14 bytes). Full log is not saved in sandbox for credentialed commands.]");
         when(commands.run(any(), anyString(), anyList(), anyMap())).thenReturn(failed);
 
         ToolOutput timedOut = tools.git(List.of("fetch", "origin"), "backend", "owner/repo");
         assertThat(timedOut.isFailed()).isTrue();
-        assertThat(timedOut.errorCode()).isEqualTo("COMMAND_TIMED_OUT");
+        assertThat(timedOut.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
         assertThat(timedOut.text())
-            .contains("COMMAND_TIMED_OUT", "TIMED_OUT", "partial output", "truncated")
+            .contains("TIMED_OUT", "partial output", "Truncated")
             .doesNotContain("stderr:");
     }
 }
