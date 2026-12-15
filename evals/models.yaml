@@ -34,3 +34,14 @@ profiles:
     cachedInputPricePerMillion: 0.075
     outputPricePerMillion: 0.60
     currency: USD
+
+  magpie:
+    baseUrl: http://127.0.0.1:3425/v1
+    model: opencode-go/deepseek-v4.1-flash
+    apiKey: magpie
+    temperature: 0.2
+    maxTokens: 32768
+    inputPricePerMillion: 0.12
+    cachedInputPricePerMillion: 0.0024
+    outputPricePerMillion: 0.48
+    currency: USD
