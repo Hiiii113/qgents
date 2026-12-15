@@ -74,6 +74,7 @@ import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
+import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.workspace.entity.WorkspaceEntity;
@@ -2620,7 +2621,8 @@ class AgentChatServiceTest {
                 agentMemories,
                 agents,
                 agentApplications,
-                access);
+                access,
+                skills);
     }
 
     private AgentRunEntity run(AgentRunEntity parent, String instruction) {
@@ -2781,6 +2783,121 @@ class AgentChatServiceTest {
         verify(dmFixture.groupMemory(), never()).read(any(), any());
     }
 
+    @Test
+    void foldsEarlierSkillResultAt80PercentAndReReadingSkillReturnsUpdatedBody() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next(),
+                skillId = TestIds.next();
+        String skillV1 = "# Release Guide v1\n" + "step-detail-".repeat(60);
+        String skillV2 = "# Release Guide v2\nUpdated rollback verification steps.";
+        AtomicReference<String> currentSkillBody = new AtomicReference<>(skillV1);
+
+        ModelClient model = model();
+        when(model.contextWindow()).thenReturn(10_000L);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            int n = calls.incrementAndGet();
+                            if (n == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-skill-1",
+                                                                        "activate_skill",
+                                                                        "{\"skillId\":\"" + skillId + "\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(1_500, 30, 0, 0)));
+                            }
+                            if (n <= 7) {
+                                long prompt = n == 7 ? 8_500L : 2_000L;
+                                if (n == 7) {
+                                    currentSkillBody.set(skillV2);
+                                }
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-mem-" + n,
+                                                                        "read_memory",
+                                                                        "{\"scope\":\"project\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            if (n == 8) {
+                                // Skill result from round 1 has been folded; re-call activate_skill.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-skill-2",
+                                                                        "activate_skill",
+                                                                        "{\"skillId\":\"" + skillId + "\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(6_000, 20, 0, 0)));
+                            }
+                            return reply("Followed updated release guide v2");
+                        });
+
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+        when(fixture.skills().activateSkill(actor, project, skillId))
+                .thenAnswer(
+                        invocation -> {
+                            SkillEntity entity = new SkillEntity();
+                            entity.setId(skillId);
+                            entity.setName("release-guide");
+                            entity.setContent(currentSkillBody.get());
+                            return entity;
+                        });
+
+        AgentChatService.Outcome outcome =
+                fixture.service()
+                        .runTask(
+                                new AgentChatService.TaskRun(
+                                        fixture.agentId(), project, topic, actor, null, false, false),
+                                "Execute release checklist");
+
+        assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(requests).hasSize(9);
+        // Round 8 request: round 1's activate_skill response was folded like any other tool output,
+        // while keeping its toolCallId paired with round 1's assistant tool call.
+        List<ModelMessage> round8 = requests.get(7).messages();
+        ModelMessage.AssistantMessage round1Assistant = (ModelMessage.AssistantMessage) round8.get(2);
+        assertThat(round1Assistant.toolCalls())
+                .extracting(ModelMessage.ToolCall::id)
+                .containsExactly("call-skill-1");
+        ModelMessage.ToolResponse foldedSkill =
+                round8.stream()
+                        .filter(ModelMessage.ToolResponseMessage.class::isInstance)
+                        .map(ModelMessage.ToolResponseMessage.class::cast)
+                        .flatMap(msg -> msg.responses().stream())
+                        .filter(resp -> "call-skill-1".equals(resp.id()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(foldedSkill.responseData())
+                .doesNotContain("Release Guide v1")
+                .contains("folded");
+        // Round 9 request: re-calling activate_skill returned the latest updated v2 body.
+        ModelMessage.ToolResponseMessage latestResponses =
+                (ModelMessage.ToolResponseMessage) requests.get(8).messages().getLast();
+        assertThat(latestResponses.responses().getFirst().id()).isEqualTo("call-skill-2");
+        assertThat(latestResponses.responses().getFirst().responseData()).isEqualTo(skillV2);
+        verify(fixture.skills(), times(2)).activateSkill(actor, project, skillId);
+    }
+
     private boolean childPrompt(ModelClient.Request request) {
         return text(request.messages().getFirst()).contains("temporary subagent");
     }
@@ -2867,5 +2984,6 @@ class AgentChatServiceTest {
             AgentMemoryService agentMemories,
             AgentService agents,
             AgentApplicationService agentApplications,
-            ProjectAccessService access) {}
+            ProjectAccessService access,
+            SkillService skills) {}
 }
