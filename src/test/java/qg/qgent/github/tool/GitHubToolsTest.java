@@ -353,6 +353,28 @@ class GitHubToolsTest {
     }
 
     @Test
+    void reportsCreatedFileAndItsMetadataForPut() {
+        token();
+        String path = "/repos/owner/repo/contents/docs/example.md";
+        server.expect(requestTo(API + path))
+            .andExpect(method(HttpMethod.PUT))
+            .andRespond(withStatus(HttpStatus.CREATED)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("""
+                    {"content":{"path":"docs/example.md","sha":"blob123",
+                      "html_url":"https://github.com/owner/repo/blob/main/docs/example.md"},
+                      "commit":{"sha":"commit456"}}
+                    """));
+
+        ToolOutput result = tools.request("PUT", path, Map.of("message", "Add example", "content", "SGk="));
+
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text()).contains("Created", "201", "content:", "docs/example.md", "blob123",
+            "https://github.com/owner/repo/blob/main/docs/example.md", "commit456");
+        server.verify();
+    }
+
+    @Test
     void createsPrWithActionSummaryAndNormalizesPagination() {
         token();
         String createdPr = "{\"number\":12,\"title\":\"change\",\"state\":\"open\",\"html_url\":\"https://github.com/owner/repo/pull/12\"}";

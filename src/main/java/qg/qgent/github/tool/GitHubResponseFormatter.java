@@ -93,9 +93,9 @@ final class GitHubResponseFormatter {
     }
 
     private static String writeVerb(HttpMethod method, int status) {
+        if (status == 201) return "Created";
         if (method == HttpMethod.DELETE) return "Deleted";
         if (method == HttpMethod.PATCH || method == HttpMethod.PUT) return "Updated";
-        if (status == 201) return "Created";
         if (status == 202) return "Accepted";
         return "Succeeded";
     }
@@ -205,7 +205,8 @@ final class GitHubResponseFormatter {
             }
         }
         for (String key : fields.keySet()) {
-            if (!LONG_TEXT_KEY_SET.contains(key) && seen.add(key)) {
+            if (LONG_TEXT_KEY_SET.contains(key) && fields.get(key).isTextual()) continue;
+            if (seen.add(key)) {
                 orderedKeys.add(key);
             }
         }
