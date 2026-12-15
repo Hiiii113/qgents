@@ -2617,6 +2617,7 @@ class AgentChatServiceTest {
                 replyMessageId,
                 groups,
                 history,
+                memories,
                 groupMemory,
                 agentMemories,
                 agents,
@@ -2898,6 +2899,121 @@ class AgentChatServiceTest {
         verify(fixture.skills(), times(2)).activateSkill(actor, project, skillId);
     }
 
+    @Test
+    void compactionStaysInMemoryWithoutWritingMemoryFilesAndRecordsSummaryUsage() {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        ModelClient model = model();
+        when(model.contextWindow()).thenReturn(10_000L);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger mainCalls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            requests.add(req);
+                            if (req.tools().isEmpty()) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "## Goal\nFinish audit\n## Constraints\nNo schema changes\n## Progress\nChecked memory\n## Key Decisions\nIn-memory summary only\n## Remaining Work\nReply\n## Critical Context\nDone",
+                                                        List.of(),
+                                                        null),
+                                                "stop",
+                                                new ModelClient.Usage(350, 75, 40, 0)));
+                            }
+                            int n = mainCalls.incrementAndGet();
+                            if (n <= 7) {
+                                long prompt = n == 7 ? 9_500L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-mem-" + n,
+                                                                        "read_memory",
+                                                                        "{\"scope\":\"project\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 10, 0)));
+                            }
+                            return Mono.just(
+                                    new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage("Audit complete", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(1_100, 30, 100, 0)));
+                        });
+
+        var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
+
+        AgentChatService.Outcome outcome =
+                fixture.service()
+                        .runTask(
+                                new AgentChatService.TaskRun(
+                                        fixture.agentId(), project, topic, actor, null, false, false),
+                                "Run full audit");
+
+        assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(outcome.text()).isEqualTo("Audit complete");
+        assertThat(outcome.rounds()).isEqualTo(8);
+        assertThat(requests).hasSize(9);
+        // Usage on Outcome and persisted root run includes the summary call (350 prompt, 75 completion, 40 cached).
+        long expectedPrompt = 2_000L * 6 + 9_500L + 350L + 1_100L;
+        long expectedCompletion = 20L * 7 + 75L + 30L;
+        long expectedCached = 10L * 7 + 40L + 100L;
+        assertThat(outcome.metrics().promptTokens()).isEqualTo(expectedPrompt);
+        assertThat(outcome.metrics().completionTokens()).isEqualTo(expectedCompletion);
+        assertThat(outcome.metrics().cachedTokens()).isEqualTo(expectedCached);
+        assertThat(fixture.root().getPromptTokens()).isEqualTo(expectedPrompt);
+
+        // Post-compaction main request preserves verbatim briefing system & initial user task, plus compacted summary.
+        ModelClient.Request firstReq = requests.get(0);
+        ModelClient.Request summaryReq = requests.get(7);
+        ModelClient.Request postCompactionReq = requests.get(8);
+        assertThat(summaryReq.tools()).isEmpty();
+        assertThat(text(postCompactionReq.messages().get(0)))
+                .isEqualTo(text(firstReq.messages().get(0)));
+        assertThat(text(postCompactionReq.messages().get(1)))
+                .isEqualTo(text(firstReq.messages().get(1)));
+        assertThat(text(postCompactionReq.messages().get(2))).contains("In-memory summary only");
+
+        // Summary is strictly in-memory for the current run: NEVER written to project/topic/agent memory.
+        verify(fixture.projectMemories(), never()).update(any(), any(), any());
+        verify(fixture.projectMemories(), never()).edit(any(), any(), any(), any());
+        verify(fixture.agentMemories(), never()).save(any(), any(), any());
+        verify(fixture.agentMemories(), never()).edit(any(), any(), any(), any());
+    }
+
+    @Test
+    void contextLengthOverflowRecoversOnceOrDeliversClearFailureReason() {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        ModelClient failingModel = model();
+        when(failingModel.stream(any(), any()))
+                .thenReturn(
+                        Mono.error(
+                                ModelFailureException.contextLengthExceeded(
+                                        new IllegalStateException("maximum context length"))));
+        var failingFixture =
+                fixture(failingModel, actor, project, topic, TestIds.next(), childExecutor);
+
+        failingFixture
+                .service()
+                .replyToMention(failingFixture.event(), failingFixture.agentId(), "超长初始任务");
+
+        verify(failingFixture.messages())
+                .sendAsAgent(
+                        eq(failingFixture.agentId()),
+                        eq(topic),
+                        argThat(
+                                req -> {
+                                    String msg = String.valueOf(req.getContent().get("text"));
+                                    return msg.contains("上下文") && msg.contains("上限");
+                                }));
+        assertThat(failingFixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(failingFixture.root().getFailureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        verify(failingModel, times(1)).stream(any(), any());
+    }
+
     private boolean childPrompt(ModelClient.Request request) {
         return text(request.messages().getFirst()).contains("temporary subagent");
     }
@@ -2980,6 +3096,7 @@ class AgentChatServiceTest {
             Long replyMessageId,
             TopicService groups,
             ChatHistoryService history,
+            ProjectMemoryService projectMemories,
             TopicMemoryService groupMemory,
             AgentMemoryService agentMemories,
             AgentService agents,

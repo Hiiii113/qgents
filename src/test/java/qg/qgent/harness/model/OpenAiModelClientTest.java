@@ -380,6 +380,50 @@ class OpenAiModelClientTest {
                 .isNotInstanceOf(ModelFailureException.class);
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "context_length_exceeded | This model's maximum context length is 128000 tokens.",
+                "'' | This model's maximum context length is 1048576 tokens. However, you requested 1093399 tokens (700183 in the messages, 393216 in the completion).",
+                "'' | Please reduce the length of the messages or completion."
+            })
+    void streamClassifiesContextLengthExceededHttp400DistinctlyFromNormal400(
+            String errorCode, String errorMessage) {
+        responder =
+                (exchange, body) ->
+                        errorWithCode(
+                                exchange,
+                                400,
+                                "invalid_request_error",
+                                errorCode.isEmpty() ? null : errorCode,
+                                errorMessage);
+
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+                .isInstanceOfSatisfying(
+                        ModelFailureException.class,
+                        failure -> {
+                            assertThat(failure.isContextLengthExceeded()).isTrue();
+                            assertThat(failure.code()).isEqualTo(FailureCode.AGENT_FAILURE);
+                            assertThat(failure.code().upstreamRetryable()).isFalse();
+                        });
+    }
+
+    @Test
+    void streamLeavesOtherInvalidRequestHttp400Unclassified() {
+        responder =
+                (exchange, body) ->
+                        errorWithCode(
+                                exchange,
+                                400,
+                                "invalid_request_error",
+                                "invalid_value",
+                                "Invalid value for max_tokens");
+
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+                .isNotInstanceOf(ModelFailureException.class);
+    }
+
     @Test
     void completeUsesNonStreamingRequest() {
         responder = (exchange, body) -> json(exchange, completion("摘要"));
@@ -510,6 +554,21 @@ class OpenAiModelClientTest {
     private static void error(HttpExchange exchange, int status, String message)
             throws IOException {
         byte[] body = JSON.writeValueAsBytes(Map.of("error", Map.of("message", message)));
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream output = exchange.getResponseBody()) {
+            output.write(body);
+        }
+    }
+
+    private static void errorWithCode(
+            HttpExchange exchange, int status, String type, String code, String message)
+            throws IOException {
+        Map<String, Object> errorBody = new java.util.LinkedHashMap<>();
+        errorBody.put("message", message);
+        if (type != null) errorBody.put("type", type);
+        if (code != null) errorBody.put("code", code);
+        byte[] body = JSON.writeValueAsBytes(Map.of("error", errorBody));
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, body.length);
         try (OutputStream output = exchange.getResponseBody()) {
