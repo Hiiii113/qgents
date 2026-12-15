@@ -63,6 +63,7 @@
 - 仅当当前会话的环境变量 `HC_TERMINAL_ID` 非空时使用 `herdr-core`。其他环境直接使用当前终端，不加载该 Skill，也不调用 `hc`。
 - 建议使用 subagent，使用 pi 命令即可，不需要指定模型名称与思考强度；subagent 本身也可以按需继续派出 subagent。
 - 本地有 gh，并且已配置好授权。
+- 未经用户明确同意，禁止使用 DeepSeek 官方 API Key（`api.deepseek.com`）发起真实模型调用或运行评测。
 
 ## Agent skills
 
