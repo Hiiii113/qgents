@@ -129,6 +129,7 @@ class AgentToolLogMysqlIntegrationTest {
     private static String schemaName;
     private static HikariDataSource dataSource;
     private static SqlSessionTemplate sqlSession;
+    private static boolean schemaCreated;
 
     private final ExecutorService childExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService sandboxPool = Executors.newFixedThreadPool(2);
@@ -150,6 +151,7 @@ class AgentToolLogMysqlIntegrationTest {
         try (Connection conn = DriverManager.getConnection(adminUrl, dbUser, dbPassword);
                 Statement stmt = conn.createStatement()) {
             stmt.execute("CREATE DATABASE `" + schemaName + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            schemaCreated = true;
         } catch (Exception exception) {
             Assumptions.assumeTrue(false, "跳过隔离 MySQL 验证：无法连接 MySQL (" + exception.getMessage() + ")");
         }
@@ -195,7 +197,7 @@ class AgentToolLogMysqlIntegrationTest {
         if (dataSource != null) {
             dataSource.close();
         }
-        if (adminUrl != null && schemaName != null && dbPassword != null && !dbPassword.isBlank()) {
+        if (schemaCreated) {
             try (Connection conn = DriverManager.getConnection(adminUrl, dbUser, dbPassword);
                     Statement stmt = conn.createStatement()) {
                 stmt.execute("DROP DATABASE IF EXISTS `" + schemaName + "`");
