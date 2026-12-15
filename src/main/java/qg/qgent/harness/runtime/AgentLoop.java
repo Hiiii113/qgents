@@ -382,28 +382,18 @@ public class AgentLoop {
         ContextCompactor.Plan plan = maybePlan.get();
         long tokensBefore =
             budget.estimateTokens(conversation.systemPrompt(), currentHistory, toolDefinitions);
-        ModelClient.Request summaryRequest = plan.toRequest(budget.contextWindow());
-        long summaryStartNanos = System.nanoTime();
-        ModelCall call;
-        try {
-            // 摘要属于内部压缩步骤，不向实时正文流推送，也不改写面向用户的首字延迟。
-            call =
-                callModel(
-                    summaryRequest,
-                    RunStreamSink.NONE,
-                    cancelled,
-                    loopStartNanos,
-                    summaryStartNanos,
-                    new AtomicReference<>(),
-                    new AtomicReference<>());
-        } catch (RuntimeException exception) {
-            long elapsedNanos = System.nanoTime() - summaryStartNanos;
-            runMetrics.addModelNanos(elapsedNanos);
-            metrics.recordLlmCall(modelName(), "error", elapsedNanos, null);
-            throw exception;
-        }
-        long elapsedNanos = System.nanoTime() - summaryStartNanos;
-        runMetrics.addModelNanos(elapsedNanos);
+        // 摘要不向实时正文流推送，也不改写面向用户的首字延迟。
+        ModelCallAttempt attempt =
+            timedModelCall(
+                plan.toRequest(budget.contextWindow()),
+                RunStreamSink.NONE,
+                cancelled,
+                loopStartNanos,
+                runMetrics,
+                new AtomicReference<>(),
+                new AtomicReference<>());
+        ModelCall call = attempt.call();
+        long elapsedNanos = attempt.elapsedNanos();
         if (call.failureCode() != null) {
             metrics.recordLlmCall(
                 modelName(),
@@ -427,9 +417,13 @@ public class AgentLoop {
             return CompactionOutcome.failed(cancelledResult(round, runMetrics));
         }
         String summaryText = reply == null || reply.message() == null ? null : reply.message().text();
-        if (summaryText == null || summaryText.isBlank()) {
+        boolean truncated = reply != null && "length".equalsIgnoreCase(reply.finishReason());
+        if (truncated || summaryText == null || summaryText.isBlank()) {
             metrics.recordLlmCall(
-                modelName(), "empty", elapsedNanos, reply == null ? null : reply.usage());
+                modelName(),
+                truncated ? "truncated" : "empty",
+                elapsedNanos,
+                reply == null ? null : reply.usage());
             return CompactionOutcome.failed(
                 new Result(
                     false,
@@ -573,16 +567,34 @@ public class AgentLoop {
         List<ModelMessage> messages = new ArrayList<>(sentHistory.size() + 1);
         messages.add(new ModelMessage.SystemMessage(systemPrompt));
         messages.addAll(sentHistory);
+        return timedModelCall(
+            new ModelClient.Request(messages, toolDefinitions),
+            sink,
+            cancelled,
+            loopStartNanos,
+            runMetrics,
+            runMetrics.firstTokenMs,
+            roundFirstTokenMs);
+    }
+
+    private ModelCallAttempt timedModelCall(
+        ModelClient.Request request,
+        RunStreamSink sink,
+        BooleanSupplier cancelled,
+        long loopStartNanos,
+        RunMetricsState runMetrics,
+        AtomicReference<Long> firstTokenMs,
+        AtomicReference<Long> roundFirstTokenMs) {
         long modelStartNanos = System.nanoTime();
         try {
             ModelCall call =
                 callModel(
-                    new ModelClient.Request(messages, toolDefinitions),
+                    request,
                     sink,
                     cancelled,
                     loopStartNanos,
                     modelStartNanos,
-                    runMetrics.firstTokenMs,
+                    firstTokenMs,
                     roundFirstTokenMs);
             long elapsedNanos = System.nanoTime() - modelStartNanos;
             runMetrics.addModelNanos(elapsedNanos);

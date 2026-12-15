@@ -1321,8 +1321,9 @@ class AgentLoopTest {
         verify(model, times(10)).stream(any(), any());
     }
 
-    @Test
-    void contextLengthExceededFailsCleanlyWhenCompactionItselfFails() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void contextLengthExceededFailsCleanlyWhenCompactionItselfFails(boolean truncated) {
         when(model.contextWindow()).thenReturn(100_000L);
         AgentLoop loop = loop(12);
         AtomicInteger mainCall = new AtomicInteger();
@@ -1331,6 +1332,12 @@ class AgentLoopTest {
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             if (req.tools().isEmpty()) {
+                                if (truncated) {
+                                    return Mono.just(
+                                            new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage("partial summary", List.of(), null),
+                                                    "length"));
+                                }
                                 return reply("   ");
                             }
                             int n = mainCall.incrementAndGet();
