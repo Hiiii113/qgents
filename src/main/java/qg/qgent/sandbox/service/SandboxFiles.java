@@ -12,6 +12,7 @@ import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Workspace 文件操作入口：校验工作区会话后直接调用进程内文件处理器，
@@ -41,10 +42,8 @@ public class SandboxFiles {
         return mutate(id, (session, workspace) -> write.write(workspace, path, content));
     }
 
-    public ToolOutput editFile(
-        Long id, String path, String oldText, String newText, boolean replaceAll) {
-        return mutate(id, (session, workspace) ->
-            edit.edit(workspace, path, oldText, newText, replaceAll));
+    public ToolOutput editFile(Long id, String path, List<FileEditTool.Edit> edits) {
+        return mutate(id, (session, workspace) -> edit.edit(workspace, path, edits));
     }
 
     /**
