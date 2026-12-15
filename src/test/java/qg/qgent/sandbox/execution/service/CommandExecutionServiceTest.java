@@ -665,7 +665,7 @@ class CommandExecutionServiceTest {
 
     private CommandRunTool.Outcome outcome(int exitCode) {
         return new CommandRunTool.Outcome(
-            exitCode, new CommandTail("done", false), new CommandTail("", false));
+            exitCode, new CommandTail("done", false), new CommandTail("", false), null, false);
     }
 
     private ToolExecutionMapper executionMapper(Map<Long, ToolExecutionEntity> rows) {

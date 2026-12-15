@@ -36,6 +36,12 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ClassPathResource;
 import reactor.core.Disposable;
 import qg.qgent.harness.entity.FailureCode;
 
@@ -103,6 +109,96 @@ class OpenAiModelClientTest {
         assertThat(body.get("max_tokens").asLong()).isEqualTo(4096);
         assertThat(body.get("tool_choice").asText()).isEqualTo("none");
         assertThat(body.has("tools")).isFalse();
+    }
+
+    @Test
+    void defaultAiModelPropertiesExposeOneMillionWindowAndSendFixed65536MaxTokens() {
+        responder =
+            (exchange, body) ->
+                sse(exchange, chunk(Map.of("role", "assistant", "content", "ok")), finish("stop"));
+        AiModelProperties properties = new AiModelProperties();
+        properties.setApiKey("test-key");
+        properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        OpenAiModelClient defaultClient = new OpenAiModelClient(properties, JSON);
+        try {
+            defaultClient.stream(request("hello"), delta -> {}).block(WAIT);
+
+            assertThat(defaultClient.contextWindow()).isEqualTo(1_048_576L);
+            assertThat(defaultClient.maxTokens()).isEqualTo(65_536L);
+            assertThat(bodies.get(0).get("model").asText()).isEqualTo("deepseek-flash");
+            assertThat(bodies.get(0).get("max_tokens").asLong()).isEqualTo(65_536L);
+        } finally {
+            defaultClient.destroy();
+        }
+    }
+
+    @Test
+    void explicitAiModelPropertiesOverrideMaxTokensAndContextWindow() {
+        responder =
+            (exchange, body) ->
+                sse(exchange, chunk(Map.of("role", "assistant", "content", "ok")), finish("stop"));
+        AiModelProperties properties = new AiModelProperties();
+        properties.setApiKey("test-key");
+        properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        properties.setContextWindow(262_144L);
+        properties.setMaxTokens(16_384L);
+        OpenAiModelClient customClient = new OpenAiModelClient(properties, JSON);
+        try {
+            customClient.stream(request("hello"), delta -> {}).block(WAIT);
+
+            assertThat(customClient.contextWindow()).isEqualTo(262_144L);
+            assertThat(customClient.maxTokens()).isEqualTo(16_384L);
+            assertThat(bodies.get(0).get("max_tokens").asLong()).isEqualTo(16_384L);
+        } finally {
+            customClient.destroy();
+        }
+    }
+
+    @Test
+    void applicationYamlBindsUnifiedAiDefaultsAndAllowsExplicitOverrides() throws IOException {
+        responder =
+            (exchange, body) ->
+                sse(exchange, chunk(Map.of("role", "assistant", "content", "ok")), finish("stop"));
+
+        AiModelProperties defaults = bindAiProperties(Map.of("DEEPSEEK_API_KEY", "test-key"));
+        assertThat(defaults.getModel()).isEqualTo("deepseek-flash");
+        assertThat(defaults.getContextWindow()).isEqualTo(1_048_576L);
+        assertThat(defaults.getMaxTokens()).isEqualTo(65_536L);
+
+        AiModelProperties overridden =
+            bindAiProperties(
+                Map.of(
+                    "DEEPSEEK_API_KEY",
+                    "test-key",
+                    "AI_BASE_URL",
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "AI_CONTEXT_WINDOW",
+                    "524288",
+                    "AI_MAX_TOKENS",
+                    "32768"));
+        OpenAiModelClient overriddenClient = new OpenAiModelClient(overridden, JSON);
+        try {
+            overriddenClient.stream(request("override"), delta -> {}).block(WAIT);
+
+            assertThat(overriddenClient.contextWindow()).isEqualTo(524_288L);
+            assertThat(overriddenClient.maxTokens()).isEqualTo(32_768L);
+            assertThat(bodies.get(0).get("max_tokens").asLong()).isEqualTo(32_768L);
+        } finally {
+            overriddenClient.destroy();
+        }
+    }
+
+    private static AiModelProperties bindAiProperties(Map<String, Object> envOverrides)
+        throws IOException {
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("testOverrides", envOverrides));
+        List<PropertySource<?>> yamlSources =
+            new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yaml"));
+        for (PropertySource<?> source : yamlSources) {
+            environment.getPropertySources().addLast(source);
+        }
+        return Binder.get(environment).bind("app.ai", AiModelProperties.class).get();
     }
 
     @Test
@@ -284,6 +380,50 @@ class OpenAiModelClientTest {
                 .isNotInstanceOf(ModelFailureException.class);
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "context_length_exceeded | This model's maximum context length is 128000 tokens.",
+                "'' | This model's maximum context length is 1048576 tokens. However, you requested 1093399 tokens (700183 in the messages, 393216 in the completion).",
+                "'' | Please reduce the length of the messages or completion."
+            })
+    void streamClassifiesContextLengthExceededHttp400DistinctlyFromNormal400(
+            String errorCode, String errorMessage) {
+        responder =
+                (exchange, body) ->
+                        errorWithCode(
+                                exchange,
+                                400,
+                                "invalid_request_error",
+                                errorCode.isEmpty() ? null : errorCode,
+                                errorMessage);
+
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+                .isInstanceOfSatisfying(
+                        ModelFailureException.class,
+                        failure -> {
+                            assertThat(failure.isContextLengthExceeded()).isTrue();
+                            assertThat(failure.code()).isEqualTo(FailureCode.AGENT_FAILURE);
+                            assertThat(failure.code().upstreamRetryable()).isFalse();
+                        });
+    }
+
+    @Test
+    void streamLeavesOtherInvalidRequestHttp400Unclassified() {
+        responder =
+                (exchange, body) ->
+                        errorWithCode(
+                                exchange,
+                                400,
+                                "invalid_request_error",
+                                "invalid_value",
+                                "Invalid value for max_tokens");
+
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+                .isNotInstanceOf(ModelFailureException.class);
+    }
+
     @Test
     void completeUsesNonStreamingRequest() {
         responder = (exchange, body) -> json(exchange, completion("摘要"));
@@ -381,7 +521,13 @@ class OpenAiModelClientTest {
 
     private static OpenAiModelClient client(int port) {
         return new OpenAiModelClient(
-            "test-key", "http://127.0.0.1:" + port, "test-model", 0.2, 4096, JSON);
+            "test-key",
+            "http://127.0.0.1:" + port,
+            "test-model",
+            0.2,
+            4096,
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
+            JSON);
     }
 
     private static ModelClient.Request request(String text) {
@@ -414,6 +560,21 @@ class OpenAiModelClientTest {
     private static void error(HttpExchange exchange, int status, String message)
             throws IOException {
         byte[] body = JSON.writeValueAsBytes(Map.of("error", Map.of("message", message)));
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream output = exchange.getResponseBody()) {
+            output.write(body);
+        }
+    }
+
+    private static void errorWithCode(
+            HttpExchange exchange, int status, String type, String code, String message)
+            throws IOException {
+        Map<String, Object> errorBody = new java.util.LinkedHashMap<>();
+        errorBody.put("message", message);
+        if (type != null) errorBody.put("type", type);
+        if (code != null) errorBody.put("code", code);
+        byte[] body = JSON.writeValueAsBytes(Map.of("error", errorBody));
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, body.length);
         try (OutputStream output = exchange.getResponseBody()) {

@@ -39,7 +39,7 @@ public interface WorkSession {
                 ? "."
                 : directory.trim().replace('\\', '/');
         if (input.startsWith("/") || input.matches("^[A-Za-z]:/.*") || input.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("工作目录必须位于 Workspace 内");
+            throw new IllegalArgumentException("Working directory must stay inside workspace");
         }
         List<String> parts = new ArrayList<>();
         for (String item : (base == null ? "." : base).split("/")) {
@@ -48,7 +48,7 @@ public interface WorkSession {
         for (String item : input.split("/")) {
             if (item.isBlank() || ".".equals(item)) continue;
             if ("..".equals(item)) {
-                if (parts.isEmpty()) throw new IllegalArgumentException("工作目录必须位于 Workspace 内");
+                if (parts.isEmpty()) throw new IllegalArgumentException("Working directory must stay inside workspace");
                 parts.remove(parts.size() - 1);
             } else {
                 parts.add(item);

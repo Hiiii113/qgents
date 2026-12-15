@@ -11,13 +11,14 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import qg.qgent.agent.dto.AgentApplicationRequest;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.common.web.ApiException;
+import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.support.TestIds;
 
@@ -35,7 +36,7 @@ class AgentApplicationToolsTest {
         ToolRegistry registry = new ToolRegistry(new ObjectMapper());
         registry.register(tools);
         assertThat(registry.callbacks())
-                .extracting(callback -> callback.name())
+                .extracting(ToolCallback::name)
                 .containsExactlyInAnyOrder(
                         "submit_agent_application",
                         "list_pending_agent_applications",
@@ -56,13 +57,13 @@ class AgentApplicationToolsTest {
         when(applications.apply(eq(actor), eq(projectId), any(AgentApplicationRequest.class)))
                 .thenReturn(application);
 
-        Map<String, Object> result =
+        ToolOutput result =
                 tools.submitAgentApplication("评审助手", "负责代码评审", "你负责评审 Pull Request", "");
 
-        assertThat(result)
-                .containsEntry("ok", true)
-                .containsEntry("applicationId", application.getId().toString())
-                .containsEntry("status", "PENDING");
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("applicationId=" + application.getId(), "status=PENDING")
+                .doesNotContain("\"ok\"");
         verify(applications)
                 .apply(
                         eq(actor),
@@ -76,35 +77,36 @@ class AgentApplicationToolsTest {
 
     @Test
     void applicationWithoutNameIsRejectedWithoutTouchingTheService() {
-        Map<String, Object> result = tools.submitAgentApplication("  ", null, "提示词", null);
+        ToolOutput result = tools.submitAgentApplication("  ", null, "提示词", null);
 
-        assertThat(result)
-                .containsEntry("ok", false)
-                .containsEntry("errorCode", "INVALID_ARGUMENT");
+        assertThat(result.isFailed()).isTrue();
+        assertThat(result.errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(result.text()).doesNotContain("\"ok\"");
         verify(applications, never()).apply(any(), any(), any());
     }
 
     @Test
-    void pendingApplicationsAreListedWithTheFieldsTheModelNeedsToDescribeThem() {
+    void pendingApplicationsPreserveOriginalTextAndOmitBlankDescription() {
         AgentEntity first = pending(TestIds.next());
         AgentEntity second = pending(TestIds.next());
+        second.setName("安全审计");
         second.setDescription(null);
         when(applications.pendingApplications(actor, projectId)).thenReturn(List.of(first, second));
 
-        Map<String, Object> result = tools.listPendingAgentApplications();
+        ToolOutput result = tools.listPendingAgentApplications();
 
-        assertThat(result).containsEntry("ok", true);
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> listed = (List<Map<String, Object>>) result.get("applications");
-        assertThat(listed).hasSize(2);
-        assertThat(listed.get(0))
-                .containsEntry("applicationId", first.getId().toString())
-                .containsEntry("name", "评审助手")
-                .containsEntry("description", "负责代码评审")
-                .containsEntry("systemPrompt", "你负责评审 Pull Request")
-                .containsEntry("systemPromptTruncated", false);
-        // 没有描述的申请回报空字符串，模型不用区分 null 与缺失字段。
-        assertThat(listed.get(1)).containsEntry("description", "");
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains(
+                        "applicationId=" + first.getId(),
+                        "name=评审助手",
+                        "description: 负责代码评审",
+                        "systemPrompt: 你负责评审 Pull Request",
+                        "applicationId=" + second.getId(),
+                        "name=安全审计")
+                .doesNotContain("\"ok\"", "null", "[truncated]");
+        // Blank description is omitted rather than rendered as an empty field.
+        assertThat(result.text().split("description:")).hasSize(2);
     }
 
     @Test
@@ -113,21 +115,22 @@ class AgentApplicationToolsTest {
         pending.setSystemPrompt("规".repeat(500));
         when(applications.pendingApplications(actor, projectId)).thenReturn(List.of(pending));
 
-        Map<String, Object> result = tools.listPendingAgentApplications();
+        ToolOutput result = tools.listPendingAgentApplications();
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> listed = (Map<String, Object>) ((List<?>) result.get("applications")).getFirst();
-        assertThat((String) listed.get("systemPrompt")).hasSize(403).endsWith("...");
-        assertThat(listed).containsEntry("systemPromptTruncated", true);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("规".repeat(400) + "...", "[truncated]")
+                .doesNotContain("规".repeat(401));
     }
 
     @Test
-    void emptyPendingQueueIsListedAsAnEmptyList() {
+    void emptyPendingQueueReturnsConciseMessage() {
         when(applications.pendingApplications(actor, projectId)).thenReturn(List.of());
 
-        Map<String, Object> result = tools.listPendingAgentApplications();
+        ToolOutput result = tools.listPendingAgentApplications();
 
-        assertThat(result).containsEntry("ok", true).containsEntry("applications", List.of());
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text()).isEqualTo("No pending agent applications.");
     }
 
     @Test
@@ -136,23 +139,23 @@ class AgentApplicationToolsTest {
         activated.setStatus(AgentEntity.STATUS_ACTIVE);
         when(applications.approve(actor, projectId, activated.getId())).thenReturn(activated);
 
-        Map<String, Object> result = tools.approveAgentApplication(activated.getId().toString());
+        ToolOutput result = tools.approveAgentApplication(activated.getId().toString());
 
-        assertThat(result)
-                .containsEntry("ok", true)
-                .containsEntry("status", "ACTIVE")
-                .containsEntry("applicationId", activated.getId().toString());
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("applicationId=" + activated.getId(), "status=ACTIVE")
+                .doesNotContain("\"ok\"");
         verify(applications).approve(actor, projectId, activated.getId());
     }
 
     @Test
     void invalidApplicationIdIsAToolErrorWithoutTouchingTheService() {
-        assertThat(tools.approveAgentApplication("评审助手"))
-                .containsEntry("ok", false)
-                .containsEntry("errorCode", "AGENT_APPLICATION_ID_INVALID");
-        assertThat(tools.rejectAgentApplication(" "))
-                .containsEntry("ok", false)
-                .containsEntry("errorCode", "AGENT_APPLICATION_ID_INVALID");
+        ToolOutput approve = tools.approveAgentApplication("评审助手");
+        assertThat(approve.isFailed()).isTrue();
+        assertThat(approve.errorCode()).isEqualTo("AGENT_APPLICATION_ID_INVALID");
+        ToolOutput reject = tools.rejectAgentApplication(" ");
+        assertThat(reject.isFailed()).isTrue();
+        assertThat(reject.errorCode()).isEqualTo("AGENT_APPLICATION_ID_INVALID");
         verify(applications, never()).approve(any(), any(), any());
         verify(applications, never()).reject(any(), any(), any());
     }
@@ -165,11 +168,11 @@ class AgentApplicationToolsTest {
                         new ApiException(
                                 HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限"));
 
-        Map<String, Object> result = tools.approveAgentApplication(application.toString());
+        ToolOutput result = tools.approveAgentApplication(application.toString());
 
-        assertThat(result)
-                .containsEntry("ok", false)
-                .containsEntry("errorCode", "PROJECT_ADMIN_REQUIRED");
+        assertThat(result.isFailed()).isTrue();
+        assertThat(result.errorCode()).isEqualTo("PROJECT_ADMIN_REQUIRED");
+        assertThat(result.text()).contains("PROJECT_ADMIN_REQUIRED").doesNotContain("\"ok\"");
     }
 
     @Test
@@ -178,9 +181,12 @@ class AgentApplicationToolsTest {
         rejected.setStatus(AgentEntity.STATUS_REJECTED);
         when(applications.reject(actor, projectId, rejected.getId())).thenReturn(rejected);
 
-        Map<String, Object> result = tools.rejectAgentApplication(rejected.getId().toString());
+        ToolOutput result = tools.rejectAgentApplication(rejected.getId().toString());
 
-        assertThat(result).containsEntry("ok", true).containsEntry("status", "REJECTED");
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+                .contains("applicationId=" + rejected.getId(), "status=REJECTED")
+                .doesNotContain("\"ok\"");
         verify(applications).reject(actor, projectId, rejected.getId());
     }
 

@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.runtime;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -8,8 +9,13 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
+import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.output.CommandOutput.LimitedOutputStream;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +80,52 @@ public class DockerCommandExecutor implements CommandExecutor {
         try {
             return executeLocked(
                 sandbox, workingDirectory, command, timeout, environment, outputDirectory);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public String stageFullLog(SandboxAllocation sandbox, Long executionId, Path outputDirectory) {
+        if (sandbox == null || sandbox.getRuntimeHandle() == null) {
+            throw new IllegalStateException("Sandbox container handle is missing");
+        }
+        String fileName = "qgents-cmd-" + executionId + ".log";
+        String containerPath = "/tmp/" + fileName;
+        ReentrantLock lock =
+            sandboxCommandLocks.computeIfAbsent(
+                sandbox.getRuntimeHandle(), ignored -> new ReentrantLock());
+        lock.lock();
+        try (InputStream tar =
+            CommandOutput.openFullLogTar(
+                outputDirectory, fileName, properties.containerUid(), properties.containerGid())) {
+            // Docker 的归档复制可能写到挂载点下层，必须在运行中的容器内解包到 tmpfs。
+            String execId = docker.execCreateCmd(sandbox.getRuntimeHandle())
+                .withAttachStdin(true)
+                .withAttachStderr(true)
+                // 每次读取一个 512 字节块，避免短归档等待 Docker Exec 关闭 stdin。
+                .withCmd("tar", "-xb", "1", "-C", "/tmp", "-f", "-")
+                .exec().getId();
+            try (var callback =
+                new ExecStartResultCallback(OutputStream.nullOutputStream(), OutputStream.nullOutputStream())) {
+                if (!docker.execStartCmd(execId).withStdIn(tar).exec(callback).awaitCompletion(30, TimeUnit.SECONDS)) {
+                    throw new IOException("Sandbox log extraction timed out");
+                }
+            }
+            if (!Long.valueOf(0).equals(docker.inspectExecCmd(execId).exec().getExitCodeLong())) {
+                throw new IOException("Sandbox log extraction failed");
+            }
+            return containerPath;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new LogStagingException(exception);
+        } catch (IOException | DockerException | java.io.UncheckedIOException exception) {
+            log.warn(
+                "sandbox full log copy failed executionId={} sandboxId={} category={}",
+                executionId,
+                sandbox.getId(),
+                exception.getClass().getSimpleName());
+            throw new LogStagingException(exception);
         } finally {
             lock.unlock();
         }

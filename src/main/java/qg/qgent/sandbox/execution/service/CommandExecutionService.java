@@ -334,6 +334,21 @@ public class CommandExecutionService {
             CommandOutput.read(directory, "stderr", stderrOffset, count));
     }
 
+    /**
+     * 读取命令合并尾部输出（最多 2000 行或 50 KiB），用于超时或取消后的部分输出汇总。
+     */
+    public Map<String, Object> tailOutput(Long executionId, boolean stageLog) {
+        ToolExecutionEntity execution = require(executionId);
+        if (!COMMAND_TOOL.equals(execution.getToolName()))
+            throw new SandboxException(
+                HttpStatus.UNPROCESSABLE_ENTITY, "NOT_COMMAND_EXECUTION", "只有命令执行提供输出窗口");
+        var sandbox = sandboxes.findAllocation(UUID.fromString(execution.getSandboxId()));
+        var directory =
+            CommandOutput.directory(
+                paths.resolveLocal(sandbox.getWorkspaceStorageKey()), executionId);
+        return commands.outcome(sandbox, executionId, directory, -1, Map.of(), stageLog).toMap();
+    }
+
     private void run(
         Long executionId,
         SandboxAllocation sandbox,

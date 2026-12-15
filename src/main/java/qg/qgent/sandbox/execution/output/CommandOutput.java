@@ -4,7 +4,10 @@ import qg.qgent.sandbox.runtime.CommandExecutionResult;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +19,15 @@ import java.util.Map;
  * 统一命令输出的流式保存、有界脱敏保存和读取窗口；输出位于工作区旁侧目录。
  */
 public final class CommandOutput {
+    public static final int MAX_TAIL_LINES = 2000;
+    public static final int MAX_TAIL_BYTES = 50 * 1024;
+
+    public record CombinedTail(CommandTail stdout, CommandTail stderr) {
+        public boolean truncated() {
+            return stdout.truncated() || stderr.truncated();
+        }
+    }
+
     private CommandOutput() {
     }
 
@@ -77,24 +89,129 @@ public final class CommandOutput {
     }
 
     public static CommandTail tail(Path directory, String stream) {
+        return tail(directory, stream, MAX_TAIL_LINES, MAX_TAIL_BYTES);
+    }
+
+    public static CommandTail tail(Path directory, String stream, int maxLines, int maxBytes) {
         Path file = directory.resolve(stream);
         if (!Files.exists(file)) return new CommandTail("", false);
-        try (var input = java.nio.channels.FileChannel.open(file)) {
+        try (var input = FileChannel.open(file)) {
             long size = input.size();
-            long offset = Math.max(0, size - 16000);
+            if (size == 0) return new CommandTail("", false);
+            if (maxLines <= 0 || maxBytes <= 0) return new CommandTail("", true);
+            long offset = Math.max(0, size - maxBytes);
             input.position(offset);
-            var buffer = java.nio.ByteBuffer.allocate((int) Math.min(size, 16000));
+            int readSize = (int) Math.min(size, maxBytes);
+            byte[] bytes = new byte[readSize];
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
             while (buffer.hasRemaining() && input.read(buffer) != -1) {
             }
-            buffer.flip();
-            if (offset > 0)
-                while (buffer.hasRemaining() && (buffer.get(buffer.position()) & 0xc0) == 0x80)
-                    buffer.get();
-            return new CommandTail(
-                StandardCharsets.UTF_8.decode(buffer).toString(), offset > 0);
-        } catch (java.io.IOException exception) {
+            int len = buffer.position();
+            int start = 0;
+            if (offset > 0) {
+                while (start < len && (bytes[start] & 0xc0) == 0x80) {
+                    start++;
+                }
+            }
+            int scanEnd = (len > start && bytes[len - 1] == '\n') ? len - 1 : len;
+            int newlines = 0;
+            int lineStart = start;
+            boolean lineTruncated = false;
+            for (int i = scanEnd - 1; i >= start; i--) {
+                if (bytes[i] == '\n') {
+                    newlines++;
+                    if (newlines == maxLines) {
+                        lineStart = i + 1;
+                        lineTruncated = true;
+                        break;
+                    }
+                }
+            }
+            String text =
+                StandardCharsets.UTF_8
+                    .decode(ByteBuffer.wrap(bytes, lineStart, len - lineStart))
+                    .toString();
+            // 非法字节解码为 U+FFFD 后可能占用更多 UTF-8 字节。
+            if (text.indexOf('\uFFFD') >= 0) {
+                byte[] decoded = text.getBytes(StandardCharsets.UTF_8);
+                if (decoded.length > maxBytes) {
+                    int first = decoded.length - maxBytes;
+                    while ((decoded[first] & 0xc0) == 0x80) first++;
+                    return new CommandTail(
+                        new String(decoded, first, decoded.length - first, StandardCharsets.UTF_8), true);
+                }
+            }
+            return new CommandTail(text, offset > 0 || lineTruncated);
+        } catch (IOException exception) {
             throw new IllegalStateException("读取命令输出失败", exception);
         }
+    }
+
+    public static CombinedTail tail(Path directory) {
+        return tail(directory, MAX_TAIL_LINES, MAX_TAIL_BYTES);
+    }
+
+    public static CombinedTail tail(Path directory, int maxLines, int maxBytes) {
+        CommandTail rawOut = tail(directory, "stdout", maxLines, maxBytes);
+        CommandTail rawErr = tail(directory, "stderr", maxLines, maxBytes);
+        if (rawOut.text().isEmpty() || rawErr.text().isEmpty()) {
+            return new CombinedTail(rawOut, rawErr);
+        }
+        int outLines = lineCount(rawOut.text());
+        int errLines = lineCount(rawErr.text());
+        int outBytes = byteCount(rawOut.text());
+        int errBytes = byteCount(rawErr.text());
+        if (outLines + errLines <= maxLines && outBytes + errBytes <= maxBytes) {
+            return new CombinedTail(rawOut, rawErr);
+        }
+        int[] lineBudget = splitBudget(maxLines, outLines, errLines);
+        int[] byteBudget = splitBudget(maxBytes, outBytes, errBytes);
+        CommandTail stdout =
+            (lineBudget[0] < outLines || byteBudget[0] < outBytes)
+                ? tail(directory, "stdout", lineBudget[0], byteBudget[0])
+                : rawOut;
+        CommandTail stderr =
+            (lineBudget[1] < errLines || byteBudget[1] < errBytes)
+                ? tail(directory, "stderr", lineBudget[1], byteBudget[1])
+                : rawErr;
+        return new CombinedTail(stdout, stderr);
+    }
+
+    public static int lineCount(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int lines = 1;
+        int end = text.endsWith("\n") ? text.length() - 1 : text.length();
+        for (int i = 0; i < end; i++) {
+            if (text.charAt(i) == '\n') lines++;
+        }
+        return lines;
+    }
+
+    public static int byteCount(String text) {
+        return text == null || text.isEmpty() ? 0 : text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /**
+     * Streams host stdout/stderr files into a single-file POSIX ustar tar archive without loading
+     * the full log into heap memory.
+     */
+    public static InputStream openFullLogTar(Path directory, String entryName, int uid, int gid)
+        throws IOException {
+        return CommandLogArchive.open(directory, entryName, uid, gid);
+    }
+
+    private static int[] splitBudget(int total, int firstNeed, int secondNeed) {
+        if (firstNeed + secondNeed <= total) {
+            return new int[] {firstNeed, secondNeed};
+        }
+        int half = total / 2;
+        if (firstNeed <= half) {
+            return new int[] {firstNeed, total - firstNeed};
+        }
+        if (secondNeed <= half) {
+            return new int[] {total - secondNeed, secondNeed};
+        }
+        return new int[] {total - half, half};
     }
 
     public static String redact(String value, Map<String, String> environment) {
@@ -155,7 +272,7 @@ public final class CommandOutput {
 
         public List<String> lines() {
             String value = value();
-            if (truncated) value += System.lineSeparator() + "[输出超过限制，已截断]";
+            if (truncated) value += System.lineSeparator() + "[output exceeded limit and was truncated]";
             return value.isEmpty() ? List.of() : Arrays.asList(value.split("\\R"));
         }
 

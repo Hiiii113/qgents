@@ -52,6 +52,17 @@ public class WorkspaceRepositoryService {
     private final ObjectMapper json;
 
     /**
+     * 截断提交哈希为 7 位短 HEAD；为空时返回 null。
+     */
+    public static String shortHead(String head) {
+        if (head == null || head.isBlank()) {
+            return null;
+        }
+        String trimmed = head.trim();
+        return trimmed.length() > 7 ? trimmed.substring(0, 7) : trimmed;
+    }
+
+    /**
      * 仓库标识、展示名或本地身份、工作树路径、当前分支与 HEAD、状态。
      */
     public record RepositoryView(
@@ -63,6 +74,23 @@ public class WorkspaceRepositoryService {
         String state,
         boolean managed,
         boolean imported) {
+
+        /**
+         * 格式化已就绪仓库的简洁单行摘要（path、可选展示名、branch、7 位短 HEAD）。
+         */
+        public String formatPrepared() {
+            StringBuilder line = new StringBuilder();
+            line.append("path=").append(path);
+            if (name != null && !name.isBlank() && !name.equals(path)) {
+                line.append(" (").append(name).append(')');
+            }
+            String effectiveBranch =
+                branch != null && !branch.isBlank() ? branch : "(detached)";
+            String shortHead = shortHead(head);
+            line.append(", branch=").append(effectiveBranch);
+            line.append(", head=").append(shortHead == null ? "none" : shortHead);
+            return line.toString();
+        }
     }
 
     /**
@@ -82,18 +110,18 @@ public class WorkspaceRepositoryService {
     }
 
     /**
-     * 列出 Workspace 内实际存在的仓库，包括由命令创建、不受管理的 Git 仓库。
+     * 只读列出 Workspace 内实际存在的仓库，包括由命令创建、不受管理的 Git 仓库；不创建缺失目录。
      */
     public List<RepositoryView> list(Long projectId, WorkspaceEntity workspace) {
         String directory = WorkspaceService.directoryName(workspace);
-        Path workspaceRoot = directories.workspace(projectId, directory);
+        Path workspaceRoot = directories.workspacePath(projectId, directory);
         Map<Long, ProjectRepositoryEntity> imported = imported(projectId);
         Map<Long, State> states = states(projectId, directory);
         List<RepositoryView> result = new ArrayList<>();
         for (State state : states.values()) {
             ProjectRepositoryEntity remote = imported.get(state.providerRepositoryId());
             Path worktree =
-                directories.worktree(projectId, directory, state.providerRepositoryId());
+                directories.worktreePath(projectId, directory, state.providerRepositoryId());
             Worktree inspected = inspect(projectId, worktree);
             result.add(
                 new RepositoryView(
@@ -106,18 +134,20 @@ public class WorkspaceRepositoryService {
                     true,
                     remote != null));
         }
-        for (Path candidate : untrackedRepositories(workspaceRoot, states.keySet())) {
-            Worktree inspected = inspect(projectId, candidate);
-            result.add(
-                new RepositoryView(
-                    null,
-                    candidate.getFileName().toString(),
-                    relative(workspaceRoot, candidate),
-                    inspected.branch(),
-                    inspected.head(),
-                    inspected.state(),
-                    false,
-                    false));
+        if (Files.isDirectory(workspaceRoot)) {
+            for (Path candidate : untrackedRepositories(workspaceRoot, states.keySet())) {
+                Worktree inspected = inspect(projectId, candidate);
+                result.add(
+                    new RepositoryView(
+                        null,
+                        candidate.getFileName().toString(),
+                        relative(workspaceRoot, candidate),
+                        inspected.branch(),
+                        inspected.head(),
+                        inspected.state(),
+                        false,
+                        false));
+            }
         }
         return result;
     }
@@ -136,8 +166,8 @@ public class WorkspaceRepositoryService {
         String directory = WorkspaceService.directoryName(workspace);
         String path =
             relative(
-                directories.workspace(projectId, directory),
-                directories.worktree(projectId, directory, providerRepositoryId));
+                directories.workspacePath(projectId, directory),
+                directories.worktreePath(projectId, directory, providerRepositoryId));
         return locks.execute(
             projectId + "/repos/" + providerRepositoryId,
             () -> {
@@ -154,7 +184,7 @@ public class WorkspaceRepositoryService {
                 Worktree existing =
                     inspect(
                         projectId,
-                        directories.worktree(
+                        directories.worktreePath(
                             projectId, directory, providerRepositoryId));
                 if (READY.equals(existing.state())) {
                     return reused(
@@ -311,7 +341,7 @@ public class WorkspaceRepositoryService {
         Worktree defaultWorktree =
             inspect(
                 projectId,
-                directories.worktree(projectId, "default", providerRepositoryId));
+                directories.worktreePath(projectId, "default", providerRepositoryId));
         if (READY.equals(defaultWorktree.state()) && defaultWorktree.head() != null) {
             return defaultWorktree.head();
         }
@@ -613,7 +643,7 @@ public class WorkspaceRepositoryService {
             return null;
         }
         return directories
-            .projectRoot(projectId)
+            .projectRootPath(projectId)
             .resolve(containerPath.substring(prefix.length()))
             .normalize();
     }
@@ -650,18 +680,17 @@ public class WorkspaceRepositoryService {
     }
 
     private Map<Long, State> states(Long projectId, String directory) {
-        Path root =
-            directories
-                .gitRoot(projectId)
-                .resolve("qgents")
-                .resolve("workspaces")
-                .resolve(directory);
+        Path root = directories.repositoryStatesPath(projectId, directory);
         Map<Long, State> result = new LinkedHashMap<>();
         if (!Files.isDirectory(root)) {
             return result;
         }
         try (Stream<Path> entries = Files.list(root)) {
-            for (Path entry : entries.toList()) {
+            List<Path> sorted =
+                entries
+                    .sorted(Comparator.comparing(entry -> entry.getFileName().toString()))
+                    .toList();
+            for (Path entry : sorted) {
                 String fileName = entry.getFileName().toString();
                 if (!fileName.endsWith(".json")) continue;
                 Long id = parseId(fileName.substring(0, fileName.length() - ".json".length()));

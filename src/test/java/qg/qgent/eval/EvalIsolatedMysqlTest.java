@@ -69,6 +69,7 @@ import qg.qgent.project.dto.ProjectResponse;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.dto.TeamResponse;
 import qg.qgent.team.mapper.TeamMemberMapper;
 import qg.qgent.team.service.TeamService;
@@ -672,6 +673,7 @@ class EvalIsolatedMysqlTest {
         when(agentService.defaultAgent(anyLong())).thenReturn(agent);
 
         MessageMapper messageMapper = mock(MessageMapper.class);
+        SkillMapper skillMapper = mock(SkillMapper.class);
 
         ProjectMemoryService projectMemoryService = mock(ProjectMemoryService.class);
         ProjectMemoryResponse pm = new ProjectMemoryResponse();
@@ -722,6 +724,7 @@ class EvalIsolatedMysqlTest {
             topicService,
             agentService,
             messageMapper,
+            skillMapper,
             projectMemoryService,
             topicMemoryService,
             agentMemoryService,

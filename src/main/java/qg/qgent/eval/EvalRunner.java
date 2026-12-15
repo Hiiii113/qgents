@@ -1,6 +1,5 @@
 package qg.qgent.eval;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +22,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +38,7 @@ import qg.qgent.chat.service.TopicService;
 import qg.qgent.eval.entity.EvalBatchEntity;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
+import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
@@ -53,6 +55,8 @@ import qg.qgent.project.entity.ProjectMemberEntity;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.skill.entity.SkillEntity;
+import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.dto.TeamCreateRequest;
 import qg.qgent.team.dto.TeamResponse;
 import qg.qgent.team.entity.TeamMemberEntity;
@@ -73,6 +77,9 @@ public class EvalRunner {
     private static final Logger log = LoggerFactory.getLogger(EvalRunner.class);
     private static final DateTimeFormatter BATCH_TIME =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+    private static final Pattern OPENAI_SDK_STATUS =
+        Pattern.compile("com\\.openai\\.errors\\.[A-Za-z0-9_]+Exception:\\s*(\\d{3}):");
+    private static final Set<Integer> UPSTREAM_HTTP_STATUSES = Set.of(401, 402, 403, 429);
 
     private final UserMapper userMapper;
     private final TeamService teamService;
@@ -82,6 +89,7 @@ public class EvalRunner {
     private final TopicService groupService;
     private final AgentService agentService;
     private final MessageMapper messageMapper;
+    private final SkillMapper skillMapper;
     private final ProjectMemoryService projectMemoryService;
     private final TopicMemoryService groupMemoryService;
     private final AgentMemoryService agentMemoryService;
@@ -121,15 +129,7 @@ public class EvalRunner {
         EvalModelConfig modelConfig =
             EvalModelConfig.load(evalsDir.resolve("models.yaml"), objectMapper);
         List<EvalCase> allCases = EvalCase.loadAll(evalsDir.resolve("cases"), objectMapper);
-        List<EvalCase> selected =
-            allCases.stream()
-                .filter(c -> options.caseId() == null || options.caseId().equals(c.getId()))
-                .filter(
-                    c ->
-                        options.suite() == null
-                            || "all".equalsIgnoreCase(options.suite())
-                            || options.suite().equalsIgnoreCase(c.getSuite()))
-                .toList();
+        List<EvalCase> selected = selectCases(allCases, options.suite(), options.caseId());
         if (selected.isEmpty()) {
             throw new IllegalArgumentException(
                 "未匹配到评测用例 (suite=" + options.suite() + ", case=" + options.caseId() + ")");
@@ -381,12 +381,11 @@ public class EvalRunner {
                         ? env.memberUserId()
                         : env.adminUserId();
                 AgentChatService.TaskRun task =
-                    new AgentChatService.TaskRun(
+                    AgentChatService.TaskRun.forTask(
                         env.agentId(),
                         env.projectId(),
                         env.defaultTopicId(),
                         actorId,
-                        null,
                         turn.isDirect());
                 final Thread worker = Thread.currentThread();
                 ScheduledFuture<?> timeoutTask =
@@ -452,6 +451,35 @@ public class EvalRunner {
                     return buildAttemptReport(batchMeta, snapshot, attempt, evidencePath, modelConfig,
                         new AttemptRun(rootRunIds, RunStatus.CANCELLED.name(), elapsedMs(wallStart),
                             totalMetrics, totalRounds, allTools, finalResponse), timeout);
+                }
+                if (outcome.status() == RunStatus.FAILED) {
+                    FailureCode failureCode = loadFailureCode(lastRunId);
+                    String upstreamError =
+                        classifyUpstreamEnvironmentError(outcome.status(), failureCode, finalResponse);
+                    if (upstreamError != null) {
+                        List<AgentRunToolEntity> allTools = collectDeduplicatedTools(rootRunIds);
+                        return buildAttemptReport(
+                            batchMeta,
+                            snapshot,
+                            attempt,
+                            evidencePath,
+                            modelConfig,
+                            new AttemptRun(
+                                rootRunIds,
+                                lastRunStatus,
+                                elapsedMs(wallStart),
+                                totalMetrics,
+                                totalRounds,
+                                allTools,
+                                finalResponse),
+                            new EvalGrader.GradingResult(
+                                EvalReport.Verdict.ERROR,
+                                "UPSTREAM_API_ERROR",
+                                upstreamError,
+                                List.of(),
+                                List.of(),
+                                List.of(upstreamError)));
+                    }
                 }
                 if (i + 1 < turns.size()) {
                     appendHistory(
@@ -527,11 +555,7 @@ public class EvalRunner {
             return List.of();
         }
         Set<Long> allRunIds = new LinkedHashSet<>(rootRunIds);
-        List<AgentRunEntity> children =
-            agentRunMapper.selectList(
-                Wrappers.<AgentRunEntity>lambdaQuery()
-                    .select(AgentRunEntity::getId)
-                    .in(AgentRunEntity::getParentRunId, rootRunIds));
+        List<AgentRunEntity> children = agentRunMapper.selectChildrenByParentIds(rootRunIds);
         if (children != null) {
             for (AgentRunEntity child : children) {
                 if (child.getId() != null) {
@@ -738,6 +762,28 @@ public class EvalRunner {
             }
         }
 
+        if (state != null && state.getSkills() != null && !state.getSkills().isEmpty()) {
+            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            for (EvalCase.SkillSpec spec : state.getSkills()) {
+                SkillEntity skill = new SkillEntity();
+                skill.setProjectId(projectId);
+                skill.setCreatedBy(adminId);
+                skill.setName(spec.getName());
+                skill.setDescription(spec.getDescription());
+                skill.setContent(EvalCaseVersioner.resolveText(evalsDir, spec.getContent()));
+                skill.setVisibility(
+                    spec.getVisibility() == null || spec.getVisibility().isBlank()
+                        ? "PROJECT_SHARED"
+                        : spec.getVisibility().trim());
+                skill.setStatus("PUBLISHED");
+                skill.setReviewerId(adminId);
+                skill.setReviewedAt(now);
+                skill.setCreatedAt(now);
+                skill.setUpdatedAt(now);
+                skillMapper.insert(skill);
+            }
+        }
+
         Path codingRepoDir = null;
         String baseSha = null;
         if (state != null && state.getCodingRepo() != null) {
@@ -747,6 +793,18 @@ public class EvalRunner {
             baseSha =
                 LocalCodingRepoMaterializer.materializeRepo(
                     evalsDir.resolve(state.getCodingRepo().getFixtureDir()), codingRepoDir);
+        }
+        if (state != null && state.getExtraWorkspaces() != null && !state.getExtraWorkspaces().isEmpty()) {
+            for (EvalCase.ExtraWorkspaceSpec extra : state.getExtraWorkspaces()) {
+                WorkspaceEntity extraWs = workspaceService.create(projectId);
+                if (extra.getCodingRepo() != null) {
+                    Path extraDir =
+                        directoryService.workspace(projectId, WorkspaceService.directoryName(extraWs));
+                    LocalCodingRepoMaterializer.materializeRepo(
+                        evalsDir.resolve(extra.getCodingRepo().getFixtureDir()),
+                        extraDir.resolve(extra.getCodingRepo().getTargetDir()));
+                }
+            }
         }
 
         return new SeededEnv(
@@ -810,6 +868,68 @@ public class EvalRunner {
         projectMember.setUserId(userId);
         projectMember.setRole("PROJECT_MEMBER");
         projectMemberMapper.insert(projectMember);
+    }
+
+    private FailureCode loadFailureCode(Long runId) {
+        if (runId == null) return null;
+        AgentRunEntity row = agentRunMapper.selectById(runId);
+        return row == null ? null : row.getFailureCode();
+    }
+
+    /**
+     * 按 suite 与逗号分隔的 caseId 过滤列表筛选待执行的评测用例。
+     */
+    public static List<EvalCase> selectCases(
+        List<EvalCase> allCases, String suite, String caseFilter) {
+        return allCases.stream()
+            .filter(c -> matchesCaseFilter(c.getId(), caseFilter))
+            .filter(
+                c ->
+                    suite == null
+                        || "all".equalsIgnoreCase(suite)
+                        || suite.equalsIgnoreCase(c.getSuite()))
+            .toList();
+    }
+
+    /**
+     * 区分上游模型基础设施故障（结构化 FailureCode、OpenAI SDK HTTP 401/402/403/429/5xx、网络不可达）与业务失败，
+     * 避免将外部 API 环境故障计入有效通过率分母。
+     */
+    private static String classifyUpstreamEnvironmentError(
+        RunStatus status, FailureCode failureCode, String responseText) {
+        if (status != RunStatus.FAILED) {
+            return null;
+        }
+        if (failureCode != null && failureCode.upstreamRetryable()) {
+            return "上游模型环境故障 [" + failureCode.name() + "]: " + (responseText == null ? "" : responseText);
+        }
+        if (responseText == null || responseText.isBlank()) {
+            return null;
+        }
+        Matcher sdkStatus = OPENAI_SDK_STATUS.matcher(responseText);
+        if (sdkStatus.find()) {
+            int httpStatus = Integer.parseInt(sdkStatus.group(1));
+            if (UPSTREAM_HTTP_STATUSES.contains(httpStatus) || (httpStatus >= 500 && httpStatus < 600)) {
+                return "上游模型环境故障 [HTTP " + httpStatus + "]: " + responseText;
+            }
+        }
+        if (responseText.contains("java.net.ConnectException")
+            || responseText.contains("java.net.UnknownHostException")) {
+            return "上游模型环境故障: " + responseText;
+        }
+        return null;
+    }
+
+    private static boolean matchesCaseFilter(String caseId, String caseFilter) {
+        if (caseFilter == null || caseFilter.isBlank()) {
+            return true;
+        }
+        for (String token : caseFilter.split(",")) {
+            if (token.trim().equals(caseId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static int resolveTimeoutSeconds(Options options, EvalCase evalCase) {

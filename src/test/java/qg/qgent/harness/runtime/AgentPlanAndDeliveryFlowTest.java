@@ -60,11 +60,12 @@ import qg.qgent.harness.mapper.AgentPlanMapper;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.metrics.HarnessMetrics;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.dto.TopicMemoryResponse;
@@ -114,7 +115,7 @@ class AgentPlanAndDeliveryFlowTest {
             "什么是幂等？");
         // 私聊小任务
         fx.chatService.replyToDirectMessage(
-            new DirectMessageSentEvent(fx.memberId, fx.projectId, fx.directId, TestIds.next(), fx.agentA),
+            new DirectMessageSentEvent(fx.memberId, fx.projectId, fx.directId, TestIds.next(), fx.agentA, null),
             "今天星期几？");
 
         assertThat(fx.sentTopicMessages).hasSize(1);
@@ -231,7 +232,7 @@ class AgentPlanAndDeliveryFlowTest {
             });
 
         fx.chatService.replyToDirectMessage(
-            new DirectMessageSentEvent(fx.memberId, fx.projectId, fx.directId, TestIds.next(), fx.agentA),
+            new DirectMessageSentEvent(fx.memberId, fx.projectId, fx.directId, TestIds.next(), fx.agentA, null),
             "帮我重构这段逻辑");
 
         assertThat(fx.sentDirectMessages).hasSize(2);
@@ -386,7 +387,7 @@ class AgentPlanAndDeliveryFlowTest {
         AtomicInteger childRound = new AtomicInteger();
         when(fx.model.stream(any(), any())).thenAnswer(inv -> {
             ModelClient.Request request = inv.getArgument(0);
-            boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("临时子 Agent");
+            boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("temporary subagent");
             if (child) {
                 return childRound.incrementAndGet() == 1
                     ? toolCall("read_file", "{\"path\":\"src/Demo.java\"}")
@@ -652,18 +653,26 @@ class AgentPlanAndDeliveryFlowTest {
             AgentMemoryService agentMemory = mock(AgentMemoryService.class);
             when(agentMemory.view(any(), any())).thenReturn("");
 
+            when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+            WorkspaceRepositoryService repoService = mock(WorkspaceRepositoryService.class);
             BriefingService briefing =
                 new BriefingService(
-                    topics, history, skills, projectMemory, topicMemory, agentMemory, planService);
+                    topics,
+                    history,
+                    skills,
+                    projectMemory,
+                    topicMemory,
+                    agentMemory,
+                    planService,
+                    workspaceService,
+                    repoService,
+                    java.time.Clock.systemUTC());
 
             SandboxFiles files = mock(SandboxFiles.class);
-            ToolResult readOk = ToolResult.ok();
-            readOk.put("path", "src/Demo.java");
-            readOk.put("content", "1: class Demo {}");
-            when(files.readFile(eq(defaultWorkspaceId), eq("broken.txt"), anyInt(), anyInt()))
+            when(files.readFile(eq(defaultWorkspaceId), eq("broken.txt"), anyInt(), anyInt(), anyInt()))
                 .thenThrow(new IllegalStateException("file service unavailable"));
-            when(files.readFile(eq(defaultWorkspaceId), eq("src/Demo.java"), anyInt(), anyInt()))
-                .thenReturn(readOk);
+            when(files.readFile(eq(defaultWorkspaceId), eq("src/Demo.java"), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.ok("class Demo {}\n"));
 
             this.chatService =
                 new AgentChatService(

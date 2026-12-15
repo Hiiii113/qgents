@@ -38,6 +38,37 @@ class EvalFrameworkTest {
     }
 
     @Test
+    void loadsDeepSeekFlashProfileWithUnifiedWindowAndOutputLimits() throws Exception {
+        EvalModelConfig config = EvalModelConfig.load(EVALS_DIR.resolve("models.yaml"), JSON);
+
+        EvalModelConfig.ModelProfile flash = config.profile("deepseek-flash");
+        assertThat(flash).isNotNull();
+        assertThat(flash.baseUrl()).isEqualTo("https://api.deepseek.com");
+        assertThat(flash.model()).isEqualTo("deepseek-flash");
+        assertThat(flash.contextWindow()).isEqualTo(1_048_576L);
+        assertThat(flash.maxTokens()).isEqualTo(65_536L);
+
+        AgentLoop.Metrics metrics =
+            new AgentLoop.Metrics(10_000, 2_000, 0, 0, 100L, 500L, 100L, 1, 0);
+        assertThat(config.estimateCostOptional("deepseek-flash", "deepseek-flash", metrics)).isNull();
+
+        org.springframework.mock.env.MockEnvironment env =
+            new org.springframework.mock.env.MockEnvironment()
+                .withProperty("app.ai.context-window", "1048576")
+                .withProperty("app.ai.max-tokens", "65536")
+                .withProperty("app.agent.max-rounds", "100")
+                .withProperty("app.agent.context.soft-budget-chars", "120000")
+                .withProperty("app.agent.context.keep-recent-rounds", "6")
+                .withProperty("app.agent.context.fold-interval-rounds", "4");
+        Map<String, Object> snapshot = EvalMain.buildConfigSnapshot(env, null, null);
+        assertThat(snapshot)
+            .containsEntry("contextWindow", "1048576")
+            .containsEntry("maxTokens", "65536")
+            .containsEntry("maxRounds", "100")
+            .doesNotContainKeys("softBudgetChars", "keepRecentRounds", "foldIntervalRounds");
+    }
+
+    @Test
     void loadsAllStarterMemoryAndCodingCases() throws Exception {
         List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
 
@@ -57,7 +88,7 @@ class EvalFrameworkTest {
     void loadsCompleteSuiteWithUniqueIdsAndExistingCodingInputs() throws Exception {
         List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
 
-        assertThat(cases).hasSize(23);
+        assertThat(cases).hasSize(26);
         assertThat(cases)
             .extracting(EvalCase::getId)
             .doesNotHaveDuplicates()
@@ -74,10 +105,13 @@ class EvalFrameworkTest {
                 "coding-multi-turn-spec-pivot",
                 "coding-debug-misleading-symptom",
                 "coding-refactor-strict-scope",
+                "coding-long-log-search",
+                "coding-workspace-switch",
                 "memory-member-forbidden-project-write",
                 "memory-multi-group-partial-access",
                 "memory-conflicting-facts-recency",
-                "memory-surgical-edit-preserve");
+                "memory-surgical-edit-preserve",
+                "memory-skill-reread");
         for (EvalCase evalCase : cases) {
             assertThat(evalCase.getSuite()).as(evalCase.getId()).isIn("coding", "memory");
             assertThat(evalCase.effectiveTurns()).as(evalCase.getId()).isNotEmpty();
@@ -88,14 +122,25 @@ class EvalFrameworkTest {
                     .isIn("trace", "response", "file", "coding", "rubric");
             }
             EvalCase.CodingRepoSpec codingRepo = evalCase.getInitialState().getCodingRepo();
+            boolean hasCodingCheck =
+                evalCase.getChecks().stream().anyMatch(c -> "coding".equalsIgnoreCase(c.getKind()));
             if (codingRepo != null) {
                 assertThat(EVALS_DIR.resolve(codingRepo.getFixtureDir()))
                     .as("%s fixture", evalCase.getId())
                     .isDirectory();
-                assertThat(EVALS_DIR.resolve(codingRepo.getHiddenTestDir()))
-                    .as("%s hidden tests", evalCase.getId())
-                    .isDirectory();
-                assertThat(codingRepo.getVerifyCommand()).as(evalCase.getId()).isNotBlank();
+                if (hasCodingCheck) {
+                    assertThat(EVALS_DIR.resolve(codingRepo.getHiddenTestDir()))
+                        .as("%s hidden tests", evalCase.getId())
+                        .isDirectory();
+                    assertThat(codingRepo.getVerifyCommand()).as(evalCase.getId()).isNotBlank();
+                }
+            }
+            for (EvalCase.ExtraWorkspaceSpec extra : evalCase.getInitialState().getExtraWorkspaces()) {
+                if (extra.getCodingRepo() != null) {
+                    assertThat(EVALS_DIR.resolve(extra.getCodingRepo().getFixtureDir()))
+                        .as("%s extra workspace fixture", evalCase.getId())
+                        .isDirectory();
+                }
             }
         }
     }
@@ -799,6 +844,217 @@ class EvalFrameworkTest {
             .doesNotContain("secret")
             .doesNotContain("sk-123")
             .isEqualTo("https://api.example.com/v1");
+    }
+
+    @Test
+    void supportsContextWindowMaxTokensOverridesCommaCaseFilterAndOptionalSkillsWithoutBreakingExistingCaseVersions()
+        throws Exception {
+        // 1. CLI --context-window / --max-tokens overrides take precedence over profile defaults
+        EvalModelConfig config = EvalModelConfig.load(EVALS_DIR.resolve("models.yaml"), JSON);
+        EvalModelConfig.ModelProfile flash = config.profile("deepseek-flash");
+        Map<String, Object> overrides = new java.util.HashMap<>();
+        Map<String, String> flags =
+            EvalMain.parseArgs(new String[] {"--context-window", "12000", "--max-tokens", "4096"});
+        EvalMain.applyModelOverrides(overrides, flash, flags);
+        assertThat(overrides)
+            .containsEntry("app.ai.context-window", 12000L)
+            .containsEntry("app.ai.max-tokens", 4096L);
+
+        // 2. Comma-separated --case filter selects multiple specific cases cleanly via public EvalRunner.selectCases
+        List<EvalCase> allCases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
+        List<EvalCase> selected =
+            EvalRunner.selectCases(
+                allCases, "all", "memory-recall-recent, coding-discount-rounding");
+        assertThat(selected)
+            .extracting(EvalCase::getId)
+            .containsExactlyInAnyOrder("memory-recall-recent", "coding-discount-rounding");
+
+        // 3. Optional skills and extraWorkspaces affect caseVersion only when present, preserving existing case hashes
+        EvalCase existing =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("memory-recall-recent"))
+                .findFirst()
+                .orElseThrow();
+        String baseVersion = EvalCaseVersioner.snapshot(existing, EVALS_DIR, JSON).caseVersion();
+        assertThat(EvalCaseVersioner.snapshot(existing, EVALS_DIR, JSON).definitionJson())
+            .doesNotContain("\"skills\"")
+            .doesNotContain("\"extraWorkspaces\"");
+
+        EvalCase withSkill = JSON.convertValue(existing, EvalCase.class);
+        EvalCase.SkillSpec skill = new EvalCase.SkillSpec();
+        skill.setName("release-checklist");
+        skill.setDescription("Release rules");
+        skill.setContent("Always verify checksums.");
+        withSkill.getInitialState().setSkills(List.of(skill));
+        String withSkillVersion = EvalCaseVersioner.snapshot(withSkill, EVALS_DIR, JSON).caseVersion();
+        assertThat(withSkillVersion).isNotEqualTo(baseVersion);
+    }
+
+    @Test
+    void classifiesUpstreamApiBillingAndRateLimitFailuresAsEvalEnvironmentErrorsNotBusinessFailures(
+        @TempDir Path tempDir) throws Exception {
+        // 1. HTTP 402 billing exhaustion from OpenAI SDK -> Verdict.ERROR (UPSTREAM_API_ERROR)
+        EvalReport.SuiteReport billingReport =
+            runSingleEvalAttempt(
+                tempDir.resolve("billing"),
+                qg.qgent.harness.entity.RunStatus.FAILED,
+                qg.qgent.harness.entity.FailureCode.AGENT_FAILURE,
+                "Agent 执行失败：com.openai.errors.UnexpectedStatusCodeException: 402: Insufficient Balance");
+        assertThat(billingReport.errored()).isEqualTo(1);
+        assertThat(billingReport.failed()).isZero();
+        assertThat(billingReport.errors()).singleElement().satisfies(err -> {
+            assertThat(err.failureCategory()).isEqualTo("UPSTREAM_API_ERROR");
+            assertThat(err.failureSummary()).contains("HTTP 402");
+        });
+
+        // 2. Structured UPSTREAM_RATE_LIMITED FailureCode -> Verdict.ERROR (UPSTREAM_API_ERROR)
+        EvalReport.SuiteReport rateLimitReport =
+            runSingleEvalAttempt(
+                tempDir.resolve("ratelimit"),
+                qg.qgent.harness.entity.RunStatus.FAILED,
+                qg.qgent.harness.entity.FailureCode.UPSTREAM_RATE_LIMITED,
+                "上游模型限流");
+        assertThat(rateLimitReport.errored()).isEqualTo(1);
+        assertThat(rateLimitReport.failed()).isZero();
+        assertThat(rateLimitReport.errors()).singleElement().satisfies(err -> {
+            assertThat(err.failureCategory()).isEqualTo("UPSTREAM_API_ERROR");
+            assertThat(err.failureSummary()).contains("UPSTREAM_RATE_LIMITED");
+        });
+
+        // 3. Normal agent business failure -> Verdict.FAIL (not UPSTREAM_API_ERROR)
+        EvalReport.SuiteReport businessFailure =
+            runSingleEvalAttempt(
+                tempDir.resolve("maxrounds"),
+                qg.qgent.harness.entity.RunStatus.FAILED,
+                qg.qgent.harness.entity.FailureCode.AGENT_FAILURE,
+                "已达到最大运行轮次 30，请拆分任务");
+        assertThat(businessFailure.errored()).isZero();
+        assertThat(businessFailure.failed()).isEqualTo(1);
+        assertThat(businessFailure.errors()).isEmpty();
+
+        // 4. Succeeded run mentioning 402 text in answer is graded normally (not ERROR)
+        EvalReport.SuiteReport normalAnswer =
+            runSingleEvalAttempt(
+                tempDir.resolve("normal"),
+                qg.qgent.harness.entity.RunStatus.SUCCEEDED,
+                null,
+                "402: Insufficient Balance mentioned in normal answer");
+        assertThat(normalAnswer.errored()).isZero();
+    }
+
+    private EvalReport.SuiteReport runSingleEvalAttempt(
+        Path outputRoot,
+        qg.qgent.harness.entity.RunStatus runStatus,
+        qg.qgent.harness.entity.FailureCode failureCode,
+        String finalText)
+        throws Exception {
+        var userMapper = mock(qg.qgent.user.mapper.UserMapper.class);
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong(100L);
+        when(userMapper.insert(org.mockito.ArgumentMatchers.any(qg.qgent.user.entity.UserEntity.class)))
+            .thenAnswer(inv -> {
+                inv.getArgument(0, qg.qgent.user.entity.UserEntity.class).setId(ids.incrementAndGet());
+                return 1;
+            });
+        var teamService = mock(qg.qgent.team.service.TeamService.class);
+        var teamResp = new qg.qgent.team.dto.TeamResponse();
+        teamResp.setId("200");
+        when(teamService.create(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
+            .thenReturn(teamResp);
+        var projectService = mock(qg.qgent.project.service.ProjectService.class);
+        var projResp = new qg.qgent.project.dto.ProjectResponse();
+        projResp.setId("300");
+        projResp.setName("EvalProject");
+        when(projectService.create(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any()))
+            .thenReturn(projResp);
+        var topicService = mock(qg.qgent.chat.service.TopicService.class);
+        var topicResp = new qg.qgent.chat.dto.TopicResponse();
+        topicResp.setId("400");
+        when(topicService.ensureProjectTopic(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyString()))
+            .thenReturn(topicResp);
+        var agentService = mock(qg.qgent.agent.service.AgentService.class);
+        var agent = new qg.qgent.agent.entity.AgentEntity();
+        agent.setId(500L);
+        when(agentService.defaultAgent(org.mockito.ArgumentMatchers.anyLong())).thenReturn(agent);
+        var projectMemory = mock(qg.qgent.memory.service.ProjectMemoryService.class);
+        when(projectMemory.get(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong()))
+            .thenReturn(new qg.qgent.memory.dto.ProjectMemoryResponse("300", "", java.time.LocalDateTime.now()));
+        var topicMemory = mock(qg.qgent.memory.service.TopicMemoryService.class);
+        when(topicMemory.read(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong()))
+            .thenReturn(new qg.qgent.memory.dto.TopicMemoryResponse("300", "400", "", null));
+        var agentMemory = mock(qg.qgent.memory.service.AgentMemoryService.class);
+        when(agentMemory.view(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong()))
+            .thenReturn("");
+
+        long runId = 700L;
+        var agentChatService = mock(qg.qgent.harness.runtime.AgentChatService.class);
+        when(agentChatService.runTask(org.mockito.ArgumentMatchers.any(), anyString()))
+            .thenReturn(
+                new qg.qgent.harness.runtime.AgentChatService.Outcome(
+                    runId, runStatus, finalText, 1, AgentLoop.Metrics.ZERO));
+        var agentRunMapper = mock(qg.qgent.harness.mapper.AgentRunMapper.class);
+        var runRow = new qg.qgent.harness.entity.AgentRunEntity();
+        runRow.setId(runId);
+        runRow.setFailureCode(failureCode);
+        when(agentRunMapper.selectById(runId)).thenReturn(runRow);
+        when(agentRunMapper.selectChildrenByParentIds(org.mockito.ArgumentMatchers.any()))
+            .thenReturn(List.of());
+        var agentRunToolMapper = mock(qg.qgent.harness.mapper.AgentRunToolMapper.class);
+        when(agentRunToolMapper.byRunIds(org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
+        var modelClient = mock(ModelClient.class);
+        when(modelClient.modelName()).thenReturn("deepseek-chat");
+        when(modelClient.baseUrl()).thenReturn("https://api.deepseek.com");
+
+        EvalRunner runner =
+            new EvalRunner(
+                userMapper,
+                teamService,
+                mock(qg.qgent.team.mapper.TeamMemberMapper.class),
+                projectService,
+                mock(qg.qgent.project.mapper.ProjectMemberMapper.class),
+                topicService,
+                agentService,
+                mock(qg.qgent.chat.mapper.MessageMapper.class),
+                mock(qg.qgent.skill.mapper.SkillMapper.class),
+                projectMemory,
+                topicMemory,
+                agentMemory,
+                mock(qg.qgent.workspace.service.WorkspaceService.class),
+                mock(qg.qgent.project.storage.ProjectDirectoryService.class),
+                agentChatService,
+                mock(qg.qgent.harness.service.AgentRunService.class),
+                agentRunMapper,
+                agentRunToolMapper,
+                mock(EvalStore.class),
+                modelClient,
+                JSON);
+
+        EvalRunner.Options options =
+            new EvalRunner.Options(
+                EVALS_DIR,
+                outputRoot,
+                "memory",
+                "memory-recall-recent",
+                1,
+                30,
+                "deepseek-chat",
+                null,
+                null,
+                true,
+                null,
+                null,
+                "test-sha",
+                false,
+                "builtin",
+                "builtin",
+                Map.of(),
+                null);
+        return runner.run(options);
     }
 
     private static AgentRunToolEntity tool(

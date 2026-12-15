@@ -48,6 +48,7 @@ import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.runtime.AgentChatService;
@@ -275,7 +276,7 @@ class LoginCollaborationFlowTest {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
                     String userText = text(req.messages().get(1));
-                    if (sys.contains("临时子 Agent")) {
+                    if (sys.contains("temporary subagent")) {
                         childStarted.countDown();
                         return Mono.create(sink -> sink.onCancel(() -> {}));
                     }
@@ -776,6 +777,10 @@ class LoginCollaborationFlowTest {
             when(history.recentMessages(anyLong(), eq(projectId), anyLong(), anyInt()))
                     .thenReturn(List.of());
 
+            WorkspaceService workspaces = mock(WorkspaceService.class);
+            WorkspaceRepositoryService workspaceRepos = mock(WorkspaceRepositoryService.class);
+            when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+
             BriefingService briefing =
                     new BriefingService(
                             topics,
@@ -784,9 +789,11 @@ class LoginCollaborationFlowTest {
                             projectMemories,
                             topicMemories,
                             agentMemories,
-                            qg.qgent.support.TestPlans.empty());
+                            qg.qgent.support.TestPlans.empty(),
+                            workspaces,
+                            workspaceRepos,
+                            java.time.Clock.systemUTC());
 
-            WorkspaceService workspaces = mock(WorkspaceService.class);
             SandboxSessionManager sessions = mock(SandboxSessionManager.class);
 
             GitHubCapability github =

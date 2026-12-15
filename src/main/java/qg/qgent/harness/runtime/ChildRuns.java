@@ -8,7 +8,7 @@ import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.model.ModelMessage.UserMessage;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.harness.tool.ToolCallback;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -24,7 +24,8 @@ import java.util.function.Function;
 final class ChildRuns {
     // 注入父 Agent 历史的结果上限（含截断标记）；完整结果仍保存在子运行记录里。
     private static final int NOTIFIED_RESULT_LIMIT = 4000;
-    private static final String NOTIFIED_RESULT_TRUNCATED = "\n…（已截断，完整结果见子运行记录）";
+    private static final String NOTIFIED_RESULT_TRUNCATED =
+        "\n...[truncated; full result saved in subagent run record]";
 
     private final Long rootRunId;
     private final int limit;
@@ -92,13 +93,15 @@ final class ChildRuns {
         this.metrics = metrics;
     }
 
-    ToolResult start(
+    ToolOutput start(
         AgentRunEntity parent,
         String instruction,
         Long workspaceId,
         Function<String, AgentLoop.Conversation> conversation) {
         if (!hasCapacity()) {
-            return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限，请等待或复用现有子对话");
+            return ToolOutput.error(
+                "SUBAGENT_LIMIT_REACHED",
+                "Concurrent subagent limit reached; wait for or reuse an existing subagent");
         }
         AgentRunEntity run = runs.startChild(parent, instruction, workspaceId);
         if (loop.modelName() != null && !loop.modelName().isBlank()) {
@@ -108,76 +111,95 @@ final class ChildRuns {
         Execution child = new Execution(run, conversation.apply(instruction), workspaceId);
         if (!reserve(child)) {
             runs.finish(run, RunStatus.FAILED, "同时运行的子 Agent 已达到上限", 0);
-            return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限，请等待或复用现有子对话");
+            return ToolOutput.error(
+                "SUBAGENT_LIMIT_REACHED",
+                "Concurrent subagent limit reached; wait for or reuse an existing subagent");
         }
         try {
             submit(child);
         } catch (RejectedExecutionException exception) {
             finish(child, RunStatus.FAILED, "子 Agent 执行队列已满，请稍后重试", 0, null);
-            return ToolResult.error("SUBAGENT_QUEUE_FULL", "子 Agent 执行队列已满，请稍后重试");
+            return ToolOutput.error(
+                "SUBAGENT_QUEUE_FULL", "Subagent execution queue is full; retry later");
         }
-        ToolResult result = ToolResult.ok();
-        result.put("runId", run.getId().toString());
-        return result;
+        return ToolOutput.ok("Started subagent (runId=" + run.getId() + ").");
     }
 
     /**
      * 忙碌时排入同一对话，已结束时续接原对话。
      */
-    ToolResult handoff(String runId, String message) {
-        if (message == null || message.isBlank())
-            return ToolResult.error("INVALID_ARGUMENT", "补充内容不能为空");
-        if (rootCancelled.getAsBoolean())
-            return ToolResult.error("RUN_CANCELLED", "根 Agent 正在停止，无法续接子 Agent");
+    ToolOutput handoff(String runId, String message) {
+        if (message == null || message.isBlank()) {
+            return ToolOutput.error("INVALID_ARGUMENT", "message must not be blank");
+        }
+        if (rootCancelled.getAsBoolean()) {
+            return ToolOutput.error("RUN_CANCELLED", "Root run is stopping; cannot message subagent");
+        }
         Execution child = require(runId);
         synchronized (child) {
-            if (child.isFinishing()) return ToolResult.error("SUBAGENT_BUSY", "子 Agent 正在结算，请稍后续接");
+            if (child.isFinishing()) {
+                return ToolOutput.error("SUBAGENT_BUSY", "Subagent is finishing; retry shortly");
+            }
             if (child.isBusy()) {
-                if (child.isStopRequested())
-                    return ToolResult.error("SUBAGENT_BUSY", "子 Agent 正在停止，完成后再续接");
+                if (child.isStopRequested()) {
+                    return ToolOutput.error(
+                        "SUBAGENT_BUSY",
+                        "Subagent is stopping; wait until it finishes before resuming");
+                }
                 child.enqueueMessage(message);
                 return accepted(runId, true);
             }
-            if (!reserveContinuation(child))
-                return ToolResult.error("SUBAGENT_LIMIT_REACHED", "同时运行的子 Agent 已达到上限");
+            if (!reserveContinuation(child)) {
+                return ToolOutput.error("SUBAGENT_LIMIT_REACHED", "Concurrent subagent limit reached");
+            }
             child.resumeConversation(message);
             runs.resume(child.run, message);
             try {
                 submit(child);
             } catch (RejectedExecutionException exception) {
                 finish(child, RunStatus.FAILED, "子 Agent 执行队列已满，请稍后重试", 0, null);
-                return ToolResult.error("SUBAGENT_QUEUE_FULL", "子 Agent 执行队列已满，请稍后重试");
+                return ToolOutput.error(
+                    "SUBAGENT_QUEUE_FULL", "Subagent execution queue is full; retry later");
             }
             return accepted(runId, false);
         }
     }
 
-    ToolResult waitFor(String runId, int waitSeconds) {
+    ToolOutput waitFor(String runId, int waitSeconds) {
         return status(runId, require(runId).await(waitSeconds, TimeUnit.SECONDS) == null);
     }
 
     /**
      * 读取状态；非等待读取同时清掉该子 Agent 的完成通知。
      */
-    ToolResult status(String runId, boolean waiting) {
+    ToolOutput status(String runId, boolean waiting) {
         Execution child = require(runId);
         if (!waiting) consumeNotification(child.run.getId());
-        ToolResult result = ToolResult.ok();
-        result.put("runId", child.run.getId().toString());
-        result.put("status", child.run.getStatus().name());
+        StringBuilder out = new StringBuilder();
+        out.append("Subagent ")
+            .append(child.run.getId())
+            .append(" status=")
+            .append(child.run.getStatus().name());
+        if (waiting) {
+            out.append(" (still running; call wait_subagent again to continue waiting)");
+        }
         // 反复查询与完成通知使用同一上限，避免重复注入超大子结果。
-        result.put("result", boundedResult(child.run.getResult()));
-        result.put("waiting", waiting);
-        return result;
+        String bounded = boundedResult(child.run.getResult());
+        if (!bounded.isEmpty()) {
+            out.append('\n').append(bounded);
+        } else {
+            out.append('.');
+        }
+        return ToolOutput.ok(out.toString());
     }
 
-    ToolResult stop(String runId) {
+    ToolOutput stop(String runId) {
         Execution child = require(runId);
         lifecycle.cancelled(child.run);
-        ToolResult result = ToolResult.ok();
-        result.put("runId", runId);
-        result.put("stopping", child.isBusy());
-        return result;
+        if (child.isBusy()) {
+            return ToolOutput.ok("Stop requested for subagent (runId=" + runId + ", stopping).");
+        }
+        return ToolOutput.ok("Subagent is already stopped (runId=" + runId + ").");
     }
 
     /**
@@ -192,7 +214,9 @@ final class ChildRuns {
 
     Execution require(String runId) {
         Execution child = children.get(parseId(runId));
-        if (child == null) throw new IllegalArgumentException("该子 Agent 不属于当前根运行");
+        if (child == null) {
+            throw new IllegalArgumentException("Subagent does not belong to the current root run");
+        }
         return child;
     }
 
@@ -459,12 +483,17 @@ final class ChildRuns {
                 notifications.put(
                     child.run.getId(),
                     new UserMessage(
-                        "子 Agent "
+                        "<subagent_notification source=\"subagent\" run_id=\""
                             + child.run.getId()
-                            + " 已结束，状态："
+                            + "\" status=\""
                             + child.run.getStatus()
-                            + "。执行结果：\n"
-                            + boundedResult(child.run.getResult())));
+                            + "\">\nSubagent "
+                            + child.run.getId()
+                            + " finished with status "
+                            + child.run.getStatus()
+                            + ".\nResult:\n"
+                            + boundedResult(child.run.getResult())
+                            + "\n</subagent_notification>"));
                 if (child.releaseReservation()) active--;
                 child.finishTurn(child.run);
                 lock.notifyAll();
@@ -497,18 +526,18 @@ final class ChildRuns {
         }
     }
 
-    private static ToolResult accepted(String runId, boolean queued) {
-        ToolResult result = ToolResult.ok();
-        result.put("runId", runId);
-        result.put("queued", queued);
-        return result;
+    private static ToolOutput accepted(String runId, boolean queued) {
+        if (queued) {
+            return ToolOutput.ok("Queued message for running subagent (runId=" + runId + ").");
+        }
+        return ToolOutput.ok("Resumed subagent with message (runId=" + runId + ").");
     }
 
     private static Long parseId(String value) {
         try {
             return Long.valueOf(value == null ? "" : value);
         } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("子 Agent runId 无效");
+            throw new IllegalArgumentException("Invalid subagent runId");
         }
     }
 

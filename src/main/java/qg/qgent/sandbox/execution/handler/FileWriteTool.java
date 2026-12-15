@@ -2,7 +2,7 @@ package qg.qgent.sandbox.execution.handler;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
@@ -21,11 +21,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.Set;
 
-import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 
 /**
- * 使用旧内容哈希校验和原子替换写入 UTF-8 文本文件。
+ * 原子写入 UTF-8 文本文件；支持直接创建或整篇覆盖，并保留普通文件与路径边界校验。
  */
 @Component
 @RequiredArgsConstructor
@@ -41,64 +40,52 @@ public class FileWriteTool {
     private final SandboxProperties properties;
 
     /**
-     * 写入完整文件内容。mode 为 create 时目标必须不存在，replace 时目标必须已存在。
+     * 创建或整篇覆盖 UTF-8 文件。
      */
-    public ToolResult write(
-        Path workspace, String path, String expectedHash, String content, String mode) {
-        if (path == null || path.isBlank() || path.length() > 1024)
-            throw new IllegalArgumentException("工具参数不合法：path");
-        if (expectedHash == null || expectedHash.length() != 64)
-            throw new IllegalArgumentException("工具参数不合法：expectedHash");
-        if (!Set.of("create", "replace").contains(mode))
-            throw new IllegalArgumentException("mode 必须为 create 或 replace");
-        String text = content == null ? "" : content;
-        if (text.length() > 2 * 1024 * 1024)
-            throw new IllegalArgumentException("工具参数不合法：content");
+    public ToolOutput write(Path workspace, String path, String content) {
         Path target = files.resolveForWrite(workspace, path);
         try {
-            boolean existed = Files.exists(target);
-            if ("create".equals(mode) && existed)
-                throw new SandboxException(CONFLICT, "FILE_ALREADY_EXISTS", "文件已存在，请先读取再修改");
-            if ("replace".equals(mode) && !existed)
-                throw new SandboxException(CONFLICT, "FILE_NOT_FOUND", "文件不存在，请使用新建写入");
+            boolean existed = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
             if (existed
                 && (Files.isSymbolicLink(target)
                 || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))) {
                 throw new SandboxException(
-                    UNPROCESSABLE_ENTITY, "TOOL_PATH_INVALID", "目标必须是已有的普通文本文件");
+                    UNPROCESSABLE_ENTITY, "TOOL_PATH_INVALID", "Target must be a regular UTF-8 file");
             }
             byte[] previous = existed ? Files.readAllBytes(target) : new byte[0];
             if (existed) {
                 decodeUtf8(previous);
             }
-            String actualHash = FileReadTool.sha256(previous);
-            if (!actualHash.equalsIgnoreCase(expectedHash)) {
-                throw new SandboxException(CONFLICT, "FILE_HASH_MISMATCH", "文件已经发生变化，请重新读取后再写入");
-            }
-            byte[] next = text.getBytes(StandardCharsets.UTF_8);
-            // 新建空文件时 previous 与 next 都为空字节数组，内容相等但存在性已变化，必须记为变更
+            byte[] next = content.getBytes(StandardCharsets.UTF_8);
+            // 新建空文件时 previous 与 next 都为空字节数组，存在性已变化，必须实际创建并记为变更。
             boolean changed = !existed || !Arrays.equals(previous, next);
-            atomicReplace(target, next, properties);
-            ToolResult result = ToolResult.ok();
-            result.put("path", path);
-            result.put("sha256", FileReadTool.sha256(next));
-            result.put("bytes", next.length);
-            result.put("changed", changed);
-            return result;
+            if (changed) {
+                atomicReplace(target, next, properties);
+            }
+            if (!existed) {
+                return ToolOutput.ok("Created " + path + " (" + next.length + " bytes).");
+            }
+            if (changed) {
+                return ToolOutput.ok("Wrote " + path + " (" + next.length + " bytes).");
+            }
+            return ToolOutput.ok("No changes to " + path + " (" + next.length + " bytes).");
         } catch (SandboxException exception) {
             throw exception;
+        } catch (CharacterCodingException exception) {
+            throw new SandboxException(
+                UNPROCESSABLE_ENTITY, "TOOL_PATH_INVALID", "Existing target file is not valid UTF-8");
         } catch (Exception exception) {
-            throw new IllegalStateException("写入文件失败", exception);
+            throw new IllegalStateException("Failed to write file", exception);
         }
     }
 
-    private static void decodeUtf8(byte[] bytes) throws CharacterCodingException {
+    static String decodeUtf8(byte[] bytes) throws CharacterCodingException {
         CharsetDecoder decoder =
             StandardCharsets.UTF_8
                 .newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
-        decoder.decode(ByteBuffer.wrap(bytes));
+        return decoder.decode(ByteBuffer.wrap(bytes)).toString();
     }
 
     /**

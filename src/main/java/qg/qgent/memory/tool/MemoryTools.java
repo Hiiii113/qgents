@@ -5,11 +5,11 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 
 /** 三层记忆的统一入口；身份与写入目标由运行绑定，不能由模型指定。 */
 public final class MemoryTools {
@@ -37,88 +37,114 @@ public final class MemoryTools {
     }
 
     @ParallelTool
-    @Tool(name = "read_memory", description = "读取最新记忆全文。scope 为 project、topic 或 agent。topic 读取当前 Topic；私聊没有Topic 记忆。修改前先读取，保留无关内容。")
-    public ToolResult readMemory(
+    @Tool(
+        name = "read_memory",
+        description =
+            "Read the latest full memory body for scope (project, topic, or agent). "
+                + "topic reads the current Topic only; direct chats have no Topic memory. "
+                + "Read before editing to preserve unrelated content.")
+    public ToolOutput readMemory(
         @ToolParam(description = "project | topic | agent") String scope) {
-        return ToolErrors.call("MEMORY_UNAVAILABLE", "记忆读取失败", () -> {
+        return ToolErrors.execute("MEMORY_UNAVAILABLE", "Failed to read memory", () -> {
             requireScope(scope);
-            ToolResult result = ToolResult.ok();
-            switch (scope) {
-                case "project" -> {
-                    var memory = projects.get(actor, projectId);
-                    result.put("content", memory.getContent());
-                    result.put("updatedAt", memory.getUpdatedAt() == null ? null : memory.getUpdatedAt().toString());
-                }
-                case "agent" -> result.put("content", agents.view(projectId, agentId));
+            return switch (scope) {
+                case "project" -> ToolOutput.ok(projects.get(actor, projectId).getContent());
+                case "agent" -> ToolOutput.ok(agents.view(projectId, agentId));
                 case "topic" -> {
                     Long source = currentTopic();
                     groups.requireMember(actor, projectId, source);
-                    var memory = groups.readWithRevision(projectId, source);
-                    result.put("topic", source.toString());
-                    result.put("content", memory.content());
-                    result.put("revision", memory.revision());
-                    result.put("updatedAt", memory.updatedAt() == null ? null : memory.updatedAt().toString());
+                    yield ToolOutput.ok(groups.readWithRevision(projectId, source).content());
                 }
-            }
-            return result;
+                default -> throw new IllegalStateException("Unexpected scope: " + scope);
+            };
         });
     }
 
-    @Tool(name = "edit_memory", description = "局部唯一匹配增删改记忆。先 read_memory，anchor 必须唯一且准确，replacement 为空表示删除。project 仅非私聊主 Agent 且项目管理员可写；topic 仅当前非私聊 Topic且须Topic 成员；agent 只写自身。项目记忆须管理员明确同意；Topic 记忆记录决策、成员要求与进行中事项，清理过时内容；私有记忆只记用户对你的长期要求、分工和偏好，不记Topic 内内容或临时进展。")
-    public ToolResult editMemory(
+    @Tool(
+        name = "edit_memory",
+        description =
+            "Make a surgical in-place edit by replacing a unique exact anchor (pass empty replacement to delete). "
+                + "Call read_memory first to preserve unrelated content. "
+                + "project: root Agent in a Topic with explicit project admin approval. "
+                + "topic: current Topic members only (no direct chats); record dated decisions, member requirements, "
+                + "and in-progress items, and prune stale entries. "
+                + "agent: own private memory for long-term user preferences and role only.")
+    public ToolOutput editMemory(
         @ToolParam(description = "project | topic | agent") String scope,
-        @ToolParam(description = "唯一匹配的原文片段") String anchor,
-        @ToolParam(description = "替换文本，删除时传空字符串") String replacement) {
-        if (anchor == null || anchor.isBlank() || replacement == null)
-            return ToolResult.error("INVALID_ARGUMENT", "anchor 不能为空，replacement 不能为 null");
+        @ToolParam(description = "Unique exact text snippet to match") String anchor,
+        @ToolParam(description = "Replacement text; pass empty string to delete") String replacement) {
+        if (anchor == null || anchor.isBlank() || replacement == null) {
+            return ToolOutput.error(
+                "INVALID_ARGUMENT", "anchor must not be blank and replacement must not be null");
+        }
         return mutate(scope, anchor, replacement, true);
     }
 
-    @Tool(name = "write_memory", description = "首次创建或整篇重写记忆；局部修改用 edit_memory，保留无关内容。权限与 edit_memory 相同，不能写其他 Topic。项目记忆须管理员明确同意；Topic 记忆使用Topic 内决策与规范、成员要求与偏好、当前进行中三个二级分区，各条带日期并删除过时事项；私有记忆只记长期要求、分工与偏好，未经明确要求须先取得用户同意。成功后才可说已更新。")
-    public ToolResult writeMemory(
+    @Tool(
+        name = "write_memory",
+        description =
+            "Create or rewrite an entire memory document; prefer edit_memory for partial edits to preserve unrelated content. "
+                + "Same permissions as edit_memory (current Topic only, no cross-Topic writes; project memory requires explicit project admin approval). "
+                + "For topic memory, use three level-2 sections (decisions & norms, member requirements & preferences, in progress), "
+                + "date entries, and remove outdated items. For agent memory, store only long-term preferences/role with user consent. "
+                + "Report updated only after success.")
+    public ToolOutput writeMemory(
         @ToolParam(description = "project | topic | agent") String scope,
-        @ToolParam(description = "完整正文") String content) {
-        if (content == null || (!"agent".equals(scope) && content.isBlank()))
-            return ToolResult.error("INVALID_ARGUMENT", "content 不能为空");
+        @ToolParam(description = "Full memory content") String content) {
+        if (content == null || (!"agent".equals(scope) && content.isBlank())) {
+            return ToolOutput.error("INVALID_ARGUMENT", "content must not be blank");
+        }
         return mutate(scope, null, content, false);
     }
 
-    private ToolResult mutate(String scope, String anchor, String content, boolean edit) {
-        return ToolErrors.call("MEMORY_UNAVAILABLE", "记忆写入失败", () -> {
+    private ToolOutput mutate(String scope, String anchor, String content, boolean edit) {
+        return ToolErrors.execute("MEMORY_UNAVAILABLE", "Failed to write memory", () -> {
             requireScope(scope);
-            ToolResult result = ToolResult.ok();
-            switch (scope) {
+            return switch (scope) {
                 case "project" -> {
-                    if (!projectWritable || topicId == null)
-                        return ToolResult.error("MEMORY_WRITE_FORBIDDEN", "项目记忆仅非私聊的主 Agent 可写，且须项目管理员权限");
-                    var saved = edit ? projects.edit(actor, projectId, anchor, content)
-                        : projects.update(actor, projectId, content);
-                    result.put("updatedAt", saved.getUpdatedAt().toString());
+                    if (!projectWritable || topicId == null) {
+                        yield ToolOutput.error(
+                            "MEMORY_WRITE_FORBIDDEN",
+                            "Project memory can only be written by a root Agent in a Topic with project admin permission");
+                    }
+                    if (edit) projects.edit(actor, projectId, anchor, content);
+                    else projects.update(actor, projectId, content);
+                    yield ToolOutput.ok(edit ? "Updated project memory." : "Saved project memory.");
                 }
                 case "topic" -> {
                     Long current = currentTopic();
                     groups.requireMember(actor, projectId, current);
-                    result.put("revision", edit ? groups.edit(projectId, current, anchor, content)
-                        : groups.writeByAgent(projectId, current, content));
+                    long revision = edit
+                        ? groups.edit(projectId, current, anchor, content)
+                        : groups.writeByAgent(projectId, current, content);
+                    yield ToolOutput.ok(
+                        (edit ? "Updated" : "Saved") + " topic memory (revision " + revision + ").");
                 }
                 case "agent" -> {
                     if (edit) agents.edit(projectId, agentId, anchor, content);
                     else agents.save(projectId, agentId, content);
                     // 不回显全文：正文已在本次调用的参数里，需要时用 read_memory 读取。
-                    result.put("updated", true);
+                    yield ToolOutput.ok(edit ? "Updated agent memory." : "Saved agent memory.");
                 }
-            }
-            return result;
+                default -> throw new IllegalStateException("Unexpected scope: " + scope);
+            };
         });
     }
 
     private Long currentTopic() {
-        if (topicId == null) throw new ApiException(HttpStatus.BAD_REQUEST, "MEMORY_TOPIC_REQUIRED", "私聊没有当前 Topic，不能读取或写入Topic 记忆");
+        if (topicId == null) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "MEMORY_TOPIC_REQUIRED",
+                "Direct chats have no Topic memory");
+        }
         return topicId;
     }
 
     private void requireScope(String scope) {
-        if (!"project".equals(scope) && !"topic".equals(scope) && !"agent".equals(scope))
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "scope 必须为 project、topic 或 agent");
+        if (!"project".equals(scope) && !"topic".equals(scope) && !"agent".equals(scope)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "scope must be project, topic, or agent");
+        }
     }
 }

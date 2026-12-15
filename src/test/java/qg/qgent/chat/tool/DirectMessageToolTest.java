@@ -13,7 +13,7 @@ import org.mockito.ArgumentCaptor;
 import qg.qgent.chat.dto.MessageResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.service.MessageService;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.support.TestIds;
 
 class DirectMessageToolTest {
@@ -28,11 +28,10 @@ class DirectMessageToolTest {
         when(messages.replyInConversation(eq(agentId), eq(conversationId), any())).thenReturn(response);
 
         DirectMessageTool tool = new DirectMessageTool(messages, conversationId, agentId);
-        ToolResult result = tool.sendDirectMessage("  我会先检查配置，再修改代码并跑测试。 ");
+        ToolOutput result = tool.sendDirectMessage("  我会先检查配置，再修改代码并跑测试。 ");
 
-        assertThat(result.get("ok")).isEqualTo(true);
-        assertThat(result.get("messageId")).isEqualTo("99");
-        assertThat(result.get("sequence")).isEqualTo(3L);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text()).contains("messageId=99", "seq=3").doesNotContain("\"ok\"");
         ArgumentCaptor<MessageSendRequest> sent = ArgumentCaptor.forClass(MessageSendRequest.class);
         verify(messages).replyInConversation(eq(agentId), eq(conversationId), sent.capture());
         assertThat(sent.getValue().getType()).isEqualTo("TEXT");
@@ -45,10 +44,11 @@ class DirectMessageToolTest {
         MessageService messages = mock(MessageService.class);
         DirectMessageTool tool = new DirectMessageTool(messages, TestIds.next(), TestIds.next());
 
-        ToolResult result = tool.sendDirectMessage("   ");
+        ToolOutput result = tool.sendDirectMessage("   ");
 
-        assertThat(result.get("ok")).isEqualTo(false);
-        assertThat(result.get("errorCode")).isEqualTo("INVALID_ARGUMENT");
+        assertThat(result.isFailed()).isTrue();
+        assertThat(result.errorCode()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(result.text()).doesNotContain("\"ok\"");
         verify(messages, never()).replyInConversation(any(), any(), any());
     }
 }

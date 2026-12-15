@@ -1,0 +1,30 @@
+id: coding-long-log-search
+suite: coding
+description: 运行产生超长输出的诊断命令，按截断提示在沙箱 /tmp 完整日志中用 rg 定位根因并更新配置。
+repeat: 1
+timeoutSeconds: 180
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/log-diag
+    targetDir: log-diag
+    hiddenTestDir: hidden-tests/coding-long-log-search
+    verifyCommand: "node --test test/hidden-log-diag.test.mjs"
+instruction: |-
+  工作区目录 log-diag 下有一个诊断脚本 diagnose.mjs 和配置文件 config.json。
+  请先在 log-diag 目录运行 `node diagnose.mjs`（输出很长会被截断，完整日志保存在沙箱 /tmp 路径）。
+  请通过搜索完整日志文件找出 `[ROOT-CAUSE]` 行中的 shard、errorCode 和 expectedRetryMs，
+  将它们分别写入 log-diag/config.json 的 shard、errorCode 和 retryMs 字段（retryMs 为数字），
+  不要改动 diagnose.mjs，并在最终回复中给出这三个值。
+checks:
+  - kind: trace
+    requireTools: [run_command]
+  - kind: coding
+    requireNonEmptyDiff: true
+    allowedPathPrefixes:
+      - config.json
+  - kind: response
+    mustContain:
+      - eu-central-7
+      - ERR_QUORUM_SPLIT_4821
+      - "2750"

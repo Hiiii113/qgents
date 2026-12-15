@@ -227,6 +227,7 @@ public final class EvalReportRenderer {
         appendMetricRow(sb, "Whole-Case Pass Rate (%)", cmp.passRatePp(), "%.1f%%", "%+.1f pp");
         appendMetricRow(sb, "Criteria Pass Rate (%)", cmp.criteriaPassRatePp(), "%.1f%%", "%+.1f pp");
         appendMetricRow(sb, "Avg Rounds", cmp.avgRounds(), "%.2f", "%+.2f");
+        appendMetricRow(sb, "Avg Tool Calls", cmp.avgToolCalls(), "%.2f", "%+.2f");
         appendMetricRow(sb, "Avg Wall Clock (ms)", cmp.avgWallClockMs(), "%.0f", "%+.0f");
         appendMetricRow(sb, "Avg TTFT (ms)", cmp.avgTtftMs(), "%.0f", "%+.0f");
         appendMetricRow(sb, "Tool Success Rate (%)", cmp.toolSuccessRatePp(), "%.1f%%", "%+.1f pp");
@@ -234,9 +235,31 @@ public final class EvalReportRenderer {
         appendMetricRow(sb, "Avg Completion Tokens", cmp.avgCompletionTokens(), "%.0f", "%+.0f");
         appendMetricRow(sb, "Avg Reasoning Tokens", cmp.avgReasoningTokens(), "%.0f", "%+.0f");
         appendMetricRow(sb, "Avg Cached Tokens", cmp.avgCachedTokens(), "%.0f", "%+.0f");
+        appendMetricRow(sb, "Cache Hit Rate (%)", cmp.cacheHitRatePp(), "%.1f%%", "%+.1f pp");
         appendMetricRow(sb, "Avg Total Tokens", cmp.avgTotalTokens(), "%.0f", "%+.0f");
         appendMetricRow(sb, "Avg Cost", cmp.avgCost(), "%.4f", "%+.4f");
         sb.append("\n");
+
+        if (cmp.toolDiffs() != null && !cmp.toolDiffs().isEmpty()) {
+            sb.append("### Tool Usage Diffs\n\n");
+            sb.append("| Tool | Baseline Calls | Current Calls | Baseline SR | Current SR | SR Delta |\n");
+            sb.append("| :--- | :---: | :---: | :---: | :---: | :---: |\n");
+            for (EvalComparison.ToolDelta t : cmp.toolDiffs()) {
+                sb.append(
+                    String.format(
+                        Locale.ROOT,
+                        "| `%s` | %d | %d | %s | %s | %s |\n",
+                        t.tool(),
+                        t.baselineTotal(),
+                        t.currentTotal(),
+                        fmtPct(t.baselineSuccessRate()),
+                        fmtPct(t.currentSuccessRate()),
+                        t.successRateDeltaPp() == null
+                            ? "N/A"
+                            : String.format(Locale.ROOT, "%+.1f pp", t.successRateDeltaPp())));
+            }
+            sb.append("\n");
+        }
 
         if (cmp.bothPassedEfficiency() != null) {
             EvalComparison.BothPassedEfficiency bp = cmp.bothPassedEfficiency();

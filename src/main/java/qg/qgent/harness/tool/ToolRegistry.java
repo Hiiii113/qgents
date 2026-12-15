@@ -45,7 +45,7 @@ public final class ToolRegistry {
             if (tool == null) continue;
             method.trySetAccessible();
             ToolCallback callback =
-                new ToolCallback(
+                ToolCallback.of(
                     tool.name(),
                     tool.description(),
                     schema(method),
@@ -138,7 +138,7 @@ public final class ToolRegistry {
         }
     }
 
-    private static String invoke(ObjectMapper json, Method method, Object target, String arguments) {
+    private static ToolOutput invoke(ObjectMapper json, Method method, Object target, String arguments) {
         Object[] values = argumentValues(json, method, arguments);
         Object result;
         try {
@@ -149,11 +149,16 @@ public final class ToolRegistry {
         } catch (IllegalAccessException exception) {
             throw new IllegalStateException("无法调用工具 " + method.getName(), exception);
         }
+        if (result instanceof ToolOutput output) {
+            return output;
+        }
+        String encoded;
         try {
-            return json.writeValueAsString(result);
+            encoded = json.writeValueAsString(result);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("无法编码工具结果 " + method.getName(), exception);
         }
+        return ToolOutput.done(encoded);
     }
 
     private static Object[] argumentValues(ObjectMapper json, Method method, String arguments) {
@@ -161,10 +166,12 @@ public final class ToolRegistry {
         try {
             input = json.readValue(arguments, new TypeReference<Map<String, Object>>() {});
         } catch (JsonProcessingException exception) {
-            throw new IllegalArgumentException("工具参数不是 JSON 对象：" + method.getName(), exception);
+            throw new IllegalArgumentException(
+                "Tool arguments must be a JSON object: " + method.getName(), exception);
         }
         if (input == null)
-            throw new IllegalArgumentException("工具参数不是 JSON 对象：" + method.getName());
+            throw new IllegalArgumentException(
+                "Tool arguments must be a JSON object: " + method.getName());
         Parameter[] parameters = method.getParameters();
         Object[] values = new Object[parameters.length];
         for (int index = 0; index < parameters.length; index++) {

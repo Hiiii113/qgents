@@ -2,7 +2,6 @@ package qg.qgent.harness.runtime;
 
 import static org.assertj.core.api.Assertions.*;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -15,12 +14,13 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.MDC;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.support.TestIds;
 
 @Timeout(10)
 class ToolCallExecutorTest {
-    private final ToolCallExecutor executor = new ToolCallExecutor(new ObjectMapper(), 2);
+    private final ToolCallExecutor executor = new ToolCallExecutor(2);
 
     @Test
     void replenishesAfterAnyCompletionAndReturnsModelOrderWithinLimit() throws Exception {
@@ -138,7 +138,7 @@ class ToolCallExecutorTest {
         var finished = new AtomicInteger();
         var written = new AtomicBoolean();
         ToolCallback api =
-                new ToolCallback(
+                ToolCallback.of(
                         "api",
                         "api",
                         "{}",
@@ -147,11 +147,11 @@ class ToolCallExecutorTest {
                             if (arguments.equals("POST /pulls")) {
                                 assertThat(finished.get()).isEqualTo(2);
                                 written.set(true);
-                                return arguments;
+                                return ToolOutput.ok(arguments);
                             }
                             if (arguments.equals("GET after")) {
                                 assertThat(written.get()).isTrue();
-                                return arguments;
+                                return ToolOutput.ok(arguments);
                             }
                             started.countDown();
                             try {
@@ -162,7 +162,7 @@ class ToolCallExecutorTest {
                             }
                             assertThat(written.get()).isFalse();
                             finished.incrementAndGet();
-                            return arguments;
+                            return ToolOutput.ok(arguments);
                         });
         try (var caller = Executors.newSingleThreadExecutor()) {
             var running =
@@ -205,9 +205,10 @@ class ToolCallExecutorTest {
                         () -> false);
         assertThat(result.responses()).extracting(r -> r.id()).containsExactly("0", "1", "2");
         assertThat(result.responses().get(0).responseData())
-                .contains("INVALID_ARGUMENT", "bad arguments");
+                .isEqualTo("Error [INVALID_ARGUMENT]: bad arguments");
         assertThat(result.responses().get(1).responseData()).isEqualTo("ok");
-        assertThat(result.responses().get(2).responseData()).contains("TOOL_NOT_FOUND");
+        assertThat(result.responses().get(2).responseData())
+                .isEqualTo("Error [TOOL_NOT_FOUND]: Unknown tool: missing");
     }
 
     @Test
@@ -334,9 +335,10 @@ class ToolCallExecutorTest {
                         input -> {
                             throw new IllegalStateException("炸了");
                         });
-        ToolCallback softFailure = callback("soft", false, input -> "{\"ok\":false,\"errorCode\":\"X\"}");
-        ToolCallback success = callback("good", false, input -> "{\"ok\":true}");
-        ToolCallback neutral = callback("plain", false, input -> "{\"value\":42}");
+        ToolCallback softFailure =
+                ToolCallback.of("soft", "soft", "{}", false, input -> ToolOutput.error("X", "soft failed"));
+        ToolCallback success = ToolCallback.of("good", "good", "{}", false, input -> ToolOutput.ok("good output"));
+        ToolCallback neutral = ToolCallback.of("plain", "plain", "{}", false, input -> ToolOutput.done("{\"value\":42}"));
 
         var result =
                 executor.execute(
@@ -358,10 +360,13 @@ class ToolCallExecutorTest {
         assertThat(result.responses())
                 .extracting(r -> r.id())
                 .containsExactly("call-x", "call-y", "call-z", "call-w", "call-n");
-        assertThat(result.responses().get(0).responseData()).contains("TOOL_FAILED");
-        assertThat(result.responses().get(1).responseData()).contains("TOOL_NOT_FOUND");
-        assertThat(result.responses().get(2).responseData()).contains("\"ok\":false");
-        assertThat(result.responses().get(3).responseData()).contains("\"ok\":true");
+        assertThat(result.responses().get(0).responseData())
+                .isEqualTo("Error [TOOL_FAILED]: Tool execution failed")
+                .doesNotContain("炸了");
+        assertThat(result.responses().get(1).responseData())
+                .isEqualTo("Error [TOOL_NOT_FOUND]: Unknown tool: missing");
+        assertThat(result.responses().get(2).responseData()).isEqualTo("Error [X]: soft failed");
+        assertThat(result.responses().get(3).responseData()).isEqualTo("good output");
         assertThat(result.responses().get(4).responseData()).isEqualTo("{\"value\":42}");
         assertThat(events)
                 .containsExactly(
@@ -376,8 +381,8 @@ class ToolCallExecutorTest {
                         "started:call-n:plain:{}",
                         "finished:call-n:plain:done:null");
         assertThat(outputs)
-                .containsEntry("call-z", "{\"ok\":false,\"errorCode\":\"X\"}")
-                .containsEntry("call-w", "{\"ok\":true}")
+                .containsEntry("call-z", "Error [X]: soft failed")
+                .containsEntry("call-w", "good output")
                 .containsEntry("call-n", "{\"value\":42}");
         assertThat(outputs.get("call-x")).contains("TOOL_FAILED");
         assertThat(outputs.get("call-y")).contains("TOOL_NOT_FOUND");
@@ -403,17 +408,23 @@ class ToolCallExecutorTest {
                     }
                     public void finished() {}
                 };
-        String hugePayload = "{\"detail\":\"" + "a".repeat(3000) + "\",\"ok\":false,\"errorCode\":\"EDIT_CONFLICT\"}";
-        ToolCallback hugeFailure = callback("edit_file", false, input -> hugePayload);
+        String hugePayload = "a".repeat(3000);
+        ToolCallback hugeFailure =
+                ToolCallback.of(
+                        "edit_file",
+                        "edit",
+                        "{}",
+                        false,
+                        input -> ToolOutput.errorRaw("EDIT_CONFLICT", hugePayload));
         ToolCallback apiFailure =
                 callback(
                         "api_tool",
                         false,
                         input -> {
                             throw new qg.qgent.common.web.ApiException(
-                                    org.springframework.http.HttpStatus.CONFLICT,
-                                    "STALE_HASH",
-                                    "文件已变更");
+                                    org.springframework.http.HttpStatus.NOT_FOUND,
+                                    "ATTACHMENT_NOT_FOUND",
+                                    "附件不存在或无权访问");
                         });
 
         var result =
@@ -432,7 +443,10 @@ class ToolCallExecutorTest {
                 .containsEntry("call-api", "failed");
         assertThat(errorCodes)
                 .containsEntry("call-huge", "EDIT_CONFLICT")
-                .containsEntry("call-api", "STALE_HASH");
+                .containsEntry("call-api", "ATTACHMENT_NOT_FOUND");
+        assertThat(result.responses().get(1).responseData())
+                .isEqualTo("Error [ATTACHMENT_NOT_FOUND]: Attachment does not exist or is not accessible")
+                .doesNotContain("附件");
     }
 
     @Test
@@ -457,12 +471,14 @@ class ToolCallExecutorTest {
                 };
         AtomicBoolean cancelled = new AtomicBoolean();
         ToolCallback cancelledCommand =
-                callback(
+                ToolCallback.of(
                         "run_command",
+                        "run_command",
+                        "{}",
                         false,
                         input -> {
                             cancelled.set(true);
-                            return "{\"ok\":false,\"status\":\"CANCELLED\",\"errorCode\":\"EXECUTION_CANCELLED\"}";
+                            return ToolOutput.error("EXECUTION_CANCELLED", "Command cancelled");
                         });
         AtomicBoolean secondCancelled = new AtomicBoolean();
         ToolCallback interruptedTool =
@@ -502,6 +518,97 @@ class ToolCallExecutorTest {
     }
 
     @Test
+    void structuredToolOutputSeparatesModelTextFromInternalStateAndErrorCode() {
+        var events = new java.util.ArrayList<String>();
+        var outputs = new java.util.HashMap<String, String>();
+        RunStreamSink sink =
+                new RunStreamSink() {
+                    public void roundStarted() {}
+
+                    public void delta(String text) {}
+
+                    public void toolStarted(String toolCallId, String toolName, String input) {}
+
+                    public void toolFinished(
+                            String toolCallId,
+                            String toolName,
+                            String state,
+                            String errorCode,
+                            String output) {
+                        events.add(toolCallId + ":" + state + ":" + errorCode);
+                        outputs.put(toolCallId, output);
+                    }
+
+                    public void finished() {}
+                };
+        ToolCallback okJsonLookingText =
+                ToolCallback.of(
+                        "read_memory",
+                        "Read memory",
+                        "{}",
+                        true,
+                        args -> ToolOutput.ok("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}"));
+        ToolCallback plainFailure =
+                ToolCallback.of(
+                        "write_memory",
+                        "Write memory",
+                        "{}",
+                        false,
+                        args -> ToolOutput.error("MEMORY_WRITE_FORBIDDEN", "Admin approval required"));
+        ToolCallback rawFailure =
+                ToolCallback.of(
+                        "mcp_tool",
+                        "External tool",
+                        "{}",
+                        false,
+                        args -> ToolOutput.errorRaw("MCP_TOOL_ERROR", "upstream rate limited"));
+        ToolCallback doneOutput =
+                ToolCallback.of(
+                        "neutral_tool",
+                        "Neutral",
+                        "{}",
+                        false,
+                        args -> ToolOutput.done("neutral body"));
+
+        var result =
+                executor.execute(
+                        TestIds.next(),
+                        List.of(
+                                new ToolCall("c1", "read_memory", "{}"),
+                                new ToolCall("c2", "write_memory", "{}"),
+                                new ToolCall("c3", "mcp_tool", "{}"),
+                                new ToolCall("c4", "neutral_tool", "{}")),
+                        Map.of(
+                                "read_memory", okJsonLookingText,
+                                "write_memory", plainFailure,
+                                "mcp_tool", rawFailure,
+                                "neutral_tool", doneOutput),
+                        () -> false,
+                        sink);
+
+        assertThat(result.failedCalls()).isEqualTo(2);
+        assertThat(result.responses().get(0).responseData())
+                .isEqualTo("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}");
+        assertThat(result.responses().get(1).responseData())
+                .isEqualTo("Error [MEMORY_WRITE_FORBIDDEN]: Admin approval required");
+        assertThat(result.responses().get(2).responseData())
+                .isEqualTo("upstream rate limited");
+        assertThat(result.responses().get(3).responseData())
+                .isEqualTo("neutral body");
+        assertThat(events)
+                .containsExactly(
+                        "c1:ok:null",
+                        "c2:failed:MEMORY_WRITE_FORBIDDEN",
+                        "c3:failed:MCP_TOOL_ERROR",
+                        "c4:done:null");
+        assertThat(outputs)
+                .containsEntry("c1", "{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}")
+                .containsEntry("c2", "Error [MEMORY_WRITE_FORBIDDEN]: Admin approval required")
+                .containsEntry("c3", "upstream rate limited")
+                .containsEntry("c4", "neutral body");
+    }
+
+    @Test
     void oneSlotAndUnmarkedToolsRemainSerialAndInvalidLimitsAreRejected() {
         var thread = Thread.currentThread();
         ToolCallback serial =
@@ -512,7 +619,7 @@ class ToolCallExecutorTest {
                             assertThat(Thread.currentThread()).isSameAs(thread);
                             return input;
                         });
-        var one = new ToolCallExecutor(new ObjectMapper(), 1);
+        var one = new ToolCallExecutor(1);
         assertThat(
                         one.execute(
                                         TestIds.next(),
@@ -521,9 +628,9 @@ class ToolCallExecutorTest {
                                         () -> false)
                                 .cancelled())
                 .isFalse();
-        assertThatThrownBy(() -> new ToolCallExecutor(new ObjectMapper(), 0))
+        assertThatThrownBy(() -> new ToolCallExecutor(0))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ToolCallExecutor(new ObjectMapper(), 17))
+        assertThatThrownBy(() -> new ToolCallExecutor(17))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -536,14 +643,14 @@ class ToolCallExecutorTest {
     }
 
     private static ToolCallback callback(String name, boolean parallel, Body body) {
-        return new ToolCallback(
+        return ToolCallback.of(
                 name,
                 name,
                 "{}",
                 parallel,
                 input -> {
                     try {
-                        return body.call(input);
+                        return ToolOutput.done(body.call(input));
                     } catch (RuntimeException exception) {
                         throw exception;
                     } catch (Exception exception) {

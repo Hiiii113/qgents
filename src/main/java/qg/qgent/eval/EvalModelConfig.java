@@ -83,7 +83,11 @@ public final class EvalModelConfig {
         }
         ModelProfile profile = profile(profileName);
         if (profile == null) profile = findByModelId(modelId);
-        if (profile == null) return null;
+        if (profile == null
+            || profile.inputPricePerMillion() == null
+            || profile.outputPricePerMillion() == null) {
+            return null;
+        }
         long cached = Math.min(metrics.cachedTokens(), metrics.promptTokens());
         long uncached = Math.max(0L, metrics.promptTokens() - cached);
         double inputCost = (uncached / 1_000_000.0) * profile.inputPricePerMillion();
@@ -106,10 +110,11 @@ public final class EvalModelConfig {
         String apiKey,
         String apiKeyEnv,
         Double temperature,
+        Long contextWindow,
         Long maxTokens,
-        double inputPricePerMillion,
+        Double inputPricePerMillion,
         Double cachedInputPricePerMillion,
-        double outputPricePerMillion,
+        Double outputPricePerMillion,
         String currency) {
 
         public String resolveApiKey() {

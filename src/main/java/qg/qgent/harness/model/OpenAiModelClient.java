@@ -63,6 +63,7 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     private final String model;
     private final double temperature;
     private final long maxTokens;
+    private final long contextWindow;
     private final ObjectMapper objectMapper;
     // 所有请求共用一条连接池；单次流只包装传输，不能关掉共享实例。
     private final OkHttpClient transport;
@@ -76,6 +77,7 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
             properties.getModel(),
             properties.getTemperature(),
             properties.getMaxTokens(),
+            properties.getContextWindow(),
             objectMapper);
     }
 
@@ -85,11 +87,15 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         String model,
         double temperature,
         long maxTokens,
+        long contextWindow,
         ObjectMapper objectMapper) {
+        if (maxTokens < 1) throw new IllegalArgumentException("max-tokens 必须大于 0");
+        if (contextWindow < 1) throw new IllegalArgumentException("context-window 必须大于 0");
         this.baseUrl = baseUrl;
         this.model = model;
         this.temperature = temperature;
         this.maxTokens = maxTokens;
+        this.contextWindow = contextWindow;
         this.objectMapper = objectMapper;
         this.transport = OkHttpClient.builder().build();
         this.client =
@@ -111,7 +117,14 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         double temperature,
         long maxTokens,
         ObjectMapper objectMapper) {
-        return new OpenAiModelClient(apiKey, baseUrl, model, temperature, maxTokens, objectMapper);
+        return new OpenAiModelClient(
+            apiKey,
+            baseUrl,
+            model,
+            temperature,
+            maxTokens,
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
+            objectMapper);
     }
 
     @Override
@@ -122,6 +135,16 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     @Override
     public String baseUrl() {
         return baseUrl;
+    }
+
+    @Override
+    public long contextWindow() {
+        return contextWindow;
+    }
+
+    @Override
+    public long maxTokens() {
+        return maxTokens;
     }
 
     @Override

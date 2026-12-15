@@ -3,16 +3,22 @@ package qg.qgent.sandbox.tool;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
@@ -23,9 +29,13 @@ import qg.qgent.workspace.service.WorkSession;
 
 /** 从文件工具公共入口验证真实文件读写，不依赖沙箱进程。 */
 class CodingToolsTest {
+    private static final Pattern CONTINUE_PATTERN =
+        Pattern.compile("Continue with startLine=(\\d+)(?:, byteOffset=(\\d+))?\\.");
+
     @TempDir Path root;
     private final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
     private final UUID sandboxId = UUID.randomUUID();
+    private final ObjectMapper json = new ObjectMapper();
     private SandboxFiles files;
     private WorkspacePathResolver paths;
     private Path workspace;
@@ -35,7 +45,13 @@ class CodingToolsTest {
         paths = new WorkspacePathResolver(new ProjectDirectoryService(root.toString(), root.toString()));
         var resolver = new RepositoryFileResolver();
         var properties = new SandboxProperties();
-        files = new SandboxFiles(sessions, paths, new FileReadTool(resolver), new FileWriteTool(resolver, properties), new FileEditTool(resolver, properties));
+        files =
+            new SandboxFiles(
+                sessions,
+                paths,
+                new FileReadTool(resolver),
+                new FileWriteTool(resolver, properties),
+                new FileEditTool(resolver, properties));
         workspace = workspace(1L);
     }
 
@@ -51,167 +67,645 @@ class CodingToolsTest {
         return new CodingTools(session, files);
     }
 
+    private ToolCallback callback(CodingTools tools, String name) {
+        var registry = new ToolRegistry(json);
+        registry.register(tools);
+        return registry.callbacks().stream()
+            .filter(c -> c.name().equals(name))
+            .findFirst()
+            .orElseThrow();
+    }
+
     @Test
-    void exposesOnlyReadWriteEditWithoutVersionArguments() {
-        var registry = new ToolRegistry(new ObjectMapper());
+    void exposesStructuredEnglishReadWriteEditWithBatchEditSchemaAndNoVersionOrReplaceAllArguments()
+        throws Exception {
+        var registry = new ToolRegistry(json);
         registry.register(tools());
-        assertThat(registry.callbacks()).extracting(callback -> callback.name())
+        assertThat(registry.callbacks())
+            .extracting(ToolCallback::name)
             .containsExactlyInAnyOrder("read_file", "write_file", "edit_file");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
-            assertThat(callback.inputSchema()).doesNotContain("expectedHash");
+            assertThat(callback.description()).doesNotContainPattern("[\\u4e00-\\u9fff]");
+            assertThat(callback.inputSchema())
+                .doesNotContain("expectedHash", "sha256", "replaceAll")
+                .doesNotContainPattern("[\\u4e00-\\u9fff]");
             assertThat(callback.parallel("{}")).isEqualTo(callback.name().equals("read_file"));
         });
-        assertThat(registry.callbacks().stream().filter(c -> c.name().equals("read_file")).findFirst().orElseThrow().inputSchema())
-            .contains("startLine", "lineCount");
+        assertThat(
+            registry.callbacks().stream()
+                .filter(c -> c.name().equals("read_file"))
+                .findFirst()
+                .orElseThrow()
+                .inputSchema())
+            .contains("startLine", "lineCount", "byteOffset");
+
+        JsonNode editSchema =
+            json.readTree(
+                registry.callbacks().stream()
+                    .filter(c -> c.name().equals("edit_file"))
+                    .findFirst()
+                    .orElseThrow()
+                    .inputSchema());
+        assertThat(editSchema.get("additionalProperties").asBoolean()).isFalse();
+        assertThat(editSchema.get("required"))
+            .extracting(JsonNode::asText)
+            .containsExactlyInAnyOrder("path", "edits");
+        JsonNode props = editSchema.get("properties");
+        assertThat(props.has("path")).isTrue();
+        assertThat(props.has("edits")).isTrue();
+        assertThat(props.has("oldText")).isFalse();
+        assertThat(props.has("newText")).isFalse();
+        assertThat(props.has("replaceAll")).isFalse();
+        JsonNode itemSchema = props.get("edits").get("items");
+        assertThat(props.get("edits").get("type").asText()).isEqualTo("array");
+        assertThat(itemSchema.get("type").asText()).isEqualTo("object");
+        assertThat(itemSchema.get("additionalProperties").asBoolean()).isFalse();
+        assertThat(itemSchema.get("required"))
+            .extracting(JsonNode::asText)
+            .containsExactlyInAnyOrder("oldText", "newText");
+        assertThat(itemSchema.get("properties").has("oldText")).isTrue();
+        assertThat(itemSchema.get("properties").has("newText")).isTrue();
+        assertThat(itemSchema.get("properties").has("replaceAll")).isFalse();
     }
 
     @Test
-    void readWindowsLargeFilesAndPreservesActualLineMetadata() throws Exception {
-        Files.writeString(workspace.resolve("large.txt"), ("a".repeat(80) + "\r\n").repeat(2000));
-        var result = tools().readFile("large.txt", 1500, 2);
-        assertThat(result).containsEntry("totalLines", 2000).containsEntry("nextLine", 1502).containsEntry("newlineStyle", "CRLF").containsEntry("truncated", true);
-        assertThat((List<Map<String, Object>>) result.get("lines")).hasSize(2).first().satisfies(line -> assertThat(line).containsEntry("number", 1500));
-        assertThat(result.get("sha256")).isEqualTo(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(workspace.resolve("large.txt")))));
-        Files.writeString(workspace.resolve("empty"), "");
-        Files.writeString(workspace.resolve("newline"), "\n");
-        assertThat(tools().readFile("empty", null, null)).containsEntry("totalLines", 0).containsEntry("lines", List.of());
-        assertThat(tools().readFile("newline", null, null)).containsEntry("totalLines", 1).containsEntry("endsWithNewline", true);
-    }
+    void readReturnsRawFileTextWithoutLineNumbersOrJsonEnvelopeForLfCrlfAndEmptyFiles() throws Exception {
+        Files.writeString(workspace.resolve("lf.txt"), "alpha\nbeta\n", StandardCharsets.UTF_8);
+        Files.writeString(workspace.resolve("crlf.txt"), "one\r\ntwo\r\n", StandardCharsets.UTF_8);
+        Files.writeString(workspace.resolve("noeol.txt"), "first\nlast", StandardCharsets.UTF_8);
+        Files.writeString(workspace.resolve("empty.txt"), "", StandardCharsets.UTF_8);
+        Files.writeString(workspace.resolve("newline.txt"), "\n", StandardCharsets.UTF_8);
 
-    @Test
-    void capsLargeLineAndSignalsTruncation() throws Exception {
-        Files.writeString(workspace.resolve("big"), "x".repeat(200000));
-        var result = tools().readFile("big", null, null);
-        assertThat(result).containsEntry("truncated", true);
-        assertThat(((Map<?, ?>) ((List<?>) result.get("lines")).getFirst()).get("text").toString()).hasSize(4000);
-    }
-
-    @Test
-    void createReadWriteAndEditKeepObservedVersionsInSync() throws Exception {
         var tools = tools();
-        assertThat(tools.writeFile("src/notes.txt", "one\ntwo\n")).containsEntry("changed", true);
-        assertThat(tools.writeFile("src/notes.txt", "one\ntwo\nthree\n")).containsEntry("changed", true);
-        assertThat(tools.readFile("src/notes.txt", null, null)).containsEntry("totalLines", 3);
-        assertThat(tools.editFile("src/notes.txt", "three", "four", null)).containsEntry("changed", true);
-        assertThat(tools.editFile("src/notes.txt", "two", "TWO", null)).containsEntry("changed", true);
-        assertThat(workspace.resolve("src/notes.txt")).hasContent("one\nTWO\nfour\n");
+        ToolOutput lf = tools.readFile("lf.txt", null, null, null);
+        assertThat(lf.isOk()).isTrue();
+        assertThat(lf.text()).isEqualTo("alpha\nbeta\n").doesNotContain("\"ok\"", "\"lines\"", "\"sha256\"");
+
+        assertThat(tools.readFile("crlf.txt", null, null, null).text()).isEqualTo("one\r\ntwo\r\n");
+        assertThat(tools.readFile("noeol.txt", null, null, null).text()).isEqualTo("first\nlast");
+        assertThat(tools.readFile("empty.txt", null, null, null).text()).isEmpty();
+        assertThat(tools.readFile("newline.txt", null, null, null).text()).isEqualTo("\n");
     }
 
     @Test
-    void editReturnsOnlyPathVersionAndChangeWithoutEchoingText() throws Exception {
-        Files.writeString(workspace.resolve("notes.txt"), "one\ntwo\n");
+    void readSupportsExplicitLineRangesAndReportsEofBeyondLastLine() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= 10; i++) {
+            sb.append("line-").append(i).append("\r\n");
+        }
+        Files.writeString(workspace.resolve("ranged.txt"), sb.toString(), StandardCharsets.UTF_8);
+
         var tools = tools();
-        tools.readFile("notes.txt", null, null);
+        ToolOutput slice = tools.readFile("ranged.txt", 4, 3, null);
+        assertThat(slice.isOk()).isTrue();
+        assertThat(slice.text())
+            .startsWith("line-4\r\nline-5\r\nline-6\r\n")
+            .contains("Continue with startLine=7.");
+
+        ToolOutput tail = tools.readFile("ranged.txt", 9, 5, null);
+        assertThat(tail.isOk()).isTrue();
+        assertThat(tail.text()).isEqualTo("line-9\r\nline-10\r\n");
+
+        ToolOutput pastEof = tools.readFile("ranged.txt", 11, null, null);
+        assertThat(pastEof.isOk()).isTrue();
+        assertThat(pastEof.text()).contains("End of file", "10 lines");
+    }
+
+    @Test
+    void readTruncatesAt2000LinesOr50KiBWhicheverHitsFirstAndContinuesLosslessly() throws Exception {
+        // 1) 2005 short lines -> hits 2000-line limit before 50 KiB
+        StringBuilder manyLines = new StringBuilder();
+        for (int i = 1; i <= 2005; i++) {
+            manyLines.append("L").append(i).append('\n');
+        }
+        Files.writeString(workspace.resolve("many-lines.txt"), manyLines.toString(), StandardCharsets.UTF_8);
+
+        var tools = tools();
+        ToolOutput firstLines = tools.readFile("many-lines.txt", null, null, null);
+        assertThat(firstLines.isOk()).isTrue();
+        assertThat(firstLines.text()).contains("2000-line limit", "Continue with startLine=2001.");
+        assertThat(readAllViaContinuation(tools, "many-lines.txt")).isEqualTo(manyLines.toString());
+
+        // 2) 1000 lines x 100 bytes -> hits 50 KiB (51,200 bytes) before 2000 lines
+        StringBuilder largeBytes = new StringBuilder();
+        for (int i = 1; i <= 1000; i++) {
+            largeBytes.append(String.format("%04d:", i)).append("a".repeat(94)).append('\n');
+        }
+        Files.writeString(workspace.resolve("large-bytes.txt"), largeBytes.toString(), StandardCharsets.UTF_8);
+
+        ToolOutput firstChunk = tools.readFile("large-bytes.txt", null, null, null);
+        assertThat(firstChunk.isOk()).isTrue();
+        assertThat(firstChunk.text()).contains("50 KiB limit", "Continue with startLine=513.");
+        assertThat(stripNotice(firstChunk.text()).getBytes(StandardCharsets.UTF_8).length)
+            .isLessThanOrEqualTo(FileReadTool.MAX_BYTES);
+        assertThat(readAllViaContinuation(tools, "large-bytes.txt")).isEqualTo(largeBytes.toString());
+    }
+
+    @Test
+    void readHandlesMultiByteUtf8SurrogatesAndUltraLongLinesWithAdvancingContinuation() throws Exception {
+        // 3-byte CJK ultra-long single line (120,000 bytes > 50 KiB)
+        String cjk = "汉".repeat(40_000);
+        Files.writeString(workspace.resolve("cjk-long.txt"), cjk, StandardCharsets.UTF_8);
+
+        // 4-byte emoji surrogate-pair ultra-long single line (80,000 bytes > 50 KiB)
+        String emojis = "😀".repeat(20_000);
+        Files.writeString(workspace.resolve("emoji-long.txt"), emojis, StandardCharsets.UTF_8);
+
+        // Short lines followed by ultra-long line followed by trailing line
+        String mixed = "head-1\nhead-2\n" + "中".repeat(25_000) + "\ntail-line\n";
+        Files.writeString(workspace.resolve("mixed-long.txt"), mixed, StandardCharsets.UTF_8);
+
+        // Exact 50 KiB line followed by CRLF and next line (must not split CRLF)
+        String crlfEdge = "b".repeat(FileReadTool.MAX_BYTES - 1) + "\r\nsecond\r\n";
+        Files.writeString(workspace.resolve("crlf-edge.txt"), crlfEdge, StandardCharsets.UTF_8);
+
+        var tools = tools();
+        ToolOutput cjkFirst = tools.readFile("cjk-long.txt", null, null, null);
+        assertThat(cjkFirst.isOk()).isTrue();
+        assertThat(cjkFirst.text()).contains("Continue with startLine=1, byteOffset=51198.");
+        assertThat(stripNotice(cjkFirst.text()).getBytes(StandardCharsets.UTF_8).length).isEqualTo(51_198);
+
+        assertThat(readAllViaContinuation(tools, "cjk-long.txt")).isEqualTo(cjk);
+        assertThat(readAllViaContinuation(tools, "emoji-long.txt")).isEqualTo(emojis);
+        assertThat(readAllViaContinuation(tools, "mixed-long.txt")).isEqualTo(mixed);
+        assertThat(readAllViaContinuation(tools, "crlf-edge.txt")).isEqualTo(crlfEdge);
+
+        // Misaligned byteOffset inside a multi-byte character aligns cleanly to the next codepoint,
+        // and byteOffset past end of line guides continuation to startLine+1.
+        Files.writeString(workspace.resolve("mb.txt"), "中文\nnext\n", StandardCharsets.UTF_8);
+        assertThat(tools.readFile("mb.txt", 1, null, 1).text()).isEqualTo("文\nnext\n");
+        assertThat(tools.readFile("mb.txt", 1, null, 100).text()).contains("Continue with startLine=2.");
+    }
+
+    @Test
+    void writeCreatesAndOverwritesDirectlyWithoutPriorRead() throws Exception {
+        Files.writeString(workspace.resolve("existing.txt"), "old content", StandardCharsets.UTF_8);
+        var tools = tools();
+
+        ToolOutput created = tools.writeFile("src/notes.txt", "one\ntwo\n");
+        assertThat(created.isOk()).isTrue();
+        assertThat(created.text()).contains("Created src/notes.txt").doesNotContain("\"ok\"", "one\ntwo");
+        assertThat(workspace.resolve("src/notes.txt")).hasContent("one\ntwo\n");
+
+        ToolOutput overwritten = tools.writeFile("existing.txt", "brand new");
+        assertThat(overwritten.isOk()).isTrue();
+        assertThat(overwritten.text()).contains("Wrote existing.txt").doesNotContain("brand new");
+        assertThat(workspace.resolve("existing.txt")).hasContent("brand new");
+
+        ToolOutput unchanged = tools.writeFile("existing.txt", "brand new");
+        assertThat(unchanged.isOk()).isTrue();
+        assertThat(unchanged.text()).contains("No changes to existing.txt");
+
+        ToolOutput hidden = tools.writeFile("./.gitignore", "build\n");
+        assertThat(hidden.isOk()).isTrue();
+        assertThat(workspace.resolve(".gitignore")).hasContent("build\n");
+        assertThat(tools().writeFile(".gitignore", "target\n").isOk()).isTrue();
+        assertThat(workspace.resolve(".gitignore")).hasContent("target\n");
+    }
+
+    @Test
+    void editWorksWithoutPriorReadAndSucceedsAfterExternalChangesElsewhere() throws Exception {
+        Files.writeString(workspace.resolve("app.txt"), "header\nkeep-me\ntarget-line\nfooter\n");
+        var tools = tools();
+
+        // No prior read_file required
+        ToolOutput firstEdit =
+            tools.editFile("app.txt", List.of(new CodingTools.EditSpec("target-line", "updated-line")));
+        assertThat(firstEdit.isOk()).isTrue();
+        assertThat(firstEdit.text()).contains("app.txt", "1 edit");
+        assertThat(workspace.resolve("app.txt")).hasContent("header\nkeep-me\nupdated-line\nfooter\n");
+
+        // External process modifies another part of the file; editing our untouched section still succeeds
+        Files.writeString(workspace.resolve("app.txt"), "EXTERNAL-HEADER\nkeep-me\nupdated-line\nfooter\n");
+        ToolOutput secondEdit =
+            tools.editFile("app.txt", List.of(new CodingTools.EditSpec("footer", "new-footer")));
+        assertThat(secondEdit.isOk()).isTrue();
+        assertThat(workspace.resolve("app.txt"))
+            .hasContent("EXTERNAL-HEADER\nkeep-me\nupdated-line\nnew-footer\n");
+
+        // Does not echo replacement text
         String replacement = "- 新行\n".repeat(500);
-        var result = tools.editFile("notes.txt", "two", replacement, null);
-        assertThat(result).containsOnlyKeys("ok", "path", "sha256", "changed")
-            .containsEntry("ok", true).containsEntry("path", "notes.txt").containsEntry("changed", true);
-        assertThat((String) result.get("sha256")).hasSize(64);
-        assertThat(workspace.resolve("notes.txt")).hasContent("one\n" + replacement + "\n");
+        ToolOutput largeEdit =
+            tools.editFile("app.txt", List.of(new CodingTools.EditSpec("keep-me", replacement)));
+        assertThat(largeEdit.isOk()).isTrue();
+        assertThat(largeEdit.text()).contains("app.txt", "1 edit").doesNotContain("新行", "\"ok\"");
     }
 
     @Test
-    void unobservedFileIsNotOverwrittenAndHiddenFileCanBeCreated() throws Exception {
-        Files.writeString(workspace.resolve("keep.txt"), "keep");
-        var tools = tools();
-        assertThat(tools.writeFile("keep.txt", "new")).containsEntry("errorCode", "FILE_ALREADY_EXISTS");
-        assertThat(workspace.resolve("keep.txt")).hasContent("keep");
-        assertThat(tools.writeFile("./.gitignore", "build")).containsEntry("changed", true);
-        assertThat(workspace.resolve(".gitignore")).hasContent("build");
-        assertThat(tools().writeFile(".gitignore", "new")).containsEntry("errorCode", "FILE_ALREADY_EXISTS");
+    void batchEditAppliesMultipleIndependentChangesAndDeletionsAtomically() throws Exception {
+        Files.writeString(
+            workspace.resolve("multi.txt"),
+            "alpha = 1\nbeta = 2\nremove-me\ngamma = 3\nfoobar\n");
+        ToolCallback edit = callback(tools(), "edit_file");
+
+        // Out-of-order + deletion + adjacent non-overlapping ranges ("foo" + "bar")
+        ToolOutput result =
+            edit.execute(
+                """
+                {
+                  "path": "multi.txt",
+                  "edits": [
+                    {"oldText": "gamma = 3", "newText": "gamma = 30"},
+                    {"oldText": "remove-me\\n", "newText": ""},
+                    {"oldText": "alpha = 1", "newText": "alpha = 10"},
+                    {"oldText": "bar", "newText": "BAR"},
+                    {"oldText": "foo", "newText": "FOO"}
+                  ]
+                }
+                """);
+        assertThat(result.isOk()).isTrue();
+        assertThat(result.text())
+            .contains("multi.txt", "5 edits")
+            .doesNotContain("gamma = 30", "\"ok\"");
+        assertThat(Files.readString(workspace.resolve("multi.txt")))
+            .isEqualTo("alpha = 10\nbeta = 2\ngamma = 30\nFOOBAR\n");
+
+        // No-op batch reports no changes
+        ToolOutput noop =
+            edit.execute(
+                """
+                {
+                  "path": "multi.txt",
+                  "edits": [{"oldText": "beta = 2", "newText": "beta = 2"}]
+                }
+                """);
+        assertThat(noop.isOk()).isTrue();
+        assertThat(noop.text()).contains("No changes", "multi.txt");
     }
 
     @Test
-    void editRequiresReadAndExternalChangesRejectBothMutations() throws Exception {
-        Files.writeString(workspace.resolve("x"), "old");
-        var tools = tools();
-        assertThat(tools.editFile("x", "old", "new", null)).containsEntry("errorCode", "FILE_NOT_READ");
-        tools.readFile("x", null, null);
-        Files.writeString(workspace.resolve("x"), "changed");
-        assertThat(tools.writeFile("x", "next")).containsEntry("errorCode", "FILE_HASH_MISMATCH");
-        assertThat(tools.editFile("x", "changed", "next", null)).containsEntry("errorCode", "FILE_HASH_MISMATCH");
-        assertThat(workspace.resolve("x")).hasContent("changed");
-        tools.readFile("x", null, null);
-        assertThat(tools.editFile("x", "changed", "next", null)).containsEntry("ok", true);
-        assertThat(workspace.resolve("x")).hasContent("next");
+    void batchEditMatchesEveryItemAgainstOriginalTextWithoutChaining() throws Exception {
+        Files.writeString(workspace.resolve("chain.txt"), "start\nmiddle\nend\n");
+        ToolCallback edit = callback(tools(), "edit_file");
+
+        // Edit #1 produces "brand-new", edit #2 tries to match "brand-new" -> MUST fail and leave file untouched
+        ToolOutput chained =
+            edit.execute(
+                """
+                {
+                  "path": "chain.txt",
+                  "edits": [
+                    {"oldText": "start", "newText": "brand-new"},
+                    {"oldText": "brand-new", "newText": "final"}
+                  ]
+                }
+                """);
+        assertThat(chained.isFailed()).isTrue();
+        assertThat(chained.errorCode()).isEqualTo("EDIT_TEXT_NOT_FOUND");
+        assertThat(chained.text()).contains("edits[1]").doesNotContainPattern("[\\u4e00-\\u9fff]");
+        assertThat(Files.readString(workspace.resolve("chain.txt"))).isEqualTo("start\nmiddle\nend\n");
+
+        // Swapping two values in one batch works because both match the original text
+        ToolOutput swap =
+            edit.execute(
+                """
+                {
+                  "path": "chain.txt",
+                  "edits": [
+                    {"oldText": "start", "newText": "end"},
+                    {"oldText": "end", "newText": "start"}
+                  ]
+                }
+                """);
+        assertThat(swap.isOk()).isTrue();
+        assertThat(swap.text()).contains("chain.txt", "2 edits");
+        assertThat(Files.readString(workspace.resolve("chain.txt"))).isEqualTo("end\nmiddle\nstart\n");
     }
 
     @Test
-    void readThenDeleteEmptyFileDoesNotRecreateItOnReplacement() throws Exception {
-        Files.writeString(workspace.resolve("empty"), "");
-        var tools = tools();
-        tools.readFile("empty", null, null);
-        Files.delete(workspace.resolve("empty"));
-        assertThat(tools.writeFile("empty", "new")).containsEntry("ok", false);
-        assertThat(workspace.resolve("empty")).doesNotExist();
+    void batchEditRejectsMissingAmbiguousAndOverlappingRangesWithoutPartialWrites() throws Exception {
+        String original = "alpha beta gamma\nrepeat repeat\naaa\n";
+        Path file = workspace.resolve("atomic.txt");
+        Files.writeString(file, original);
+        ToolCallback edit = callback(tools(), "edit_file");
+
+        // 1) Later item not found -> earlier valid item must NOT be written
+        ToolOutput laterMissing =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [
+                    {"oldText": "alpha", "newText": "ALPHA"},
+                    {"oldText": "does-not-exist", "newText": "X"}
+                  ]
+                }
+                """);
+        assertThat(laterMissing.isFailed()).isTrue();
+        assertThat(laterMissing.errorCode()).isEqualTo("EDIT_TEXT_NOT_FOUND");
+        assertThat(laterMissing.text()).contains("edits[1]").doesNotContainPattern("[\\u4e00-\\u9fff]");
+        assertThat(Files.readString(file)).isEqualTo(original);
+
+        // 2) Ambiguous multiple matches
+        ToolOutput ambiguous =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [
+                    {"oldText": "alpha", "newText": "ALPHA"},
+                    {"oldText": "repeat", "newText": "ONCE"}
+                  ]
+                }
+                """);
+        assertThat(ambiguous.isFailed()).isTrue();
+        assertThat(ambiguous.errorCode()).isEqualTo("EDIT_TEXT_AMBIGUOUS");
+        assertThat(ambiguous.text())
+            .contains("edits[1]")
+            .doesNotContain("replaceAll")
+            .doesNotContainPattern("[\\u4e00-\\u9fff]");
+        assertThat(Files.readString(file)).isEqualTo(original);
+
+        // 3) Self-overlapping ambiguous match ("aa" in "aaa")
+        ToolOutput selfOverlap =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [{"oldText": "aa", "newText": "bb"}]
+                }
+                """);
+        assertThat(selfOverlap.isFailed()).isTrue();
+        assertThat(selfOverlap.errorCode()).isEqualTo("EDIT_TEXT_AMBIGUOUS");
+        assertThat(selfOverlap.text()).contains("edits[0]");
+        assertThat(Files.readString(file)).isEqualTo(original);
+
+        // 4) Identical range across two edits
+        ToolOutput identical =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [
+                    {"oldText": "beta", "newText": "B1"},
+                    {"oldText": "beta", "newText": "B2"}
+                  ]
+                }
+                """);
+        assertThat(identical.isFailed()).isTrue();
+        assertThat(identical.errorCode()).isEqualTo("EDIT_RANGE_OVERLAP");
+        assertThat(identical.text()).contains("edits[0]", "edits[1]");
+        assertThat(Files.readString(file)).isEqualTo(original);
+
+        // 5) Partial overlap ("alpha beta" and "beta gamma")
+        ToolOutput partialOverlap =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [
+                    {"oldText": "alpha beta", "newText": "X"},
+                    {"oldText": "beta gamma", "newText": "Y"}
+                  ]
+                }
+                """);
+        assertThat(partialOverlap.isFailed()).isTrue();
+        assertThat(partialOverlap.errorCode()).isEqualTo("EDIT_RANGE_OVERLAP");
+        assertThat(partialOverlap.text()).contains("edits[0]", "edits[1]");
+        assertThat(Files.readString(file)).isEqualTo(original);
+
+        // 6) Nested overlap ("alpha beta gamma" contains "beta")
+        ToolOutput nestedOverlap =
+            edit.execute(
+                """
+                {
+                  "path": "atomic.txt",
+                  "edits": [
+                    {"oldText": "aaa", "newText": "AAA"},
+                    {"oldText": "alpha beta gamma", "newText": "ALL"},
+                    {"oldText": "beta", "newText": "INNER"}
+                  ]
+                }
+                """);
+        assertThat(nestedOverlap.isFailed()).isTrue();
+        assertThat(nestedOverlap.errorCode()).isEqualTo("EDIT_RANGE_OVERLAP");
+        assertThat(nestedOverlap.text()).contains("edits[1]", "edits[2]");
+        assertThat(Files.readString(file)).isEqualTo(original);
     }
 
     @Test
-    void editsPreserveCrLfSupportDeletionAndRejectAmbiguousMatches() throws Exception {
-        Files.writeString(workspace.resolve("x"), "one\r\ntwo\r\nthree\r\n");
-        var tools = tools();
-        tools.readFile("x", null, null);
-        assertThat(tools.editFile("x", "one\ntwo", "ONE\nTWO", null)).containsEntry("ok", true);
-        assertThat(Files.readString(workspace.resolve("x"))).isEqualTo("ONE\r\nTWO\r\nthree\r\n");
-        assertThat(tools.editFile("x", "three\n", "", null)).containsEntry("ok", true);
-        assertThat(Files.readString(workspace.resolve("x"))).isEqualTo("ONE\r\nTWO\r\n");
-        Files.writeString(workspace.resolve("dup"), "old old");
-        tools.readFile("dup", null, null);
-        assertThat(tools.editFile("dup", "old", "new", null)).containsEntry("errorCode", "EDIT_TEXT_AMBIGUOUS");
-        assertThat(workspace.resolve("dup")).hasContent("old old");
-        assertThat(tools.editFile("dup", "old", "new", true)).containsEntry("ok", true);
-        assertThat(workspace.resolve("dup")).hasContent("new new");
+    void batchEditPreservesLfAndCrLfLineEndings() throws Exception {
+        Path crlfFile = workspace.resolve("crlf.txt");
+        Path lfFile = workspace.resolve("lf.txt");
+        Files.writeString(crlfFile, "one\r\ntwo\r\nthree\r\nfour\r\n");
+        Files.writeString(lfFile, "one\ntwo\nthree\nfour\n");
+
+        ToolCallback edit = callback(tools(), "edit_file");
+
+        // CRLF file edited with LF inputs -> preserves CRLF
+        ToolOutput crlfRes =
+            edit.execute(
+                """
+                {
+                  "path": "crlf.txt",
+                  "edits": [
+                    {"oldText": "one\\ntwo", "newText": "ONE\\nTWO"},
+                    {"oldText": "four\\n", "newText": ""}
+                  ]
+                }
+                """);
+        assertThat(crlfRes.isOk()).isTrue();
+        assertThat(Files.readString(crlfFile)).isEqualTo("ONE\r\nTWO\r\nthree\r\n");
+
+        // LF file edited with CRLF inputs -> preserves LF
+        ToolOutput lfRes =
+            edit.execute(
+                """
+                {
+                  "path": "lf.txt",
+                  "edits": [
+                    {"oldText": "one\\r\\ntwo", "newText": "ONE\\r\\nTWO"},
+                    {"oldText": "four\\r\\n", "newText": ""}
+                  ]
+                }
+                """);
+        assertThat(lfRes.isOk()).isTrue();
+        assertThat(Files.readString(lfFile)).isEqualTo("ONE\nTWO\nthree\n");
     }
 
     @Test
-    void switchingWorkspaceInvalidatesObservedVersions() throws Exception {
+    void legacySingleItemEditAndReplaceAllFormatsAreRejectedThroughToolRegistry() throws Exception {
+        Path file = workspace.resolve("legacy.txt");
+        Files.writeString(file, "old old\n");
+        ToolCallback edit = callback(tools(), "edit_file");
+
+        // Legacy single-item payload without edits
+        assertThatThrownBy(
+                () -> edit.execute("{\"path\":\"legacy.txt\",\"oldText\":\"old\",\"newText\":\"new\"}"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits");
+        // Legacy single-item payload with replaceAll
+        assertThatThrownBy(
+                () ->
+                    edit.execute(
+                        "{\"path\":\"legacy.txt\",\"oldText\":\"old\",\"newText\":\"new\",\"replaceAll\":true}"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits");
+        // Batch item with legacy replaceAll
+        assertThatThrownBy(
+                () ->
+                    edit.execute(
+                        "{\"path\":\"legacy.txt\",\"edits\":[{\"oldText\":\"old old\",\"newText\":\"new\",\"replaceAll\":true}]}"))
+            .isInstanceOf(IllegalArgumentException.class);
+        // Missing newText in item
+        assertThatThrownBy(
+                () -> edit.execute("{\"path\":\"legacy.txt\",\"edits\":[{\"oldText\":\"old old\"}]}"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits[0]");
+
+        assertThat(Files.readString(file)).isEqualTo("old old\n");
+        verifyNoInteractions(sessions);
+    }
+
+    @Test
+    void switchingWorkspaceOperatesOnSelectedWorkspaceWithoutAffectingPreviousOne() throws Exception {
         Path other = workspace(3L);
-        Files.writeString(other.resolve("x"), "other");
         Files.writeString(workspace.resolve("x"), "first");
+        Files.writeString(other.resolve("x"), "other");
         var selected = new AtomicReference<>(1L);
         var session = mock(WorkSession.class);
         when(session.ensure()).thenAnswer(invocation -> selected.get());
         var tools = new CodingTools(session, files);
-        tools.readFile("x", null, null);
+
+        assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("first");
         selected.set(3L);
-        assertThat(tools.editFile("x", "other", "changed", null)).containsEntry("errorCode", "FILE_NOT_READ");
-        assertThat(tools.writeFile("x", "changed")).containsEntry("errorCode", "FILE_ALREADY_EXISTS");
-        assertThat(other.resolve("x")).hasContent("other");
+        assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("other");
+        assertThat(tools.editFile("x", List.of(new CodingTools.EditSpec("other", "edited-other"))).isOk())
+            .isTrue();
+        assertThat(tools.writeFile("y", "created-in-other").isOk()).isTrue();
+
+        assertThat(other.resolve("x")).hasContent("edited-other");
+        assertThat(other.resolve("y")).hasContent("created-in-other");
+        assertThat(workspace.resolve("x")).hasContent("first");
+        assertThat(workspace.resolve("y")).doesNotExist();
     }
 
     @Test
     void unavailableSandboxFailsMutationsAndRethrowsForReads() throws Exception {
         Files.writeString(workspace.resolve("x"), "old");
         var tools = tools();
-        tools.readFile("x", null, null);
-        when(sessions.require(1L)).thenThrow(new IllegalStateException("Sandbox 不可用"));
-        assertThat(tools.editFile("x", "old", "new", null)).containsEntry("errorCode", "TOOL_FAILED");
-        assertThat(tools.writeFile("y", "new")).containsEntry("errorCode", "TOOL_FAILED");
-        assertThatThrownBy(() -> tools.readFile("x", null, null)).hasMessageContaining("Sandbox 不可用");
+        when(sessions.require(1L)).thenThrow(new IllegalStateException("Sandbox unavailable"));
+
+        ToolOutput edit = tools.editFile("x", List.of(new CodingTools.EditSpec("old", "new")));
+        assertThat(edit.isFailed()).isTrue();
+        assertThat(edit.errorCode()).isEqualTo("TOOL_FAILED");
+
+        ToolOutput write = tools.writeFile("y", "new");
+        assertThat(write.isFailed()).isTrue();
+        assertThat(write.errorCode()).isEqualTo("TOOL_FAILED");
+
+        assertThatThrownBy(() -> tools.readFile("x", null, null, null))
+            .hasMessageContaining("Sandbox unavailable");
         assertThat(workspace.resolve("x")).hasContent("old");
         assertThat(workspace.resolve("y")).doesNotExist();
     }
 
     @Test
-    void workspaceRelativePathsAndWindowsSeparatorsAreNormalized() throws Exception {
+    void workspaceRelativePathsWindowsSeparatorsAndNonUtf8FilesAreHandledSafely() throws Exception {
         Files.createDirectories(workspace.resolve("src/test"));
         Files.writeString(workspace.resolve("src/README.md"), "# readme\n");
         Files.writeString(workspace.resolve("src/test/App.java"), "class App {}\n");
+        Files.write(workspace.resolve("binary.bin"), new byte[] {(byte) 0xFF, (byte) 0xFE, 0x00});
+
         var tools = tools();
-        assertThat(tools.readFile("src/main/../README.md", null, null)).containsEntry("path", "src/README.md");
-        assertThat(tools.readFile("src\\test\\App.java", null, null)).containsEntry("path", "src/test/App.java");
+        assertThat(tools.readFile("src/main/../README.md", null, null, null).text()).isEqualTo("# readme\n");
+        assertThat(tools.readFile("src\\test\\App.java", null, null, null).text()).isEqualTo("class App {}\n");
+
+        ToolOutput invalidUtf8Read = tools.readFile("binary.bin", null, null, null);
+        assertThat(invalidUtf8Read.isFailed()).isTrue();
+        assertThat(invalidUtf8Read.errorCode()).isEqualTo("TOOL_PATH_INVALID");
+
+        ToolOutput invalidUtf8Write = tools.writeFile("binary.bin", "text");
+        assertThat(invalidUtf8Write.isFailed()).isTrue();
+        assertThat(invalidUtf8Write.errorCode()).isEqualTo("TOOL_PATH_INVALID");
+
+        assertThat(tools.readFile("src/test", null, null, null).errorCode()).isEqualTo("TOOL_PATH_INVALID");
+        assertThat(tools.writeFile("src/test", "x").errorCode()).isEqualTo("TOOL_PATH_INVALID");
+        assertThat(tools.editFile("src/test", List.of(new CodingTools.EditSpec("a", "b"))).errorCode())
+            .isEqualTo("TOOL_PATH_INVALID");
     }
 
     @Test
     void invalidPathsAndArgumentsAreRejectedBeforeContactingSandbox() {
         var tools = tools();
-        assertThatThrownBy(() -> tools.readFile("../outside", null, null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.readFile("C:/Windows", null, null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.writeFile(".", "x")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.readFile("x", 1, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.writeFile("x", null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.editFile("x", "", "", null)).isInstanceOf(IllegalArgumentException.class);
-        assertThat(tools.writeFile("x", "x".repeat(256 * 1024 + 1))).containsEntry("errorCode", "TOOL_ARGUMENT_INVALID");
+        assertThatThrownBy(() -> tools.readFile("../outside", null, null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.readFile("C:/Windows", null, null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.writeFile(".", "x"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.readFile("x", 1, 0, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.readFile("x", 1, 2001, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.readFile("x", 1, 10, -1))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.writeFile("x", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.editFile("x", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.editFile("x", List.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.editFile("x", Arrays.asList((CodingTools.EditSpec) null)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits[0]");
+        assertThatThrownBy(() -> tools.editFile("x", List.of(new CodingTools.EditSpec("", "y"))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits[0]");
+        assertThatThrownBy(
+                () ->
+                    tools.editFile(
+                        "x",
+                        List.of(
+                            new CodingTools.EditSpec("a", "b"),
+                            new CodingTools.EditSpec("c", null))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("edits[1]");
+        ToolOutput tooLarge = tools.writeFile("x", "x".repeat(256 * 1024 + 1));
+        assertThat(tooLarge.isFailed()).isTrue();
+        assertThat(tooLarge.errorCode()).isEqualTo("TOOL_ARGUMENT_INVALID");
         verifyNoInteractions(sessions);
+    }
+
+    private static String readAllViaContinuation(CodingTools tools, String path) {
+        StringBuilder assembled = new StringBuilder();
+        Integer startLine = null;
+        Integer byteOffset = null;
+        int prevLine = 0;
+        int prevOffset = -1;
+        for (int step = 0; step < 20; step++) {
+            ToolOutput out = tools.readFile(path, startLine, null, byteOffset);
+            assertThat(out.isOk()).isTrue();
+            String text = out.text();
+            Matcher matcher = CONTINUE_PATTERN.matcher(text);
+            if (!matcher.find()) {
+                assembled.append(text);
+                return assembled.toString();
+            }
+            assembled.append(stripNotice(text));
+            int nextLine = Integer.parseInt(matcher.group(1));
+            int nextOffset = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+            assertThat(nextLine > prevLine || (nextLine == prevLine && nextOffset > prevOffset))
+                .as("continuation must strictly advance: prev=(%d,%d), next=(%d,%d)", prevLine, prevOffset, nextLine, nextOffset)
+                .isTrue();
+            prevLine = nextLine;
+            prevOffset = nextOffset;
+            startLine = nextLine;
+            byteOffset = matcher.group(2) == null ? null : nextOffset;
+        }
+        throw new AssertionError("Continuation did not finish within 20 calls for " + path);
+    }
+
+    private static String stripNotice(String text) {
+        int noticeStart = text.lastIndexOf("[Output truncated ");
+        assertThat(noticeStart).isGreaterThanOrEqualTo(0);
+        // 仅当正文不以 \n 结尾时才会额外补一个换行符；若正文原已以 \n 结尾（或 \r\n），则不删除原换行。
+        if (noticeStart > 0 && text.charAt(noticeStart - 1) == '\n') {
+            boolean midLineNotice = text.substring(noticeStart).contains("byteOffset=");
+            if (midLineNotice) {
+                return text.substring(0, noticeStart - 1);
+            }
+        }
+        return text.substring(0, noticeStart);
     }
 }

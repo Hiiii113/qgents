@@ -125,19 +125,12 @@ public final class EvalMain {
         Map<String, Object> config = new LinkedHashMap<>();
         if (env != null) {
             putIfPresent(config, "temperature", env.getProperty("app.ai.temperature"));
+            putIfPresent(config, "contextWindow", env.getProperty("app.ai.context-window"));
             putIfPresent(config, "maxTokens", env.getProperty("app.ai.max-tokens"));
             putIfPresent(config, "maxRounds", env.getProperty("app.agent.max-rounds"));
             putIfPresent(
                 config, "maxParallelToolCalls", env.getProperty("app.agent.max-parallel-tool-calls"));
             putIfPresent(config, "maxSubagents", env.getProperty("app.agent.max-subagents"));
-            putIfPresent(
-                config, "softBudgetChars", env.getProperty("app.agent.context.soft-budget-chars"));
-            putIfPresent(
-                config, "keepRecentRounds", env.getProperty("app.agent.context.keep-recent-rounds"));
-            putIfPresent(
-                config,
-                "foldIntervalRounds",
-                env.getProperty("app.agent.context.fold-interval-rounds"));
         }
         if (timeoutOverride != null) {
             config.put("timeoutOverride", timeoutOverride);
@@ -169,7 +162,7 @@ public final class EvalMain {
         }
     }
 
-    private static void applyModelOverrides(
+    static void applyModelOverrides(
         Map<String, Object> overrides,
         EvalModelConfig.ModelProfile profile,
         Map<String, String> flags) {
@@ -187,6 +180,9 @@ public final class EvalMain {
             if (profile.temperature() != null) {
                 overrides.put("app.ai.temperature", profile.temperature());
             }
+            if (profile.contextWindow() != null) {
+                overrides.put("app.ai.context-window", profile.contextWindow());
+            }
             if (profile.maxTokens() != null) {
                 overrides.put("app.ai.max-tokens", profile.maxTokens());
             }
@@ -199,6 +195,12 @@ public final class EvalMain {
         }
         if (flags.containsKey("api-key")) {
             overrides.put("app.ai.api-key", flags.get("api-key"));
+        }
+        if (flags.containsKey("context-window")) {
+            overrides.put("app.ai.context-window", Long.parseLong(flags.get("context-window")));
+        }
+        if (flags.containsKey("max-tokens")) {
+            overrides.put("app.ai.max-tokens", Long.parseLong(flags.get("max-tokens")));
         }
     }
 
@@ -244,7 +246,9 @@ public final class EvalMain {
               --api-key <key>           API Key（覆盖配置）
               --profile <name>          从 evals/models.yaml 加载模型与单价档案
               --suite <memory|coding|all>  运行指定套件（默认 all）
-              --case <case-id>          只运行指定单条用例
+              --case <case-id[,id2]>    只运行指定用例（支持逗号分隔多条）
+              --context-window <tokens> 覆盖模型上下文窗口 Token 数
+              --max-tokens <tokens>     覆盖单次模型最大输出 Token 数
               --repeat <n>              覆盖每条用例重复次数
               --timeout <seconds>       覆盖单次运行时限（传 0 表示不限时）
               --no-timeout              关闭单次运行时限（等价于 --timeout 0）

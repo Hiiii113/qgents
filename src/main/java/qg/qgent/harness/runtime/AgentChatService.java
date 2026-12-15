@@ -35,9 +35,9 @@ import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.harness.tool.ReadAgentPlanTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolRegistry;
-import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.harness.tool.UpdatePlanTool;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.service.AgentMemoryService;
@@ -224,6 +224,10 @@ public class AgentChatService {
         try {
             while (current != null) {
                 try {
+                    Long triggerSenderId =
+                        current.event().senderId() != null
+                            ? current.event().senderId()
+                            : (current.event().isAgentSender() ? null : current.event().actor());
                     reply(
                         new TaskRun(
                             current.agentId(),
@@ -232,7 +236,9 @@ public class AgentChatService {
                             current.event().actor(),
                             current.event().messageId(),
                             false,
-                            current.event().isAgentSender()),
+                            current.event().isAgentSender(),
+                            triggerSenderId,
+                            current.event().sequenceNo()),
                         current.instruction(),
                         key);
                 } catch (RuntimeException exception) {
@@ -273,7 +279,10 @@ public class AgentChatService {
                 event.conversationId(),
                 event.actor(),
                 event.messageId(),
-                true),
+                true,
+                false,
+                event.actor(),
+                event.sequenceNo()),
             instruction,
             null);
     }
@@ -364,19 +373,29 @@ public class AgentChatService {
         int rounds = 0;
         try {
             String input =
-                userInput(
-                    task.actorId(),
-                    task.projectId(),
-                    task.topicId(),
-                    task.agentId(),
-                    Scope.ROOT,
-                    instruction,
-                    task.direct(),
-                    task.triggerMessageId());
+                briefing.userMessage(
+                    new BriefingService.UserBriefingRequest(
+                        task.actorId(),
+                        task.projectId(),
+                        task.topicId(),
+                        task.agentId(),
+                        Scope.ROOT,
+                        task.direct(),
+                        task.triggerMessageId(),
+                        loop.modelName(),
+                        null,
+                        taskSource(task),
+                        instruction));
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
                 loop.conversation(
-                    briefing.systemPrompt(agent, Scope.ROOT, task.direct(), projectAdmin),
+                    briefing.systemPrompt(
+                        agent,
+                        task.actorId(),
+                        task.projectId(),
+                        Scope.ROOT,
+                        task.direct(),
+                        projectAdmin),
                     List.of(user));
             ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
@@ -456,15 +475,14 @@ public class AgentChatService {
         Long actorId,
         Long triggerMessageId,
         boolean direct,
-        boolean triggeredByAgent) {
-        public TaskRun(
-            Long agentId,
-            Long projectId,
-            Long topicId,
-            Long actorId,
-            Long triggerMessageId,
-            boolean direct) {
-            this(agentId, projectId, topicId, actorId, triggerMessageId, direct, false);
+        boolean triggeredByAgent,
+        Long triggerSenderId,
+        Long triggerSequenceNo) {
+
+        public static TaskRun forTask(
+            Long agentId, Long projectId, Long topicId, Long actorId, boolean direct) {
+            return new TaskRun(
+                agentId, projectId, topicId, actorId, null, direct, false, actorId, null);
         }
     }
 
@@ -486,22 +504,20 @@ public class AgentChatService {
                 ignored -> new ConversationTools(work, execution, canDelegate));
     }
 
-    /**
-     * 用户消息 = 稳定背景与近期上下文在前，本轮任务在最后，便于复用稳定前缀；触发消息不重复注入。
-     */
-    private String userInput(
-        Long actor,
-        Long projectId,
-        Long topicId,
-        Long agentId,
-        Scope scope,
-        String instruction,
-        boolean direct,
-        Long triggerMessageId) {
-        return briefing.context(
-                actor, projectId, topicId, agentId, scope, direct, triggerMessageId)
-            + "\n当前任务：\n"
-            + instruction;
+    private BriefingService.TaskSource taskSource(TaskRun task) {
+        if (task.triggerMessageId() == null) {
+            return BriefingService.TaskSource.task(
+                task.direct(), task.triggeredByAgent(), task.triggerSenderId());
+        }
+        if (task.direct()) {
+            return BriefingService.TaskSource.directMessage(
+                task.triggerSenderId(), task.triggerMessageId(), task.triggerSequenceNo());
+        }
+        return BriefingService.TaskSource.topicMention(
+            task.triggeredByAgent(),
+            task.triggerSenderId(),
+            task.triggerMessageId(),
+            task.triggerSequenceNo());
     }
 
     private boolean claimOrEnqueue(TopicAgent key, PendingMention mention) {
@@ -641,16 +657,21 @@ public class AgentChatService {
 
     private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {
         if (mentions.isEmpty()) return List.of();
-        StringBuilder text = new StringBuilder("运行期间收到新的 @ 提及消息（按发送顺序）：\n");
+        StringBuilder text =
+            new StringBuilder(
+                "<appended_mentions source=\"topic_mention\">\n"
+                    + "New @ mentions received during this run (in send order):\n");
         for (PendingMention mention : mentions) {
             if (mention.event().sequenceNo() != null) {
                 text.append('[').append(mention.event().sequenceNo()).append("] ");
             }
-            text.append(mentionSenderLabel(mention.event()))
-                .append('：')
-                .append(mention.instruction())
-                .append('\n');
+            text.append(mentionSenderLabel(mention.event()));
+            if (mention.event().messageId() != null) {
+                text.append(" (message ID ").append(mention.event().messageId()).append(')');
+            }
+            text.append(": ").append(mention.instruction()).append('\n');
         }
+        text.append("</appended_mentions>");
         return List.of(new ModelMessage.UserMessage(text.toString()));
     }
 
@@ -675,14 +696,14 @@ public class AgentChatService {
         try {
             return Long.valueOf(value == null ? "" : value);
         } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("子 Agent runId 无效");
+            throw new IllegalArgumentException("Invalid ID");
         }
     }
 
     private int bounded(Integer value, int fallback, int min, int max) {
         int result = value == null ? fallback : value;
         if (result < min || result > max)
-            throw new IllegalArgumentException("参数超出范围：" + min + "～" + max);
+            throw new IllegalArgumentException("Argument out of range: " + min + "-" + max);
         return result;
     }
 
@@ -811,14 +832,21 @@ public class AgentChatService {
 
         @Tool(
             name = "start_subagent",
-            description = "后台启动一个独立子 Agent 并立即返回 runId。仅主 Agent 可调用；说明明确任务、修改范围、必要背景和期望结果。")
-        public ToolResult startSubagent(
-            @ToolParam(description = "子任务和必要背景") String instruction,
-            @ToolParam(description = "可选初始 Workspace ID；未提供时继承当前选择", required = false)
+            description =
+                "Start an independent background subagent and return its runId immediately. "
+                    + "Root Agent only; provide clear scope, context, and expected outcome.")
+        public ToolOutput startSubagent(
+            @ToolParam(description = "Subtask instruction and required context") String instruction,
+            @ToolParam(
+                description = "Optional initial workspaceId; inherits current selection if omitted",
+                required = false)
             String workspaceId) {
-            if (!canDelegate) return ToolResult.error("DELEGATION_NOT_ALLOWED", "子 Agent 不允许继续委派");
-            if (instruction == null || instruction.isBlank())
-                return ToolResult.error("INVALID_ARGUMENT", "子任务内容不能为空");
+            if (!canDelegate) {
+                return ToolOutput.error("DELEGATION_NOT_ALLOWED", "Subagents cannot delegate further");
+            }
+            if (instruction == null || instruction.isBlank()) {
+                return ToolOutput.error("INVALID_ARGUMENT", "instruction must not be blank");
+            }
             Long selected =
                 workspaceId == null || workspaceId.isBlank()
                     ? session.workspaceId()
@@ -831,60 +859,80 @@ public class AgentChatService {
                 selected,
                 text ->
                     loop.conversation(
-                        briefing.systemPrompt(work.agent, Scope.CHILD, work.direct, false),
+                        briefing.systemPrompt(
+                            work.agent,
+                            work.actorId,
+                            work.projectId,
+                            Scope.CHILD,
+                            work.direct,
+                            false),
                         List.of(
                             new ModelMessage.UserMessage(
-                                userInput(
-                                    work.actorId,
-                                    work.projectId,
-                                    work.topicId,
-                                    work.agentId,
-                                    Scope.CHILD,
-                                    text,
-                                    work.direct,
-                                    null)))));
+                                briefing.userMessage(
+                                    new BriefingService.UserBriefingRequest(
+                                        work.actorId,
+                                        work.projectId,
+                                        work.topicId,
+                                        work.agentId,
+                                        Scope.CHILD,
+                                        work.direct,
+                                        null,
+                                        loop.modelName(),
+                                        selected,
+                                        BriefingService.TaskSource.subagent(work.agentId),
+                                        text))))));
         }
 
-        @Tool(name = "wait_subagent", description = "等待指定子 Agent 最多 30 秒；等待超时返回当前状态，可再次等待。")
-        public ToolResult waitSubagent(
-            @ToolParam(description = "start_subagent 返回的 runId") String runId,
-            @ToolParam(description = "等待秒数，0～30，默认 10", required = false)
+        @Tool(
+            name = "wait_subagent",
+            description =
+                "Wait up to 30 seconds for a subagent; returns current status on timeout so you can wait again.")
+        public ToolOutput waitSubagent(
+            @ToolParam(description = "Subagent runId from start_subagent") String runId,
+            @ToolParam(description = "Wait seconds (0-30, default 10)", required = false)
                 Integer waitSeconds) {
             return work.children.waitFor(runId, bounded(waitSeconds, 10, 0, 30));
         }
 
-        @Tool(name = "get_subagent_result", description = "读取子 Agent 当前状态和最近结果，不等待。")
-        public ToolResult getSubagentResult(
-            @ToolParam(description = "子 Agent runId") String runId) {
+        @Tool(
+            name = "get_subagent_result",
+            description = "Read a subagent's current status and latest result without waiting.")
+        public ToolOutput getSubagentResult(
+            @ToolParam(description = "Subagent runId") String runId) {
             return work.children.status(runId, false);
         }
 
         @Tool(
             name = "message_subagent",
             description =
-                "向指定子 Agent 补充要求或背景；忙碌时排入同一对话，已结束时续接原对话和工具上下文继续执行。")
-        public ToolResult messageSubagent(
-            @ToolParam(description = "子 Agent runId") String runId,
-            @ToolParam(description = "补充要求或消息") String message) {
+                "Send additional instructions to a subagent; queues into the active turn if busy, "
+                    + "or resumes the prior conversation and tool context if finished.")
+        public ToolOutput messageSubagent(
+            @ToolParam(description = "Subagent runId") String runId,
+            @ToolParam(description = "Follow-up instruction or context") String message) {
             return work.children.handoff(runId, message);
         }
 
-        @Tool(name = "stop_subagent", description = "停止指定子 Agent；不会取消主运行或其他子 Agent。")
-        public ToolResult stopSubagent(@ToolParam(description = "子 Agent runId") String runId) {
+        @Tool(
+            name = "stop_subagent",
+            description = "Stop a specific subagent without cancelling the root run or sibling subagents.")
+        public ToolOutput stopSubagent(@ToolParam(description = "Subagent runId") String runId) {
             return work.children.stop(runId);
         }
 
-        @Tool(name = "cancel_agent", description = "停止指定聊天消息启动的整次根运行；取消会传播给所属子 Agent。")
-        public ToolResult cancelAgent(@ToolParam(description = "触发执行的用户消息 ID") String messageId) {
+        @Tool(
+            name = "cancel_agent",
+            description =
+                "Cancel the root run started by a user message; cancellation propagates to its subagents.")
+        public ToolOutput cancelAgent(
+            @ToolParam(description = "Trigger user messageId") String messageId) {
             int cancelled =
                 runService.cancel(
                     work.actorId,
                     work.projectId,
                     work.topicId,
                     requiredId(messageId));
-            ToolResult result = ToolResult.ok();
-            result.put("cancelledRuns", cancelled);
-            return result;
+            return ToolOutput.ok("Cancelled " + cancelled + " run(s).");
         }
     }
 }

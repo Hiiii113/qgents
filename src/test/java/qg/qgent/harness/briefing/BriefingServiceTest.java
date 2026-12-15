@@ -1,36 +1,50 @@
 package qg.qgent.harness.briefing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.chat.dto.ContextMessage;
+import qg.qgent.chat.dto.TopicMemberResponse;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.briefing.BriefingService.Scope;
+import qg.qgent.harness.briefing.BriefingService.TaskSource;
+import qg.qgent.harness.briefing.BriefingService.UserBriefingRequest;
 import qg.qgent.harness.dto.AgentPlanResponse;
 import qg.qgent.harness.dto.PlanStep;
 import qg.qgent.harness.dto.PlanStepStatus;
 import qg.qgent.harness.service.AgentPlanService;
-import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
+import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.service.AgentMemoryService;
-import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
+import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
+import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.service.WorkspaceRepositoryService;
+import qg.qgent.workspace.service.WorkspaceRepositoryService.RepositoryView;
+import qg.qgent.workspace.service.WorkspaceService;
 
-/** 主运行与子 Agent 看到同一套标签正文，区别只在群信息与近期消息。 */
+/** Tests concise English system prompts, skill catalog placement, and partitioned user briefing. */
 class BriefingServiceTest {
+
+    private static final Clock FIXED_CLOCK =
+            Clock.fixed(Instant.parse("2026-12-14T15:30:00Z"), ZoneOffset.UTC);
 
     private final TopicService groups = mock(TopicService.class);
     private final ChatHistoryService history = mock(ChatHistoryService.class);
@@ -39,292 +53,125 @@ class BriefingServiceTest {
     private final TopicMemoryService groupMemories = mock(TopicMemoryService.class);
     private final AgentMemoryService agentMemories = mock(AgentMemoryService.class);
     private final AgentPlanService plans = qg.qgent.support.TestPlans.empty();
+    private final WorkspaceService workspaces = mock(WorkspaceService.class);
+    private final WorkspaceRepositoryService repositories = mock(WorkspaceRepositoryService.class);
     private final BriefingService service =
             new BriefingService(
-                    groups, history, skills, projectMemories, groupMemories, agentMemories, plans);
+                    groups,
+                    history,
+                    skills,
+                    projectMemories,
+                    groupMemories,
+                    agentMemories,
+                    plans,
+                    workspaces,
+                    repositories,
+                    FIXED_CLOCK);
 
     @Test
-    void rootBriefingRendersTopicMessagesMemoriesAndSkillCatalogAsLabelledText() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next(),
-                skillId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        when(history.recentMessages(actor, projectId, topicId, 30))
-                .thenReturn(
-                        List.of(
-                                new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录"),
-                                new ContextMessage(
-                                        2L,
-                                        "IMAGE",
-                                        "USER",
-                                        "8",
-                                        "",
-                                        "9",
-                                        "photo.png",
-                                        "image/png",
-                                        2048L),
-                                new ContextMessage(
-                                        3L, "FILE", "AGENT", "9", "", "11", null, null, null)));
-        when(skills.publishedCatalog(actor, projectId))
-                .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
-
-        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
-
-        assertThat(briefing)
-                .isEqualTo(
-                        """
-                        当前项目记忆（memory.md 全文）：
-                        # 项目记忆
-                        当前 Agent 私有记忆：
-                        # 分工
-                        当前项目可激活的 Skill 目录（包含 ID、名称和用途描述；需要时调用 activate_skill 读取正文）：
-                        - 登录（ID %d）：登录规范
-                        当前 Topic：登录改造（Topic ID %d）
-                        当前Topic 记忆（由后台从Topic 消息提炼，是快照）：
-                        # Topic 记忆
-                        近期Topic 消息：
-                        [1] USER 7：先做邮箱登录
-                        [2] USER 8：[图片 photo.png，附件 ID 9，类型 image/png，2048 字节]
-                        [3] AGENT 9：[文件 附件 ID 11]
-                        """
-                                .formatted(skillId, topicId));
-    }
-
-    @Test
-    void childBriefingKeepsMemoriesAndSkillsWithoutTopicNameOrRecentMessages() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next(),
-                skillId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        when(skills.publishedCatalog(actor, projectId))
-                .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
-
-        String briefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
-
-        assertThat(briefing)
-                .doesNotContain("登录改造", "近期Topic 消息", "附件 ID")
-                .contains("# 项目记忆", "# Topic 记忆", "# 分工", "- 登录（ID " + skillId + "）：登录规范");
-    }
-
-    @Test
-    void rootBriefingIncludesTopicMembersAndAgentResponsibilities() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next(),
-                userId = TestIds.next(),
-                frontendAgentId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        when(groups.members(actor, projectId, topicId))
-                .thenReturn(
-                        List.of(
-                                new qg.qgent.chat.dto.TopicMemberResponse(
-                                        userId.toString(), "产品经理", null, null, "USER", null),
-                                new qg.qgent.chat.dto.TopicMemberResponse(
-                                        agentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口与数据库"),
-                                new qg.qgent.chat.dto.TopicMemberResponse(
-                                        frontendAgentId.toString(), "前端 Agent", null, null, "AGENT", "负责登录页面与联调")));
-
-        String rootBriefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
-        String childBriefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
-
-        assertThat(rootBriefing)
-                .contains("当前 Topic 成员：")
-                .contains("USER " + userId + "：产品经理")
-                .contains("AGENT " + agentId + "：后端 Agent（职责：负责登录接口与数据库）")
-                .contains("AGENT " + frontendAgentId + "：前端 Agent（职责：负责登录页面与联调）");
-        assertThat(childBriefing).doesNotContain("当前 Topic 成员：");
-    }
-
-    @Test
-    void systemPromptCarriesTheAgentsOwnIdentityOnlyInTheRootScope() {
+    void systemPromptUsesConciseEnglishTagsAndKeepsCustomAgentPromptUntranslated() {
         AgentEntity agent = new AgentEntity();
         agent.setName("评审助手");
         agent.setDescription("负责代码评审");
         agent.setSystemPrompt("你只评审 Pull Request");
 
-        assertThat(service.systemPrompt(agent, Scope.ROOT))
-                .startsWith("你是 评审助手，项目Topic中的助手。你的职责：负责代码评审")
-                .contains("你只评审 Pull Request")
-                .contains("当回复不含工具调用且没有待处理的子 Agent 时，本轮 loop 结束");
-        assertThat(service.systemPrompt(agent, Scope.CHILD))
-                .startsWith("你是 评审助手 委派的一名临时子 Agent。")
-                .doesNotContain("负责代码评审", "你只评审 Pull Request");
+        String rootPrompt = service.systemPrompt(agent, null, null, Scope.ROOT, false, false);
+        String childPrompt = service.systemPrompt(agent, null, null, Scope.CHILD, false, false);
+
+        assertThat(rootPrompt)
+                .contains("<identity>", "</identity>", "<rules>", "<collaboration>", "<workspace>", "<memory>")
+                .contains("评审助手", "负责代码评审", "你只评审 Pull Request")
+                .contains("user's language", "minimal", "verify", "same turn")
+                .contains("<@USER:ID>", "<@AGENT:ID>")
+                .contains("default workspace", "commit, push, or create a PR")
+                .contains("send_topic_message", "update_plan")
+                .doesNotContain("send_direct_message", "github_request", "WORKSPACE_WRITE_LEASE_HELD");
+
+        assertThat(childPrompt)
+                .contains("<identity>", "<rules>", "<workspace>", "<memory>")
+                .contains("temporary subagent", "评审助手")
+                .doesNotContain(
+                        "<collaboration>",
+                        "负责代码评审",
+                        "你只评审 Pull Request",
+                        "update_plan",
+                        "send_topic_message",
+                        "send_direct_message");
     }
 
     @Test
-    void systemPromptKeepsToolLoopRuleWithoutObsoleteMidRoundCommentaryGuidance() {
+    void systemPromptPrunesSectionsByDirectChatAndProjectAdminStatus() {
         AgentEntity agent = new AgentEntity();
-        agent.setName("评审助手");
+        agent.setName("后端 Agent");
 
-        for (Scope scope : Scope.values()) {
-            for (boolean direct : List.of(false, true)) {
-                assertThat(service.systemPrompt(agent, scope, direct))
-                        .as("scope=%s, direct=%s", scope, direct)
-                        .contains("当回复不含工具调用且没有待处理的子 Agent 时，本轮 loop 结束")
-                        .doesNotContain(
-                                "同一轮回复可以同时包含明文进度汇报和工具调用",
-                                "可以先输出 1~2 句简短明文进度汇报");
-            }
-        }
+        String topicAdmin = service.systemPrompt(agent, null, null, Scope.ROOT, false, true);
+        String topicMember = service.systemPrompt(agent, null, null, Scope.ROOT, false, false);
+        String directAdmin = service.systemPrompt(agent, null, null, Scope.ROOT, true, true);
+        String childInTopic = service.systemPrompt(agent, null, null, Scope.CHILD, false, true);
+
+        assertThat(topicAdmin)
+                .contains("<collaboration>", "project admin", "Topic memory")
+                .contains("explicit approval from a project admin");
+        assertThat(topicMember)
+                .contains("<collaboration>", "Topic memory", "explicit approval from a project admin")
+                .doesNotContain("current requester is a project admin");
+        assertThat(directAdmin)
+                .contains("direct chat", "send_direct_message", "Direct chats have no Topic memory")
+                .doesNotContain("<collaboration>", "send_topic_message", "read_agent_plan");
+        assertThat(childInTopic)
+                .contains("Project memory is read-only for subagents", "Topic memory")
+                .doesNotContain(
+                        "<collaboration>",
+                        "current requester is a project admin",
+                        "explicit approval from a project admin");
     }
 
     @Test
-    void directContextRendersTheConversationWithoutTopicMemory() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                conversationId = TestIds.next(),
-                agentId = TestIds.next(),
-                skillId = TestIds.next();
-        givenContext(actor, projectId, conversationId, agentId);
-        when(skills.publishedCatalog(actor, projectId))
-                .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
-
-        String briefing =
-                service.context(actor, projectId, conversationId, agentId, Scope.ROOT, true);
-
-        assertThat(briefing)
-                .contains("当前私聊", "# 项目记忆", "# 分工", "近期私聊消息")
-                .doesNotContain("当前 Topic", "当前Topic 记忆", "# Topic 记忆");
-        verify(groupMemories, never()).read(any(), any());
-    }
-
-    @Test
-    void directSystemPromptTellsTheAgentPrivateChatContentOnlyGoesToItsOwnMemoryOnRequest() {
+    void systemPromptListsVisibleSkillsSortedByIdAndOmitsSkillsTagWhenEmpty() {
+        Long actor = TestIds.next(), projectId = TestIds.next();
         AgentEntity agent = new AgentEntity();
-        agent.setName("评审助手");
-
-        String prompt = service.systemPrompt(agent, Scope.ROOT, true);
-
-        assertThat(prompt)
-                .startsWith("你是 评审助手，项目里的助手。")
-                .contains("这是一对一私聊", "用户明确要求时才写入你的私有记忆", "不要在这里更新项目记忆或Topic 记忆");
-        assertThat(service.systemPrompt(agent, Scope.ROOT))
-                .startsWith("你是 评审助手，项目Topic中的助手。")
-                .doesNotContain("这是一对一私聊");
-    }
-
-    @Test
-    void stableBackgroundStaysAheadOfDynamicSessionContent() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next(),
-                skillId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        when(skills.publishedCatalog(actor, projectId))
-                .thenReturn(List.of(new ContextSkill(skillId, "登录", "登录规范")));
-        when(history.recentMessages(actor, projectId, topicId, 30))
-                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录")));
-
-        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
-
-        assertThat(briefing.indexOf("当前项目记忆"))
-                .isLessThan(briefing.indexOf("当前 Agent 私有记忆"));
-        assertThat(briefing.indexOf("当前 Agent 私有记忆"))
-                .isLessThan(briefing.indexOf("当前项目可激活的 Skill 目录"));
-        assertThat(briefing.indexOf("当前项目可激活的 Skill 目录"))
-                .isLessThan(briefing.indexOf("当前 Topic："));
-        assertThat(briefing.indexOf("当前 Topic：")).isLessThan(briefing.indexOf("当前Topic 记忆"));
-        assertThat(briefing.indexOf("当前Topic 记忆")).isLessThan(briefing.indexOf("近期Topic 消息"));
-    }
-
-    @Test
-    void skillCatalogRendersInIdOrderEvenWhenTheSourceOrderChanges() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        Long earlierId = 10L, laterId = 20L;
+        agent.setName("后端 Agent");
         when(skills.publishedCatalog(actor, projectId))
                 .thenReturn(
                         List.of(
-                                new ContextSkill(laterId, "后发布的 Skill", "后"),
-                                new ContextSkill(earlierId, "先发布的 Skill", "先")));
+                                new ContextSkill(20L, "后发布的 Skill", "后发布规范"),
+                                new ContextSkill(10L, "先发布的 Skill", "先发布规范")));
 
-        String briefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
+        String withSkills =
+                service.systemPrompt(agent, actor, projectId, Scope.ROOT, false, false);
 
-        assertThat(briefing.indexOf("先发布的 Skill"))
-                .isLessThan(briefing.indexOf("后发布的 Skill"));
+        assertThat(withSkills)
+                .contains("<skills>", "</skills>", "activate_skill")
+                .contains("10", "先发布的 Skill", "先发布规范")
+                .contains("20", "后发布的 Skill", "后发布规范");
+        assertThat(withSkills.indexOf("先发布的 Skill"))
+                .isLessThan(withSkills.indexOf("后发布的 Skill"));
+
+        when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
+        String withoutSkills =
+                service.systemPrompt(agent, actor, projectId, Scope.ROOT, false, false);
+        assertThat(withoutSkills).doesNotContain("<skills>");
     }
 
     @Test
-    void recentMessagesSkipTheTriggerMessageThatCarriesTheSameInstruction() {
+    void rootUserMessagePartitionsAllEightSectionsInSpecOrderWithoutSkills() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
                 topicId = TestIds.next(),
                 agentId = TestIds.next(),
+                userId = TestIds.next(),
+                frontendAgentId = TestIds.next(),
                 triggerMessageId = TestIds.next();
         givenContext(actor, projectId, topicId, agentId);
-        ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", "8", "先看历史");
-        earlier.setId(Long.toString(TestIds.next()));
-        ContextMessage trigger = new ContextMessage(2L, "TEXT", "USER", "7", "检查登录");
-        trigger.setId(triggerMessageId.toString());
-        when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
-        when(history.recentMessages(actor, projectId, topicId, 30))
-                .thenReturn(List.of(earlier, trigger));
-
-        String briefing =
-                service.context(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        triggerMessageId);
-
-        assertThat(briefing).contains("先看历史").doesNotContain("检查登录");
-    }
-
-    @Test
-    void systemPromptOnlyInjectsRulesForMountedCapabilities() {
-        AgentEntity agent = new AgentEntity();
-        agent.setName("评审助手");
-
-        assertThat(service.systemPrompt(agent, Scope.ROOT, false, true))
-                .contains(
-                        "list_pending_agent_applications",
-                        "approve_agent_application",
-                        "项目记忆更新前");
-        assertThat(service.systemPrompt(agent, Scope.ROOT, false, false))
-                .doesNotContain("list_pending_agent_applications", "approve_agent_application")
-                .contains("submit_agent_application", "项目记忆更新前");
-        assertThat(service.systemPrompt(agent, Scope.CHILD))
-                .doesNotContain(
-                        "list_pending_agent_applications",
-                        "submit_agent_application",
-                        "项目记忆更新前")
-                .contains("edit_memory(scope=topic)", "search_chat_history");
-        assertThat(service.systemPrompt(agent, Scope.ROOT, true, true))
-                .doesNotContain("项目记忆更新前", "当前Topic 记忆由后台")
-                .contains("这是一对一私聊", "这里没有Topic 记忆");
-    }
-
-    @Test
-    void systemPromptEncouragesIndependentCallsInTheSameRound() {
-        AgentEntity agent = new AgentEntity();
-        agent.setName("评审助手");
-
-        assertThat(service.systemPrompt(agent, Scope.ROOT))
-                .contains("同一轮可以提交多个互不依赖的调用", "服务端按顺序执行写操作")
-                .doesNotContain("存在依赖的操作按顺序分轮执行");
-    }
-
-    @Test
-    void rootContextIncludesCurrentPlanWhenPresentWhileChildDoesNot() {
-        Long actor = TestIds.next(),
-                projectId = TestIds.next(),
-                topicId = TestIds.next(),
-                agentId = TestIds.next();
-        givenContext(actor, projectId, topicId, agentId);
-        when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
-        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+        when(groups.members(actor, projectId, topicId))
+                .thenReturn(
+                        List.of(
+                                new TopicMemberResponse(
+                                        userId.toString(), "产品经理", null, null, "USER", null),
+                                new TopicMemberResponse(
+                                        agentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口"),
+                                new TopicMemberResponse(
+                                        frontendAgentId.toString(), "前端 Agent", null, null, "AGENT", "负责登录页")));
         when(plans.currentPlan(projectId, topicId, agentId))
                 .thenReturn(
                         new AgentPlanResponse(
@@ -341,40 +188,379 @@ class BriefingServiceTest {
                                 3,
                                 2L,
                                 "2026-12-13T12:00:00Z"));
+        ContextMessage msg1 = new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录");
+        msg1.setId("101");
+        ContextMessage msg2 =
+                new ContextMessage(
+                        2L, "IMAGE", "USER", "8", "", "9", "photo.png", "image/png", 2048L);
+        msg2.setId("102");
+        ContextMessage msg3 =
+                new ContextMessage(3L, "FILE", "AGENT", "9", "", "11", null, null, null);
+        msg3.setId("103");
+        ContextMessage trigger = new ContextMessage(4L, "TEXT", "USER", "7", "检查登录");
+        trigger.setId(triggerMessageId.toString());
+        when(history.recentMessages(actor, projectId, topicId, 30))
+                .thenReturn(List.of(msg1, msg2, msg3, trigger));
+        when(skills.publishedCatalog(actor, projectId))
+                .thenReturn(List.of(new ContextSkill(5L, "登录", "登录规范")));
 
-        String rootBriefing = service.context(actor, projectId, topicId, agentId, Scope.ROOT);
-        String childBriefing = service.context(actor, projectId, topicId, agentId, Scope.CHILD);
+        String userMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                triggerMessageId,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.topicMention(false, 7L, triggerMessageId, 4L),
+                                "检查登录"));
 
-        assertThat(rootBriefing)
+        assertThat(userMessage)
+                .contains("# 项目记忆", "# 分工", "登录改造", "# Topic 记忆")
+                .contains("USER " + userId + ": 产品经理")
+                .contains("AGENT " + agentId + ": 后端 Agent (Role: 负责登录接口)")
+                .contains("1. [COMPLETED] 确认接口契约", "2. [IN_PROGRESS] 实现计划服务", "3. [PENDING] 补充测试")
+                .contains("[1] USER 7: 先做邮箱登录")
+                .contains("[2] USER 8: [image photo.png, attachment ID 9, image/png, 2048 bytes]")
+                .contains("[3] AGENT 9: [file attachment ID 11]")
+                .contains("Date: 2026-12-14", "Model: deepseek-chat")
                 .contains(
-                        "当前计划（你在本会话维护的工作清单，按进展用 update_plan 更新或清空）：",
-                        "1. [已完成] 确认接口契约",
-                        "2. [执行中] 实现计划服务",
-                        "3. [待执行] 补充测试");
-        assertThat(rootBriefing.indexOf("当前Topic 记忆"))
-                .isLessThan(rootBriefing.indexOf("当前计划"));
-        assertThat(rootBriefing.indexOf("当前计划"))
-                .isLessThan(rootBriefing.indexOf("近期Topic 消息"));
-        assertThat(childBriefing).doesNotContain("当前计划");
+                        "Source: Topic mention",
+                        "Sender: USER 7",
+                        "Message ID: " + triggerMessageId,
+                        "Sequence: 4",
+                        "检查登录")
+                .doesNotContain("[4] USER 7: 检查登录", "登录规范", "attachmentId");
+
+        assertSectionOrder(
+                userMessage,
+                "<project_memory>",
+                "<agent_memory>",
+                "<session>",
+                "<topic_memory>",
+                "<plan>",
+                "<recent_messages>",
+                "<environment>",
+                "<current_task>");
     }
 
     @Test
-    void systemPromptGuidesSmallAndLargeTasksWithOverviewAndPlanRules() {
-        AgentEntity agent = new AgentEntity();
-        agent.setName("后端 Agent");
+    void directContextOmitsTopicMemoryAndNeverQueriesTopicMemoryService() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                conversationId = TestIds.next(),
+                agentId = TestIds.next(),
+                triggerMessageId = TestIds.next();
+        givenContext(actor, projectId, conversationId, agentId);
+        when(history.recentMessages(actor, projectId, conversationId, 30))
+                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "上一条私聊")));
 
-        String topicPrompt = service.systemPrompt(agent, Scope.ROOT, false, false);
-        String directPrompt = service.systemPrompt(agent, Scope.ROOT, true, false);
-        String childPrompt = service.systemPrompt(agent, Scope.CHILD, false, false);
+        String userMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                conversationId,
+                                agentId,
+                                Scope.ROOT,
+                                true,
+                                triggerMessageId,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.directMessage(actor, triggerMessageId, 2L),
+                                "私聊问题"));
 
-        assertThat(topicPrompt)
-                .contains("简单问答和小任务直接处理", "send_topic_message", "默认不传 mentions", "update_plan", "read_agent_plan")
-                .doesNotContain("send_direct_message");
-        assertThat(directPrompt)
-                .contains("简单问答和小任务直接处理", "send_direct_message", "update_plan")
-                .doesNotContain("send_topic_message", "read_agent_plan");
-        assertThat(childPrompt)
-                .doesNotContain("update_plan", "send_topic_message", "send_direct_message");
+        assertThat(userMessage)
+                .contains("<session>", "Direct chat", "Conversation ID: " + conversationId)
+                .contains("# 项目记忆", "# 分工", "上一条私聊", "Source: Direct message", "私聊问题")
+                .doesNotContain("<topic_memory>", "# Topic 记忆", "登录改造");
+        verify(groupMemories, never()).read(any(), any());
+    }
+
+    @Test
+    void childContextKeepsMemoriesAndEnvironmentWithoutSessionPlanOrRecentMessages() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(plans.currentPlan(projectId, topicId, agentId))
+                .thenReturn(
+                        new AgentPlanResponse(
+                                projectId.toString(),
+                                topicId.toString(),
+                                agentId.toString(),
+                                "后端 Agent",
+                                null,
+                                List.of(new PlanStep("主任务步骤", PlanStepStatus.IN_PROGRESS)),
+                                0,
+                                1,
+                                1L,
+                                "2026-12-13T12:00:00Z"));
+        when(history.recentMessages(actor, projectId, topicId, 30))
+                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "父群历史消息")));
+
+        String childMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.CHILD,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.subagent(agentId),
+                                "独立分析接口"));
+
+        assertThat(childMessage)
+                .contains(
+                        "<project_memory>",
+                        "# 项目记忆",
+                        "<agent_memory>",
+                        "# 分工",
+                        "<topic_memory>",
+                        "# Topic 记忆",
+                        "<environment>",
+                        "Date: 2026-12-14",
+                        "Model: deepseek-chat",
+                        "<current_task>",
+                        "Source: Subagent delegation",
+                        "Delegated by: AGENT " + agentId,
+                        "独立分析接口")
+                .doesNotContain(
+                        "<session>",
+                        "<plan>",
+                        "<recent_messages>",
+                        "登录改造",
+                        "主任务步骤",
+                        "父群历史消息",
+                        "Message ID:",
+                        "Sequence:");
+    }
+
+    @Test
+    void evalTaskWithNullTriggerMessageIdNeverFabricatesMessageIdOrSequence() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+
+        String evalMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "修复校验逻辑"));
+
+        assertThat(evalMessage)
+                .contains("Source: Topic task", "Sender: USER " + actor, "修复校验逻辑")
+                .doesNotContain("Message ID:", "Sequence:", "<plan>", "<recent_messages>");
+    }
+
+    @Test
+    void omitsBlankMemorySectionsCleanly() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
+        group.setProjectId(projectId);
+        group.setName("空白项目");
+        when(groups.requireTopic(projectId, topicId, actor)).thenReturn(group);
+        when(projectMemories.get(actor, projectId))
+                .thenReturn(new ProjectMemoryResponse(projectId.toString(), "   ", LocalDateTime.now()));
+        when(groupMemories.read(projectId, topicId))
+                .thenReturn(new TopicMemoryResponse(projectId.toString(), topicId.toString(), "", null));
+        when(agentMemories.view(projectId, agentId)).thenReturn("");
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+
+        String message =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                null,
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "简单问题"));
+
+        assertThat(message)
+                .contains("<session>", "<environment>", "Date: 2026-12-14", "<current_task>")
+                .doesNotContain(
+                        "<project_memory>",
+                        "<agent_memory>",
+                        "<topic_memory>",
+                        "<plan>",
+                        "<recent_messages>",
+                        "Model:");
+    }
+
+    @Test
+    void environmentSnapshotReportsUncreatedDefaultWithoutCreatingWorkspaceOrListingRepos() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+        when(workspaces.findDefault(projectId)).thenReturn(Optional.empty());
+
+        String message =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "什么是 HTTP 幂等性？"));
+
+        assertThat(message)
+                .contains(
+                        "<environment>",
+                        "OS: Linux (Docker sandbox)",
+                        "Sandbox working directory: /workspace",
+                        "Workspace: none (default workspace not yet created)",
+                        "Prepared repositories: none");
+        verify(workspaces, never()).defaultWorkspace(any());
+        verify(workspaces, never()).create(any());
+    }
+
+    @Test
+    void environmentSnapshotDistinguishesDefaultNotSelectedAndSelectedMultiRepoWorkspaces() {
+        Long actor = TestIds.next(),
+                projectId = TestIds.next(),
+                topicId = TestIds.next(),
+                agentId = TestIds.next();
+        givenContext(actor, projectId, topicId, agentId);
+        when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
+
+        WorkspaceEntity defaultWs = workspace(11L, projectId, true);
+        when(workspaces.findDefault(projectId)).thenReturn(Optional.of(defaultWs));
+        when(repositories.list(projectId, defaultWs))
+                .thenReturn(
+                        List.of(
+                                new RepositoryView(
+                                        "42",
+                                        "owner/backend",
+                                        "42",
+                                        "qgents/default-repo-42",
+                                        "abcdef1234567890abcdef1234567890abcdef12",
+                                        "READY",
+                                        true,
+                                        true),
+                                new RepositoryView(
+                                        "43",
+                                        "owner/frontend",
+                                        "43",
+                                        null,
+                                        "9876543210fedcba9876543210fedcba98765432",
+                                        "READY",
+                                        true,
+                                        true),
+                                new RepositoryView(
+                                        "44",
+                                        "owner/gone",
+                                        "44",
+                                        null,
+                                        null,
+                                        "MISSING",
+                                        true,
+                                        true)));
+
+        String rootMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "检查两个仓库"));
+
+        assertThat(rootMessage)
+                .contains(
+                        "OS: Linux (Docker sandbox)",
+                        "Sandbox working directory: /workspace",
+                        "Workspace: 11 (default, not yet selected)",
+                        "path=42 (owner/backend), branch=qgents/default-repo-42, head=abcdef1",
+                        "path=43 (owner/frontend), branch=(detached), head=9876543")
+                .doesNotContain("abcdef1234567890", "owner/gone");
+
+        WorkspaceEntity selectedWs = workspace(21L, projectId, false);
+        when(workspaces.find(projectId, 21L)).thenReturn(Optional.of(selectedWs));
+        when(repositories.list(projectId, selectedWs)).thenReturn(List.of());
+
+        String childMessage =
+                service.userMessage(
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.CHILD,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                21L,
+                                TaskSource.subagent(agentId),
+                                "在隔离工作区继续"));
+
+        assertThat(childMessage)
+                .contains(
+                        "Workspace: 21 (selected)",
+                        "Prepared repositories: none")
+                .doesNotContain("default, not yet selected");
+    }
+
+    private WorkspaceEntity workspace(Long id, Long projectId, boolean isDefault) {
+        WorkspaceEntity ws = new WorkspaceEntity();
+        ws.setId(id);
+        ws.setProjectId(projectId);
+        ws.setIsDefault(isDefault);
+        return ws;
+    }
+
+    private void assertSectionOrder(String text, String... markers) {
+        int previous = -1;
+        for (String marker : markers) {
+            int index = text.indexOf(marker);
+            assertThat(index).as("section %s should exist", marker).isGreaterThan(previous);
+            previous = index;
+        }
     }
 
     private void givenContext(Long actor, Long projectId, Long topicId, Long agentId) {
