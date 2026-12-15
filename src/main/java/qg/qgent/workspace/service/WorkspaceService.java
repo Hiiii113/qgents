@@ -10,6 +10,7 @@ import qg.qgent.workspace.mapper.WorkspaceMapper;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 管理工作区记录；实际目录及沙箱由 Sandbox 准备。
@@ -21,25 +22,43 @@ public class WorkspaceService {
     private final WorkspaceMapper workspaceMapper;
 
     /**
+     * 只读查找项目默认 Workspace；不存在时不自动创建记录。
+     */
+    public Optional<WorkspaceEntity> findDefault(Long projectId) {
+        return Optional.ofNullable(
+            workspaceMapper.selectOne(
+                Wrappers.<WorkspaceEntity>lambdaQuery()
+                    .eq(WorkspaceEntity::getProjectId, projectId)
+                    .eq(WorkspaceEntity::getIsDefault, true)));
+    }
+
+    /**
+     * 只读查找归属当前项目的指定 Workspace；不存在或不属于该项目时返回空。
+     */
+    public Optional<WorkspaceEntity> find(Long projectId, Long workspaceId) {
+        if (workspaceId == null) {
+            return Optional.empty();
+        }
+        WorkspaceEntity workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null || !projectId.equals(workspace.getProjectId())) {
+            return Optional.empty();
+        }
+        return Optional.of(workspace);
+    }
+
+    /**
      * 项目默认 Workspace：每个项目唯一，跨运行复用。
      * 并发首次调用时只有一个插入成功，其余读取已存在记录。
      */
     public WorkspaceEntity defaultWorkspace(Long projectId) {
-        WorkspaceEntity existing =
-            workspaceMapper.selectOne(
-                Wrappers.<WorkspaceEntity>lambdaQuery()
-                    .eq(WorkspaceEntity::getProjectId, projectId)
-                    .eq(WorkspaceEntity::getIsDefault, true));
+        WorkspaceEntity existing = findDefault(projectId).orElse(null);
         if (existing != null) {
             return existing;
         }
         try {
             return insert(projectId, true);
         } catch (DuplicateKeyException exception) {
-            return workspaceMapper.selectOne(
-                Wrappers.<WorkspaceEntity>lambdaQuery()
-                    .eq(WorkspaceEntity::getProjectId, projectId)
-                    .eq(WorkspaceEntity::getIsDefault, true));
+            return findDefault(projectId).orElse(null);
         }
     }
 
@@ -59,10 +78,8 @@ public class WorkspaceService {
     }
 
     public WorkspaceEntity require(Long projectId, Long workspaceId) {
-        WorkspaceEntity workspace = workspaceMapper.selectById(workspaceId);
-        if (workspace == null || !projectId.equals(workspace.getProjectId()))
-            throw new IllegalArgumentException("工作区不存在");
-        return workspace;
+        return find(projectId, workspaceId)
+            .orElseThrow(() -> new IllegalArgumentException("工作区不存在"));
     }
 
     /**

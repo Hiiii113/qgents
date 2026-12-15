@@ -56,12 +56,16 @@ class EvalFrameworkTest {
             new org.springframework.mock.env.MockEnvironment()
                 .withProperty("app.ai.context-window", "1048576")
                 .withProperty("app.ai.max-tokens", "65536")
-                .withProperty("app.agent.max-rounds", "100");
+                .withProperty("app.agent.max-rounds", "100")
+                .withProperty("app.agent.context.soft-budget-chars", "120000")
+                .withProperty("app.agent.context.keep-recent-rounds", "6")
+                .withProperty("app.agent.context.fold-interval-rounds", "4");
         Map<String, Object> snapshot = EvalMain.buildConfigSnapshot(env, null, null);
         assertThat(snapshot)
             .containsEntry("contextWindow", "1048576")
             .containsEntry("maxTokens", "65536")
-            .containsEntry("maxRounds", "100");
+            .containsEntry("maxRounds", "100")
+            .doesNotContainKeys("softBudgetChars", "keepRecentRounds", "foldIntervalRounds");
     }
 
     @Test

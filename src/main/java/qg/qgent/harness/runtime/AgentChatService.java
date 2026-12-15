@@ -907,6 +907,7 @@ public class AgentChatService {
                                     work.direct,
                                     null,
                                     loop.modelName(),
+                                    selected,
                                     BriefingService.TaskSource.subagent(work.agentId),
                                     text)))));
         }

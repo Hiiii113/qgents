@@ -2,6 +2,7 @@ package qg.qgent.mcp.tool;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -13,7 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.service.McpOperations;
 import qg.qgent.mcp.service.McpOperations.CredentialVersion;
@@ -62,8 +63,9 @@ public class McpToolCallbacks {
 
     private ToolCallback tool(RunActor run, McpServer server, CredentialVersion version, McpSchema.Tool tool) {
         String name = toolName(server, tool.name());
-        String description = label(server) + "。" + (tool.description() == null ? tool.name() : tool.description())
-            + "。";
+        String detail = tool.description() == null || tool.description().isBlank()
+            ? tool.name() : tool.description().strip();
+        String description = label(server) + ": " + detail;
         String inputSchema = encode(tool.inputSchema());
         return callback(name, description, inputSchema, arguments -> {
             long startNanos = System.nanoTime();
@@ -71,18 +73,20 @@ public class McpToolCallbacks {
                 var result = operations.call(run, server.id(), version, tool.name(), arguments);
                 boolean isError = Boolean.TRUE.equals(result.isError());
                 recordMcpCall(isError ? "tool_error" : "ok", System.nanoTime() - startNanos);
-                ToolResult response = isError
-                    ? ToolResult.error("MCP_TOOL_ERROR", "MCP 工具报告执行失败") : ToolResult.ok();
-                response.put("content", result.content());
-                if (result.structuredContent() != null) response.put("structuredContent", result.structuredContent());
-                return response;
+                String payload = renderResult(result);
+                if (isError) {
+                    return payload.isBlank()
+                        ? ToolOutput.error("MCP_TOOL_ERROR", "MCP tool reported an error")
+                        : ToolOutput.errorRaw("MCP_TOOL_ERROR", payload);
+                }
+                return ToolOutput.ok(payload);
             } catch (ApiException e) {
                 String outcome =
                     e.status() == HttpStatus.UNAUTHORIZED || e.status() == HttpStatus.FORBIDDEN
                         ? "auth_error"
                         : "error";
                 recordMcpCall(outcome, System.nanoTime() - startNanos);
-                return ToolResult.error(e.code(), e.getMessage());
+                return ToolOutput.error(e.code(), e.getMessage());
             } catch (RuntimeException e) {
                 recordMcpCall("error", System.nanoTime() - startNanos);
                 throw e;
@@ -92,26 +96,121 @@ public class McpToolCallbacks {
 
     private ToolCallback status(McpServer server, ApiException error) {
         String name = toolName(server, "") + "_status";
-        String description = "检查" + label(server) + "当前无法加载工具的原因。";
+        String description = "Check why tools from " + label(server) + " could not be loaded.";
         String inputSchema = encode(Map.of("type", "object", "properties", Map.of()));
-        return callback(name, description, inputSchema, ignored -> ToolResult.error(error.code(), error.getMessage()));
+        return callback(name, description, inputSchema, ignored -> ToolOutput.error(error.code(), error.getMessage()));
     }
 
     private ToolCallback callback(
         String name,
         String description,
         String inputSchema,
-        Function<Map<String, Object>, ToolResult> call) {
-        return new ToolCallback(name, description, inputSchema, false, input -> {
+        Function<Map<String, Object>, ToolOutput> call) {
+        return ToolCallback.of(name, description, inputSchema, false, input -> {
             Map<String, Object> arguments;
             try {
                 arguments = json.readValue(input, new TypeReference<>() {});
             } catch (JsonProcessingException e) {
-                return encode(ToolResult.error("INVALID_ARGUMENT", "MCP 工具参数必须是 JSON 对象"));
+                return ToolOutput.error("INVALID_ARGUMENT", "MCP tool arguments must be a JSON object");
             }
-            if (arguments == null) return encode(ToolResult.error("INVALID_ARGUMENT", "MCP 工具参数必须是 JSON 对象"));
-            return encode(call.apply(arguments));
+            if (arguments == null) {
+                return ToolOutput.error("INVALID_ARGUMENT", "MCP tool arguments must be a JSON object");
+            }
+            return call.apply(arguments);
         });
+    }
+
+    private String renderResult(McpSchema.CallToolResult result) {
+        String contentText = renderContent(result.content());
+        Object structured = result.structuredContent();
+        String structuredText = renderStructured(structured);
+        if (contentText.isEmpty()) return structuredText;
+        if (structuredText.isEmpty()) return contentText;
+        if (sameJson(contentText, structured)) return contentText;
+        return contentText + "\n\n" + structuredText;
+    }
+
+    private String renderContent(List<McpSchema.Content> blocks) {
+        if (blocks == null || blocks.isEmpty()) return "";
+        List<String> parts = new ArrayList<>(blocks.size());
+        for (McpSchema.Content block : blocks) {
+            if (block == null) continue;
+            String rendered = renderBlock(block);
+            if (!rendered.isEmpty()) parts.add(rendered);
+        }
+        return String.join("\n\n", parts);
+    }
+
+    private String renderBlock(McpSchema.Content block) {
+        if (block instanceof McpSchema.TextContent text) {
+            return text.text() == null ? "" : text.text();
+        }
+        if (block instanceof McpSchema.EmbeddedResource embedded) {
+            return renderResource(embedded.resource());
+        }
+        if (block instanceof McpSchema.ResourceLink link) {
+            return renderResourceLink(link);
+        }
+        if (block instanceof McpSchema.ImageContent image) {
+            return renderBinary("Image", image.mimeType(), image.data());
+        }
+        if (block instanceof McpSchema.AudioContent audio) {
+            return renderBinary("Audio", audio.mimeType(), audio.data());
+        }
+        return encode(block);
+    }
+
+    private String renderResource(McpSchema.ResourceContents resource) {
+        if (resource instanceof McpSchema.TextResourceContents text) {
+            String body = text.text() == null ? "" : text.text();
+            if (text.uri() == null || text.uri().isBlank()) return body;
+            return "[Resource: " + text.uri() + "]\n" + body;
+        }
+        if (resource instanceof McpSchema.BlobResourceContents blob) {
+            StringBuilder out = new StringBuilder("[Binary resource");
+            if (blob.uri() != null && !blob.uri().isBlank()) out.append(": ").append(blob.uri());
+            if (blob.mimeType() != null && !blob.mimeType().isBlank()) out.append(", ").append(blob.mimeType());
+            if (blob.blob() != null) out.append(", ").append(blob.blob().length()).append(" base64 chars");
+            return out.append(']').toString();
+        }
+        return resource == null ? "" : encode(resource);
+    }
+
+    private String renderResourceLink(McpSchema.ResourceLink link) {
+        StringBuilder out = new StringBuilder("[Resource link");
+        String label = link.title() != null && !link.title().isBlank() ? link.title() : link.name();
+        if (label != null && !label.isBlank()) out.append(": ").append(label);
+        out.append(']');
+        if (link.uri() != null && !link.uri().isBlank()) out.append(' ').append(link.uri());
+        if (link.mimeType() != null && !link.mimeType().isBlank()) out.append(" (").append(link.mimeType()).append(')');
+        if (link.description() != null && !link.description().isBlank()) out.append(" - ").append(link.description());
+        return out.toString();
+    }
+
+    private String renderBinary(String kind, String mimeType, String data) {
+        StringBuilder out = new StringBuilder("[").append(kind);
+        if (mimeType != null && !mimeType.isBlank()) out.append(": ").append(mimeType);
+        if (data != null) out.append(", ").append(data.length()).append(" base64 chars");
+        return out.append(']').toString();
+    }
+
+    private String renderStructured(Object structured) {
+        if (structured == null) return "";
+        if (structured instanceof String text) return text;
+        return encode(structured);
+    }
+
+    private boolean sameJson(String contentText, Object structured) {
+        if (structured instanceof String text) return contentText.equals(text);
+        String trimmed = contentText.trim();
+        if (trimmed.isEmpty() || (trimmed.charAt(0) != '{' && trimmed.charAt(0) != '[')) return false;
+        try {
+            JsonNode left = json.readTree(trimmed);
+            JsonNode right = json.valueToTree(structured);
+            return left.equals(right);
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private String toolName(McpServer server, String name) {
@@ -126,7 +225,7 @@ public class McpToolCallbacks {
     }
 
     private String label(McpServer server) {
-        return "项目共享连接" + "「" + server.name() + "」";
+        return "Project shared MCP '" + server.name() + "'";
     }
 
     private void recordMcpCall(String outcome, long durationNanos) {

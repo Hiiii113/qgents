@@ -131,14 +131,6 @@ public final class EvalMain {
             putIfPresent(
                 config, "maxParallelToolCalls", env.getProperty("app.agent.max-parallel-tool-calls"));
             putIfPresent(config, "maxSubagents", env.getProperty("app.agent.max-subagents"));
-            putIfPresent(
-                config, "softBudgetChars", env.getProperty("app.agent.context.soft-budget-chars"));
-            putIfPresent(
-                config, "keepRecentRounds", env.getProperty("app.agent.context.keep-recent-rounds"));
-            putIfPresent(
-                config,
-                "foldIntervalRounds",
-                env.getProperty("app.agent.context.fold-interval-rounds"));
         }
         if (timeoutOverride != null) {
             config.put("timeoutOverride", timeoutOverride);
