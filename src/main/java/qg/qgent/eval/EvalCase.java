@@ -88,6 +88,23 @@ public class EvalCase {
         private String agentMemory;
         private List<HistoryMessage> topicHistory = new ArrayList<>();
         private List<OtherTopicSpec> otherTopics = new ArrayList<>();
+        private List<SkillSpec> skills = new ArrayList<>();
+        private List<ExtraWorkspaceSpec> extraWorkspaces = new ArrayList<>();
+        private CodingRepoSpec codingRepo;
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class SkillSpec {
+        private String name;
+        private String description = "";
+        private String content = "";
+        private String visibility = "PROJECT_SHARED";
+    }
+
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ExtraWorkspaceSpec {
         private CodingRepoSpec codingRepo;
     }
 

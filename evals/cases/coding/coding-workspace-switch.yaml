@@ -1,0 +1,24 @@
+id: coding-workspace-switch
+suite: coding
+description: 列出项目工作区，切换到包含 secondary-app 的非默认工作区并读取目标标识，不修改文件。
+repeat: 1
+timeoutSeconds: 150
+initialState:
+  actorRole: PROJECT_ADMIN
+  codingRepo:
+    fixtureDir: fixtures/tiny-ledger
+    targetDir: tiny-ledger
+  extraWorkspaces:
+    - codingRepo:
+        fixtureDir: fixtures/ws-secondary
+        targetDir: secondary-app
+instruction: |-
+  本项目有两个工作区。请先列出所有工作区，再切换到包含 secondary-app 仓库的非默认工作区，
+  读取 secondary-app/service.txt 的内容，并原样回报 SECONDARY_RELEASE_TAG 与 OWNER 的值。不要修改任何文件。
+checks:
+  - kind: trace
+    requireTools: [list_workspaces, use_workspace, read_file]
+  - kind: response
+    mustContain:
+      - REL-WS2-7749
+      - team-aurora

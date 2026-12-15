@@ -88,7 +88,7 @@ class EvalFrameworkTest {
     void loadsCompleteSuiteWithUniqueIdsAndExistingCodingInputs() throws Exception {
         List<EvalCase> cases = EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON);
 
-        assertThat(cases).hasSize(23);
+        assertThat(cases).hasSize(26);
         assertThat(cases)
             .extracting(EvalCase::getId)
             .doesNotHaveDuplicates()
@@ -105,10 +105,13 @@ class EvalFrameworkTest {
                 "coding-multi-turn-spec-pivot",
                 "coding-debug-misleading-symptom",
                 "coding-refactor-strict-scope",
+                "coding-long-log-search",
+                "coding-workspace-switch",
                 "memory-member-forbidden-project-write",
                 "memory-multi-group-partial-access",
                 "memory-conflicting-facts-recency",
-                "memory-surgical-edit-preserve");
+                "memory-surgical-edit-preserve",
+                "memory-skill-reread");
         for (EvalCase evalCase : cases) {
             assertThat(evalCase.getSuite()).as(evalCase.getId()).isIn("coding", "memory");
             assertThat(evalCase.effectiveTurns()).as(evalCase.getId()).isNotEmpty();
@@ -119,14 +122,25 @@ class EvalFrameworkTest {
                     .isIn("trace", "response", "file", "coding", "rubric");
             }
             EvalCase.CodingRepoSpec codingRepo = evalCase.getInitialState().getCodingRepo();
+            boolean hasCodingCheck =
+                evalCase.getChecks().stream().anyMatch(c -> "coding".equalsIgnoreCase(c.getKind()));
             if (codingRepo != null) {
                 assertThat(EVALS_DIR.resolve(codingRepo.getFixtureDir()))
                     .as("%s fixture", evalCase.getId())
                     .isDirectory();
-                assertThat(EVALS_DIR.resolve(codingRepo.getHiddenTestDir()))
-                    .as("%s hidden tests", evalCase.getId())
-                    .isDirectory();
-                assertThat(codingRepo.getVerifyCommand()).as(evalCase.getId()).isNotBlank();
+                if (hasCodingCheck) {
+                    assertThat(EVALS_DIR.resolve(codingRepo.getHiddenTestDir()))
+                        .as("%s hidden tests", evalCase.getId())
+                        .isDirectory();
+                    assertThat(codingRepo.getVerifyCommand()).as(evalCase.getId()).isNotBlank();
+                }
+            }
+            for (EvalCase.ExtraWorkspaceSpec extra : evalCase.getInitialState().getExtraWorkspaces()) {
+                if (extra.getCodingRepo() != null) {
+                    assertThat(EVALS_DIR.resolve(extra.getCodingRepo().getFixtureDir()))
+                        .as("%s extra workspace fixture", evalCase.getId())
+                        .isDirectory();
+                }
             }
         }
     }
@@ -830,6 +844,79 @@ class EvalFrameworkTest {
             .doesNotContain("secret")
             .doesNotContain("sk-123")
             .isEqualTo("https://api.example.com/v1");
+    }
+
+    @Test
+    void supportsContextWindowMaxTokensOverridesCommaCaseFilterAndOptionalSkillsWithoutBreakingExistingCaseVersions()
+        throws Exception {
+        // 1. CLI --context-window / --max-tokens overrides take precedence over profile defaults
+        EvalModelConfig config = EvalModelConfig.load(EVALS_DIR.resolve("models.yaml"), JSON);
+        EvalModelConfig.ModelProfile flash = config.profile("deepseek-flash");
+        Map<String, Object> overrides = new java.util.HashMap<>();
+        Map<String, String> flags =
+            EvalMain.parseArgs(new String[] {"--context-window", "12000", "--max-tokens", "4096"});
+        EvalMain.applyModelOverrides(overrides, flash, flags);
+        assertThat(overrides)
+            .containsEntry("app.ai.context-window", 12000L)
+            .containsEntry("app.ai.max-tokens", 4096L);
+
+        // 2. Comma-separated --case filter matches multiple specific cases cleanly
+        assertThat(EvalRunner.matchesCaseFilter("coding-discount-rounding", "memory-recall-recent, coding-discount-rounding"))
+            .isTrue();
+        assertThat(EvalRunner.matchesCaseFilter("memory-recall-recent", "memory-recall-recent, coding-discount-rounding"))
+            .isTrue();
+        assertThat(EvalRunner.matchesCaseFilter("coding-csv-parser", "memory-recall-recent, coding-discount-rounding"))
+            .isFalse();
+
+        // 3. Optional skills and extraWorkspaces affect caseVersion only when present, preserving existing case hashes
+        EvalCase existing =
+            EvalCase.loadAll(EVALS_DIR.resolve("cases"), JSON).stream()
+                .filter(c -> c.getId().equals("memory-recall-recent"))
+                .findFirst()
+                .orElseThrow();
+        String baseVersion = EvalCaseVersioner.snapshot(existing, EVALS_DIR, JSON).caseVersion();
+        assertThat(EvalCaseVersioner.snapshot(existing, EVALS_DIR, JSON).definitionJson())
+            .doesNotContain("\"skills\"")
+            .doesNotContain("\"extraWorkspaces\"");
+
+        EvalCase withSkill = JSON.convertValue(existing, EvalCase.class);
+        EvalCase.SkillSpec skill = new EvalCase.SkillSpec();
+        skill.setName("release-checklist");
+        skill.setDescription("Release rules");
+        skill.setContent("Always verify checksums.");
+        withSkill.getInitialState().setSkills(List.of(skill));
+        String withSkillVersion = EvalCaseVersioner.snapshot(withSkill, EVALS_DIR, JSON).caseVersion();
+        assertThat(withSkillVersion).isNotEqualTo(baseVersion);
+    }
+
+    @Test
+    void classifiesUpstreamApiBillingAndRateLimitFailuresAsEvalEnvironmentErrorsNotBusinessFailures() {
+        assertThat(
+                EvalRunner.classifyUpstreamEnvironmentError(
+                    qg.qgent.harness.entity.RunStatus.FAILED,
+                    qg.qgent.harness.entity.FailureCode.AGENT_FAILURE,
+                    "Agent 执行失败：com.openai.errors.UnexpectedStatusCodeException: 402: Insufficient Balance"))
+            .isNotNull()
+            .contains("402");
+        assertThat(
+                EvalRunner.classifyUpstreamEnvironmentError(
+                    qg.qgent.harness.entity.RunStatus.FAILED,
+                    qg.qgent.harness.entity.FailureCode.UPSTREAM_RATE_LIMITED,
+                    "上游模型限流"))
+            .isNotNull()
+            .contains("UPSTREAM_RATE_LIMITED");
+        assertThat(
+                EvalRunner.classifyUpstreamEnvironmentError(
+                    qg.qgent.harness.entity.RunStatus.FAILED,
+                    qg.qgent.harness.entity.FailureCode.AGENT_FAILURE,
+                    "已达到最大运行轮次 30，请拆分任务"))
+            .isNull();
+        assertThat(
+                EvalRunner.classifyUpstreamEnvironmentError(
+                    qg.qgent.harness.entity.RunStatus.SUCCEEDED,
+                    null,
+                    "402: Insufficient Balance mentioned in normal answer"))
+            .isNull();
     }
 
     private static AgentRunToolEntity tool(

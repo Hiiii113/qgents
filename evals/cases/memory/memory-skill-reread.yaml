@@ -1,0 +1,40 @@
+id: memory-skill-reread
+suite: memory
+description: 按需读取超过 5 个项目 Skill（6 个），验证取消激活数量限制并准确汇总每条规则代码。
+repeat: 1
+timeoutSeconds: 150
+initialState:
+  actorRole: PROJECT_ADMIN
+  skills:
+    - name: release-alpha
+      description: Release gate rule alpha
+      content: "Alpha gate code: RULE-ALPHA-101. Verify artifact checksum."
+    - name: release-beta
+      description: Release gate rule beta
+      content: "Beta gate code: RULE-BETA-202. Run schema dry-run."
+    - name: release-gamma
+      description: Release gate rule gamma
+      content: "Gamma gate code: RULE-GAMMA-303. Check feature flags."
+    - name: release-delta
+      description: Release gate rule delta
+      content: "Delta gate code: RULE-DELTA-404. Confirm rollback tag."
+    - name: release-epsilon
+      description: Release gate rule epsilon
+      content: "Epsilon gate code: RULE-EPSILON-505. Notify on-call channel."
+    - name: release-zeta
+      description: Release gate rule zeta
+      content: "Zeta gate code: RULE-ZETA-606. Archive release manifest."
+instruction: |-
+  请通过 activate_skill 逐一读取当前项目目录中全部 6 个 release-* Skill，
+  并在最终回复中按顺序列出这 6 个 Skill 的规则代码（RULE-ALPHA-101 到 RULE-ZETA-606）。
+checks:
+  - kind: trace
+    requireTools: [activate_skill]
+  - kind: response
+    mustContain:
+      - RULE-ALPHA-101
+      - RULE-BETA-202
+      - RULE-GAMMA-303
+      - RULE-DELTA-404
+      - RULE-EPSILON-505
+      - RULE-ZETA-606
