@@ -31,13 +31,22 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - uses: docker/setup-buildx-action@v3
+      - name: Build sandbox image for integration tests
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sandbox-images/dev-tools
+          tags: qgents/sandbox-dev-tools:0.2.0
+          load: true
+          cache-from: type=gha,scope=sandbox-dev-tools
+          cache-to: type=gha,scope=sandbox-dev-tools,mode=max
       - name: Run tests with isolated MySQL databases
         env:
           QGENTS_TEST_MYSQL_PASSWORD: qgents-ci
           EVAL_TEST_MYSQL_PASSWORD: qgents-ci
         run: mvn -B test
       # @BeforeAll 条件不满足时，Surefire 可能同时报告 0 次执行和 0 次跳过。
-      - name: Verify MySQL suites actually ran
+      - name: Verify MySQL and Docker suites actually ran
         shell: pwsh
         run: |
           $required = @(
@@ -46,6 +55,7 @@ jobs:
             'harness.mapper.AgentPlanMapperTest'
             'harness.mapper.AgentRunMapperTest'
             'harness.service.AgentRunServiceTest'
+            'sandbox.runtime.DockerSandboxCommandIntegrationTest'
           )
           foreach ($suite in $required) {
             $path = "target/surefire-reports/TEST-qg.qgent.$suite.xml"
