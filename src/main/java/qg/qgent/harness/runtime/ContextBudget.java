@@ -15,6 +15,7 @@ import qg.qgent.harness.model.ModelMessage;
  */
 final class ContextBudget {
     static final double FOLD_THRESHOLD = 0.80;
+    static final double COMPACT_THRESHOLD = 0.90;
     static final int KEEP_RECENT_ROUNDS = 6;
     static final int FOLD_INTERVAL_ROUNDS = 4;
     static final long IMAGE_TOKENS = 1_024L;

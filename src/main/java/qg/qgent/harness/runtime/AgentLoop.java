@@ -143,12 +143,7 @@ public class AgentLoop {
         UpdateSource updates,
         RunStreamSink sink) {
         long loopStartNanos = System.nanoTime();
-        AtomicReference<Long> firstTokenMs = new AtomicReference<>();
-        ModelClient.Usage totalUsage = ModelClient.Usage.ZERO;
-        long modelTimeMs = 0;
-        long toolTimeMs = 0;
-        int totalToolCalls = 0;
-        int failedToolCalls = 0;
+        RunMetricsState runMetrics = new RunMetricsState();
         int truncationRecoveries = 0;
         int currentRound = 0;
         // 折叠间隔与用量锚点状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
@@ -156,12 +151,8 @@ public class AgentLoop {
         try {
             for (int round = 1; round <= maxRounds; round++) {
                 currentRound = round;
-                if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
-                    return new Result(
-                        false,
-                        "Agent 运行已取消",
-                        round - 1,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                if (stopped(cancelled)) {
+                    return cancelledResult(round - 1, runMetrics);
                 }
                 conversation.appendAll(updates.drain());
                 List<ToolCallback> tools = availableTools.get();
@@ -172,65 +163,59 @@ public class AgentLoop {
                     }
                 }
                 List<ModelClient.ToolDefinition> toolDefinitions = toolDefinitions(tools);
-                foldHistoryIfOverBudget(runId, conversation, budget, round, toolDefinitions);
-                List<ModelMessage> sentHistory = conversation.history();
-                List<ModelMessage> messages = new ArrayList<>(sentHistory.size() + 1);
-                messages.add(new ModelMessage.SystemMessage(conversation.systemPrompt()));
-                messages.addAll(sentHistory);
-                sink.roundStarted();
-                ModelClient.Reply reply;
-                java.util.concurrent.atomic.AtomicReference<Long> roundFirstTokenMs =
-                    new java.util.concurrent.atomic.AtomicReference<>();
-                long modelStartNanos = System.nanoTime();
-                ModelCall call;
-                try {
-                    call =
-                        callModel(
-                            new ModelClient.Request(messages, toolDefinitions),
-                            sink,
+                ContextBudget.FoldOutcome foldOutcome =
+                    foldHistoryIfOverBudget(runId, conversation, budget, round, toolDefinitions);
+                if (foldOutcome.tokensAfter()
+                    >= budget.thresholdTokens(ContextBudget.COMPACT_THRESHOLD)) {
+                    CompactionOutcome compaction =
+                        compactHistory(
+                            runId,
+                            round,
+                            "threshold",
+                            conversation,
+                            budget,
+                            toolDefinitions,
                             cancelled,
                             loopStartNanos,
-                            modelStartNanos,
-                            firstTokenMs,
-                            roundFirstTokenMs);
-                } catch (RuntimeException exception) {
-                    long modelElapsedNanos = System.nanoTime() - modelStartNanos;
-                    modelTimeMs += Math.max(0L, modelElapsedNanos / 1_000_000L);
-                    metrics.recordLlmCall(modelName(), "error", modelElapsedNanos, null);
-                    throw exception;
+                            runMetrics);
+                    if (compaction.terminalResult() != null) {
+                        return compaction.terminalResult();
+                    }
                 }
-                long modelElapsedNanos = System.nanoTime() - modelStartNanos;
-                modelTimeMs += Math.max(0L, modelElapsedNanos / 1_000_000L);
-                if (call.failureCode() != null) {
-                    metrics.recordLlmCall(
-                        modelName(),
-                        call.failureCode() == FailureCode.UPSTREAM_TIMEOUT ? "timeout" : "error",
-                        modelElapsedNanos,
-                        null);
-                    return new Result(
-                        false,
-                        failureText(call.failureCode()),
+                List<ModelMessage> sentHistory = conversation.history();
+                sink.roundStarted();
+                AtomicReference<Long> roundFirstTokenMs = new AtomicReference<>();
+                MainModelOutcome mainCall =
+                    callMainModelWithOverflowRecovery(
+                        runId,
                         round,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
-                        call.failureCode());
+                        conversation,
+                        budget,
+                        sentHistory,
+                        toolDefinitions,
+                        sink,
+                        cancelled,
+                        loopStartNanos,
+                        runMetrics,
+                        roundFirstTokenMs);
+                if (mainCall.terminalResult() != null) {
+                    return mainCall.terminalResult();
                 }
-                reply = call.reply();
+                sentHistory = mainCall.sentHistory();
+                long modelElapsedNanos = mainCall.elapsedNanos();
+                ModelClient.Reply reply = mainCall.reply();
                 if (roundFirstTokenMs.get() != null) {
                     metrics.recordLlmTtft(modelName(), roundFirstTokenMs.get());
                 }
                 if (reply != null) {
-                    totalUsage = totalUsage.plus(reply.usage());
+                    runMetrics.addUsage(reply.usage());
                     budget.recordModelReply(
                         conversation.systemPrompt(), sentHistory, toolDefinitions, reply);
                 }
-                if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
+                if (stopped(cancelled)) {
                     metrics.recordLlmCall(
                         modelName(), "cancelled", modelElapsedNanos, reply == null ? null : reply.usage());
-                    return new Result(
-                        false,
-                        "Agent 运行已取消",
-                        round,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                    return cancelledResult(round, runMetrics);
                 }
                 if (reply == null || reply.message() == null) {
                     metrics.recordLlmCall(
@@ -239,7 +224,7 @@ public class AgentLoop {
                         false,
                         "模型没有返回有效回复",
                         round,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                        runMetrics.snapshot(),
                         FailureCode.AGENT_FAILURE);
                 }
                 ModelMessage.AssistantMessage assistant = reply.message();
@@ -253,14 +238,14 @@ public class AgentLoop {
                             true,
                             text + TRUNCATED_TEXT_MARKER,
                             round,
-                            snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                            runMetrics.snapshot());
                     }
                     if (truncationRecoveries >= MAX_TRUNCATION_RECOVERIES) {
                         return new Result(
                             false,
                             "模型回复连续被截断（已重试 " + MAX_TRUNCATION_RECOVERIES + " 次），请缩小问题范围后重试",
                             round,
-                            snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                            runMetrics.snapshot(),
                             FailureCode.AGENT_FAILURE);
                     }
                     truncationRecoveries++;
@@ -277,7 +262,7 @@ public class AgentLoop {
                             false,
                             "模型返回了空回复",
                             round,
-                            snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                            runMetrics.snapshot(),
                             FailureCode.AGENT_FAILURE);
                     }
                     metrics.recordLlmCall(modelName(), "ok", modelElapsedNanos, reply.usage());
@@ -285,12 +270,8 @@ public class AgentLoop {
                     List<ModelMessage> arrivedBeforeWait = updates.drain();
                     conversation.appendAll(arrivedBeforeWait);
                     List<ModelMessage> completedWork = updates.awaitNext();
-                    if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
-                        return new Result(
-                            false,
-                            "Agent 运行已取消",
-                            round,
-                            snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                    if (stopped(cancelled)) {
+                        return cancelledResult(round, runMetrics);
                     }
                     if (!arrivedBeforeWait.isEmpty() || !completedWork.isEmpty()) {
                         conversation.appendAll(completedWork);
@@ -298,12 +279,8 @@ public class AgentLoop {
                     }
                     if (round < maxRounds) {
                         List<ModelMessage> lateUpdates = updates.tryFinishOrDrain();
-                        if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
-                            return new Result(
-                                false,
-                                "Agent 运行已取消",
-                                round,
-                                snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                        if (stopped(cancelled)) {
+                            return cancelledResult(round, runMetrics);
                         }
                         if (!lateUpdates.isEmpty()) {
                             conversation.appendAll(lateUpdates);
@@ -314,7 +291,7 @@ public class AgentLoop {
                         true,
                         text,
                         round,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                        runMetrics.snapshot());
                 }
                 metrics.recordLlmCall(modelName(), "ok", modelElapsedNanos, reply.usage());
                 conversation.append(assistant);
@@ -326,16 +303,11 @@ public class AgentLoop {
                             runId, assistant.toolCalls(), callbacks, cancelled, sink);
                 } finally {
                     // 工具执行抛异常时也要计入已经花掉的工具时间。
-                    toolTimeMs += elapsedMs(toolStartNanos);
+                    runMetrics.addToolMs(elapsedMs(toolStartNanos));
                 }
-                totalToolCalls += results.totalCalls();
-                failedToolCalls += results.failedCalls();
+                runMetrics.addTools(results.totalCalls(), results.failedCalls());
                 if (results.cancelled()) {
-                    return new Result(
-                        false,
-                        "Agent 运行已取消",
-                        round,
-                        snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls));
+                    return cancelledResult(round, runMetrics);
                 }
                 conversation.append(new ModelMessage.ToolResponseMessage(results.responses()));
                 // 图片必须在完整工具结果之后追加，且只在确实还有下一轮模型调用时发送。
@@ -345,7 +317,7 @@ public class AgentLoop {
                 false,
                 "Agent 已达到最大调用轮次（" + maxRounds + "），请缩小问题范围后重试",
                 maxRounds,
-                snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                runMetrics.snapshot(),
                 FailureCode.AGENT_FAILURE);
         } catch (RuntimeException exception) {
             if (exception instanceof LoopFailure) throw exception;
@@ -355,7 +327,7 @@ public class AgentLoop {
                     false,
                     null,
                     currentRound,
-                    snapshot(totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls),
+                    runMetrics.snapshot(),
                     FailureCode.AGENT_FAILURE),
                 exception);
         } finally {
@@ -385,6 +357,245 @@ public class AgentLoop {
                 budget.contextWindow());
         }
         return outcome;
+    }
+
+    /**
+     * 调用当前模型把最近 6 轮之前的历史压缩为单条内存摘要；无可压缩历史时不发起调用。
+     */
+    private CompactionOutcome compactHistory(
+        Long runId,
+        int round,
+        String trigger,
+        Conversation conversation,
+        ContextBudget budget,
+        List<ModelClient.ToolDefinition> toolDefinitions,
+        BooleanSupplier cancelled,
+        long loopStartNanos,
+        RunMetricsState runMetrics) {
+        List<ModelMessage> currentHistory = conversation.history();
+        Optional<ContextCompactor.Plan> maybePlan =
+            ContextCompactor.prepare(currentHistory, budget.recentBoundary(currentHistory));
+        if (maybePlan.isEmpty()) {
+            return CompactionOutcome.notCompactable();
+        }
+        ContextCompactor.Plan plan = maybePlan.get();
+        long tokensBefore =
+            budget.estimateTokens(conversation.systemPrompt(), currentHistory, toolDefinitions);
+        ModelClient.Request summaryRequest = plan.toRequest(budget.contextWindow());
+        long summaryStartNanos = System.nanoTime();
+        ModelCall call;
+        try {
+            // 摘要属于内部压缩步骤，不向实时正文流推送，也不改写面向用户的首字延迟。
+            call =
+                callModel(
+                    summaryRequest,
+                    RunStreamSink.NONE,
+                    cancelled,
+                    loopStartNanos,
+                    summaryStartNanos,
+                    new AtomicReference<>(),
+                    new AtomicReference<>());
+        } catch (RuntimeException exception) {
+            long elapsedNanos = System.nanoTime() - summaryStartNanos;
+            runMetrics.addModelNanos(elapsedNanos);
+            metrics.recordLlmCall(modelName(), "error", elapsedNanos, null);
+            throw exception;
+        }
+        long elapsedNanos = System.nanoTime() - summaryStartNanos;
+        runMetrics.addModelNanos(elapsedNanos);
+        if (call.failureCode() != null) {
+            metrics.recordLlmCall(
+                modelName(),
+                call.failureCode() == FailureCode.UPSTREAM_TIMEOUT ? "timeout" : "error",
+                elapsedNanos,
+                null);
+            String reason =
+                call.contextLengthExceeded()
+                    ? "上下文长度超出模型上限，压缩历史失败，请缩小问题范围后重试"
+                    : failureText(call.failureCode());
+            return CompactionOutcome.failed(
+                new Result(false, reason, round, runMetrics.snapshot(), call.failureCode()));
+        }
+        ModelClient.Reply reply = call.reply();
+        if (reply != null) {
+            runMetrics.addUsage(reply.usage());
+        }
+        if (stopped(cancelled)) {
+            metrics.recordLlmCall(
+                modelName(), "cancelled", elapsedNanos, reply == null ? null : reply.usage());
+            return CompactionOutcome.failed(cancelledResult(round, runMetrics));
+        }
+        String summaryText = reply == null || reply.message() == null ? null : reply.message().text();
+        if (summaryText == null || summaryText.isBlank()) {
+            metrics.recordLlmCall(
+                modelName(), "empty", elapsedNanos, reply == null ? null : reply.usage());
+            return CompactionOutcome.failed(
+                new Result(
+                    false,
+                    "上下文压缩未生成有效摘要，请缩小问题范围后重试",
+                    round,
+                    runMetrics.snapshot(),
+                    FailureCode.AGENT_FAILURE));
+        }
+        metrics.recordLlmCall(modelName(), "ok", elapsedNanos, reply.usage());
+        List<ModelMessage> compacted = plan.apply(summaryText);
+        conversation.replaceHistory(compacted);
+        budget.resetAnchor();
+        long tokensAfter =
+            budget.estimateTokens(conversation.systemPrompt(), compacted, toolDefinitions);
+        log.debug(
+            "context compacted runId={} round={} trigger={} tokensBefore={} tokensAfter={} window={}",
+            runId,
+            round,
+            trigger,
+            tokensBefore,
+            tokensAfter,
+            budget.contextWindow());
+        return CompactionOutcome.succeeded();
+    }
+
+    /**
+     * 主模型调用；当上游明确报上下文长度超限时尝试压缩旧历史并重试一次，不可压缩或再次失败则明确终止。
+     */
+    private MainModelOutcome callMainModelWithOverflowRecovery(
+        Long runId,
+        int round,
+        Conversation conversation,
+        ContextBudget budget,
+        List<ModelMessage> initialSentHistory,
+        List<ModelClient.ToolDefinition> toolDefinitions,
+        RunStreamSink sink,
+        BooleanSupplier cancelled,
+        long loopStartNanos,
+        RunMetricsState runMetrics,
+        AtomicReference<Long> roundFirstTokenMs) {
+        ModelCallAttempt first =
+            executeMainModelCall(
+                conversation.systemPrompt(),
+                initialSentHistory,
+                toolDefinitions,
+                sink,
+                cancelled,
+                loopStartNanos,
+                runMetrics,
+                roundFirstTokenMs);
+        ModelCall call = first.call();
+        if (call.failureCode() == null) {
+            return MainModelOutcome.succeeded(call.reply(), initialSentHistory, first.elapsedNanos());
+        }
+        metrics.recordLlmCall(
+            modelName(),
+            call.failureCode() == FailureCode.UPSTREAM_TIMEOUT ? "timeout" : "error",
+            first.elapsedNanos(),
+            null);
+        if (!call.contextLengthExceeded()) {
+            return MainModelOutcome.failed(
+                new Result(
+                    false,
+                    failureText(call.failureCode()),
+                    round,
+                    runMetrics.snapshot(),
+                    call.failureCode()));
+        }
+        if (stopped(cancelled)) {
+            return MainModelOutcome.failed(cancelledResult(round, runMetrics));
+        }
+        if (call.emitted()) {
+            return MainModelOutcome.failed(
+                new Result(
+                    false,
+                    "上下文长度超出模型上限，请缩小问题范围后重试",
+                    round,
+                    runMetrics.snapshot(),
+                    FailureCode.AGENT_FAILURE));
+        }
+        CompactionOutcome compaction =
+            compactHistory(
+                runId,
+                round,
+                "overflow",
+                conversation,
+                budget,
+                toolDefinitions,
+                cancelled,
+                loopStartNanos,
+                runMetrics);
+        if (compaction.terminalResult() != null) {
+            return MainModelOutcome.failed(compaction.terminalResult());
+        }
+        if (!compaction.compacted()) {
+            return MainModelOutcome.failed(
+                new Result(
+                    false,
+                    "上下文长度超出模型上限，且无可继续压缩的历史，请缩小问题范围后重试",
+                    round,
+                    runMetrics.snapshot(),
+                    FailureCode.AGENT_FAILURE));
+        }
+        List<ModelMessage> retriedHistory = conversation.history();
+        ModelCallAttempt retry =
+            executeMainModelCall(
+                conversation.systemPrompt(),
+                retriedHistory,
+                toolDefinitions,
+                sink,
+                cancelled,
+                loopStartNanos,
+                runMetrics,
+                roundFirstTokenMs);
+        ModelCall retryCall = retry.call();
+        if (retryCall.failureCode() != null) {
+            metrics.recordLlmCall(
+                modelName(),
+                retryCall.failureCode() == FailureCode.UPSTREAM_TIMEOUT ? "timeout" : "error",
+                retry.elapsedNanos(),
+                null);
+            String reason =
+                retryCall.contextLengthExceeded()
+                    ? "上下文长度超出模型上限，压缩历史并重试后仍超限，请缩小问题范围后重试"
+                    : failureText(retryCall.failureCode());
+            return MainModelOutcome.failed(
+                new Result(false, reason, round, runMetrics.snapshot(), retryCall.failureCode()));
+        }
+        return MainModelOutcome.succeeded(retryCall.reply(), retriedHistory, retry.elapsedNanos());
+    }
+
+    private ModelCallAttempt executeMainModelCall(
+        String systemPrompt,
+        List<ModelMessage> sentHistory,
+        List<ModelClient.ToolDefinition> toolDefinitions,
+        RunStreamSink sink,
+        BooleanSupplier cancelled,
+        long loopStartNanos,
+        RunMetricsState runMetrics,
+        AtomicReference<Long> roundFirstTokenMs) {
+        List<ModelMessage> messages = new ArrayList<>(sentHistory.size() + 1);
+        messages.add(new ModelMessage.SystemMessage(systemPrompt));
+        messages.addAll(sentHistory);
+        long modelStartNanos = System.nanoTime();
+        try {
+            ModelCall call =
+                callModel(
+                    new ModelClient.Request(messages, toolDefinitions),
+                    sink,
+                    cancelled,
+                    loopStartNanos,
+                    modelStartNanos,
+                    runMetrics.firstTokenMs,
+                    roundFirstTokenMs);
+            long elapsedNanos = System.nanoTime() - modelStartNanos;
+            runMetrics.addModelNanos(elapsedNanos);
+            return new ModelCallAttempt(call, elapsedNanos);
+        } catch (RuntimeException exception) {
+            long elapsedNanos = System.nanoTime() - modelStartNanos;
+            runMetrics.addModelNanos(elapsedNanos);
+            metrics.recordLlmCall(modelName(), "error", elapsedNanos, null);
+            throw exception;
+        }
+    }
+
+    private static Result cancelledResult(int rounds, RunMetricsState runMetrics) {
+        return new Result(false, "Agent 运行已取消", rounds, runMetrics.snapshot());
     }
 
     private long effectiveContextWindow() {
@@ -445,12 +656,15 @@ public class AgentLoop {
                     firstTokenMs,
                     roundFirstTokenMs,
                     emitted),
-                null);
+                null,
+                false,
+                emitted.get());
         } catch (RuntimeException exception) {
             FailureCode code = failureCode(exception);
             if (code == null) throw exception;
+            boolean overflow = isContextLengthExceeded(exception);
             if (!code.upstreamRetryable() || emitted.get() || stopped(cancelled)) {
-                return new ModelCall(null, code);
+                return new ModelCall(null, code, overflow, emitted.get());
             }
             try {
                 return new ModelCall(
@@ -463,11 +677,14 @@ public class AgentLoop {
                         firstTokenMs,
                         roundFirstTokenMs,
                         emitted),
-                    null);
+                    null,
+                    false,
+                    emitted.get());
             } catch (RuntimeException retryException) {
                 FailureCode retryCode = failureCode(retryException);
                 if (retryCode == null) throw retryException;
-                return new ModelCall(null, retryCode);
+                return new ModelCall(
+                    null, retryCode, isContextLengthExceeded(retryException), emitted.get());
             }
         }
     }
@@ -476,6 +693,11 @@ public class AgentLoop {
         if (exception instanceof ModelFailureException modelFailure) return modelFailure.code();
         if (exception instanceof ModelCallTimeoutException) return FailureCode.UPSTREAM_TIMEOUT;
         return null;
+    }
+
+    private static boolean isContextLengthExceeded(RuntimeException exception) {
+        return exception instanceof ModelFailureException modelFailure
+            && modelFailure.isContextLengthExceeded();
     }
 
     private static String failureText(FailureCode code) {
@@ -523,7 +745,73 @@ public class AgentLoop {
             .block();
     }
 
-    private record ModelCall(ModelClient.Reply reply, FailureCode failureCode) {}
+    private record ModelCall(
+        ModelClient.Reply reply,
+        FailureCode failureCode,
+        boolean contextLengthExceeded,
+        boolean emitted) {}
+
+    private record ModelCallAttempt(ModelCall call, long elapsedNanos) {}
+
+    private record MainModelOutcome(
+        ModelClient.Reply reply,
+        List<ModelMessage> sentHistory,
+        long elapsedNanos,
+        Result terminalResult) {
+        private static MainModelOutcome succeeded(
+            ModelClient.Reply reply, List<ModelMessage> sentHistory, long elapsedNanos) {
+            return new MainModelOutcome(reply, sentHistory, elapsedNanos, null);
+        }
+
+        private static MainModelOutcome failed(Result terminalResult) {
+            return new MainModelOutcome(null, List.of(), 0L, terminalResult);
+        }
+    }
+
+    private record CompactionOutcome(boolean compacted, Result terminalResult) {
+        private static CompactionOutcome succeeded() {
+            return new CompactionOutcome(true, null);
+        }
+
+        private static CompactionOutcome notCompactable() {
+            return new CompactionOutcome(false, null);
+        }
+
+        private static CompactionOutcome failed(Result terminalResult) {
+            return new CompactionOutcome(false, terminalResult);
+        }
+    }
+
+    private static final class RunMetricsState {
+        private final AtomicReference<Long> firstTokenMs = new AtomicReference<>();
+        private ModelClient.Usage totalUsage = ModelClient.Usage.ZERO;
+        private long modelTimeMs;
+        private long toolTimeMs;
+        private int totalToolCalls;
+        private int failedToolCalls;
+
+        private void addUsage(ModelClient.Usage usage) {
+            totalUsage = totalUsage.plus(usage);
+        }
+
+        private void addModelNanos(long elapsedNanos) {
+            modelTimeMs += Math.max(0L, elapsedNanos / 1_000_000L);
+        }
+
+        private void addToolMs(long elapsedMs) {
+            toolTimeMs += elapsedMs;
+        }
+
+        private void addTools(int total, int failed) {
+            totalToolCalls += total;
+            failedToolCalls += failed;
+        }
+
+        private Metrics snapshot() {
+            return AgentLoop.snapshot(
+                totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls);
+        }
+    }
 
     private static final class ModelCallTimeoutException extends RuntimeException {}
 

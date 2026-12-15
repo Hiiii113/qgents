@@ -669,6 +669,738 @@ class AgentLoopTest {
     }
 
     @Test
+    void doesNotCompactWhenPostFoldOccupancyDropsBelow90Percent() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String hugePayload = "f".repeat(8_000); // ~2000 tokens
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            int n = call.incrementAndGet();
+                            if (n == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 20, 0, 0)));
+                            }
+                            if (n <= 7) {
+                                // Round 7 reaches 9200 (>= 90%), but folding call-1 frees ~2000 tokens -> ~7200 (< 90%).
+                                long prompt = n == 7 ? 9_200L : 4_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            return reply("done");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "System Prompt",
+                        List.of(new ModelMessage.UserMessage("Initial task")),
+                        () -> callbacks(new BigAndSmallTools(hugePayload, "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.rounds()).isEqualTo(8);
+        // Only 8 main calls, zero extra summarization calls.
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(8)).stream(requests.capture(), any());
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .contains("folded");
+    }
+
+    @Test
+    void compactsImmediatelyWhenPostFoldOccupancyStillAtLeast90Percent() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        String largePayload = "r".repeat(600); // ~150 tokens: folding frees only ~135 tokens
+        String summaryBody =
+                """
+                ## Goal
+                Ship the refactor cleanly.
+                ## Constraints
+                Keep public API unchanged.
+                ## Progress
+                Inspected src/App.java and ran unit tests.
+                ## Key Decisions
+                Use token-based compaction.
+                ## Remaining Work
+                Finish final verification.
+                ## Critical Context
+                src/App.java line 42 verified.
+                """;
+        RecordingSink sink = new RecordingSink();
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            Consumer<String> delta = invocation.getArgument(1);
+                            if (req.tools().isEmpty()) {
+                                // Summary call: emit delta to verify it does NOT leak to RunStreamSink.
+                                delta.accept(summaryBody);
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(summaryBody, List.of(), null),
+                                                "stop",
+                                                new ModelClient.Usage(300, 90, 50, 0)));
+                            }
+                            int n = call.incrementAndGet();
+                            if (n <= 7) {
+                                // Round 7 prompt = 9400: even after folding call-1 (~135 tokens), occupancy stays >= 9000!
+                                long prompt = n == 7 ? 9_400L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        n == 1 ? "Checking src/App.java" : "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-" + n,
+                                                                        n == 1 ? "big" : "small",
+                                                                        "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 10, 0)));
+                            }
+                            delta.accept("final answer");
+                            return Mono.just(
+                                    new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage("final answer", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(1_200, 40, 200, 0)));
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        loop.conversation(
+                                "Main System Prompt Verbatim",
+                                List.of(new ModelMessage.UserMessage("Initial Background & Task Verbatim"))),
+                        () -> callbacks(new BigAndSmallTools(largePayload, "ok")),
+                        () -> false,
+                        AgentLoop.UpdateSource.NONE,
+                        sink);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("final answer");
+        assertThat(result.rounds()).isEqualTo(8);
+        assertThat(sink.rounds).isEqualTo(8);
+        assertThat(sink.deltas).containsExactly("final answer");
+        // Usage must include the summary call (300 prompt, 90 completion, 50 cached).
+        assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 6 + 9_400L + 300L + 1_200L);
+        assertThat(result.metrics().completionTokens()).isEqualTo(20L * 7 + 90L + 40L);
+        assertThat(result.metrics().cachedTokens()).isEqualTo(10L * 7 + 50L + 200L);
+
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        // 7 main rounds + 1 summary call + 1 post-compaction round 8 main call = 9 total calls.
+        verify(model, times(9)).stream(requests.capture(), any());
+
+        // Inspect summary request (index 7): independent English prompt, 6 required sections, empty tools.
+        ModelClient.Request summaryReq = requests.getAllValues().get(7);
+        assertThat(summaryReq.tools()).isEmpty();
+        String summarySystem = text(summaryReq.messages().get(0));
+        String summaryUser = text(summaryReq.messages().get(1));
+        assertThat(summarySystem)
+                .doesNotContain("Main System Prompt Verbatim")
+                .doesNotContainPattern("[\\u4e00-\\u9fff]")
+                .contains("Goal", "Constraints", "Progress", "Key Decisions", "Remaining Work", "Critical Context");
+        assertThat(summaryUser)
+                .contains("Initial Background & Task Verbatim")
+                .contains("Checking src/App.java")
+                .doesNotContain("call-2");
+
+        // Inspect round 8 main request (index 8): verbatim system + verbatim initial task + compacted summary + recent 6 rounds (2..7) with paired IDs.
+        List<ModelMessage> round8 = requests.getAllValues().get(8).messages();
+        assertThat(text(round8.get(0))).isEqualTo("Main System Prompt Verbatim");
+        assertThat(text(round8.get(1))).isEqualTo("Initial Background & Task Verbatim");
+        assertThat(round8.get(2)).isInstanceOf(ModelMessage.UserMessage.class);
+        assertThat(text(round8.get(2))).contains("Ship the refactor cleanly.", "src/App.java line 42 verified.");
+        // Round 1 was compacted away; rounds 2..7 remain verbatim with paired toolCalls & toolResponses.
+        assertThat(round8)
+                .filteredOn(ModelMessage.AssistantMessage.class::isInstance)
+                .map(ModelMessage.AssistantMessage.class::cast)
+                .hasSize(6)
+                .flatExtracting(ModelMessage.AssistantMessage::toolCalls)
+                .extracting(ModelMessage.ToolCall::id)
+                .containsExactly("call-2", "call-3", "call-4", "call-5", "call-6", "call-7");
+        for (int protectedRound = 2; protectedRound <= 7; protectedRound++) {
+            String expectedId = "call-" + protectedRound;
+            assertThat(response(round8, expectedId).responseData()).isEqualTo("ok");
+        }
+    }
+
+    @Test
+    void compactsImmediatelyInsideFourRoundFoldCooldownIntervalWhenOccupancyReaches90Percent() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(14);
+        String largePayload = "c".repeat(800);
+        AtomicInteger mainCall = new AtomicInteger();
+        AtomicInteger summaryCalls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                summaryCalls.incrementAndGet();
+                                return reply("## Goal\nContinue inside cooldown.");
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 7) {
+                                // Round 7 -> round 8 triggers fold at 85% (starts 4-round fold cooldown: rounds 9, 10, 11 blocked from folding).
+                                long prompt = n == 7 ? 8_500L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            if (n == 8) {
+                                // Round 8 finishes -> round 9 is INSIDE the 4-round fold cooldown (9 - 8 = 1 < 4),
+                                // yet occupancy hits 93% (9300 >= 9000): must compact immediately without waiting for round 12!
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(9_300L, 20, 0, 0)));
+                            }
+                            return reply("done after cooldown compaction");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "System",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools(largePayload, "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("done after cooldown compaction");
+        assertThat(result.rounds()).isEqualTo(9);
+        assertThat(summaryCalls.get()).isEqualTo(1);
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        // 8 main calls + 1 summary call + 1 round-9 main call = 10 calls.
+        verify(model, times(10)).stream(requests.capture(), any());
+        // Round 8 folded call-1 (did not compact).
+        assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
+                .contains("folded");
+        // Round 9 compacted rounds 1..2 despite being inside the 4-round fold cooldown, preserving recent 6 rounds (3..8).
+        List<ModelMessage> round9 = requests.getAllValues().get(9).messages();
+        assertThat(text(round9.get(2))).contains("Continue inside cooldown.");
+        assertThat(round9).filteredOn(ModelMessage.AssistantMessage.class::isInstance).hasSize(6);
+        assertThat(response(round9, "call-3").responseData()).isEqualTo(largePayload);
+        assertThat(response(round9, "call-8").responseData()).isEqualTo(largePayload);
+    }
+
+    @Test
+    void doesNotCallSummarizerAt90PercentWhenNoCompactableHistoryExistsOutsideRecentSixRounds() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(10);
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            assertThat(req.tools()).as("summarizer must not be called").isNotEmpty();
+                            int n = call.incrementAndGet();
+                            if (n <= 6) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(9_500L, 20, 0, 0)));
+                            }
+                            return reply("done within 6 rounds");
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "System",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("done within 6 rounds");
+        verify(model, times(7)).stream(any(), any());
+    }
+
+    @Test
+    void repeatedCompactionMergesPreviousSummaryWithNewlyAgedHistoryWithoutStackingSummaries() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(14);
+        AtomicInteger mainCall = new AtomicInteger();
+        AtomicInteger summaryCall = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                int s = summaryCall.incrementAndGet();
+                                return reply(
+                                        s == 1
+                                                ? "## Goal\nFirst summary goal\n## Progress\nStep 1 done."
+                                                : "## Goal\nMerged goal\n## Progress\nSteps 1 and 2 done + appended requirement.");
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 8) {
+                                // Round 7 -> round 8 compacts round 1; round 8 -> round 9 compacts summary1 + round 2 + appended mention!
+                                long prompt = (n == 7 || n == 8) ? 9_500L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "Assistant note round " + n,
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                            }
+                            return reply("finished after two compactions");
+                        });
+        AgentLoop.UpdateSource updates =
+                new AgentLoop.UpdateSource() {
+                    private boolean sent;
+
+                    public List<ModelMessage> drain() {
+                        // Deliver an appended requirement right before round 3 (so it sits between round 2 and round 3).
+                        if (!sent && mainCall.get() == 2) {
+                            sent = true;
+                            return List.of(
+                                    new ModelMessage.UserMessage(
+                                            "Appended mention: preserve backwards-compatible CLI flags."));
+                        }
+                        return List.of();
+                    }
+
+                    public List<ModelMessage> awaitNext() {
+                        return List.of();
+                    }
+                };
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        loop.conversation("Sys", List.of(new ModelMessage.UserMessage("Initial Task"))),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false,
+                        updates);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("finished after two compactions");
+        assertThat(summaryCall.get()).isEqualTo(2);
+
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        // 7 main + summary1 + round8 main + summary2 + round9 main = 11 calls.
+        verify(model, times(11)).stream(requests.capture(), any());
+
+        // Second summary request (index 9) must include previous summary AND newly aged round 2 + appended mention.
+        ModelClient.Request secondSummaryReq = requests.getAllValues().get(9);
+        assertThat(secondSummaryReq.tools()).isEmpty();
+        String secondSummaryInput = text(secondSummaryReq.messages().get(1));
+        assertThat(secondSummaryInput)
+                .contains("<previous_summary>")
+                .contains("First summary goal")
+                .contains("<newly_aged_history>")
+                .contains("Assistant note round 2")
+                .contains("preserve backwards-compatible CLI flags.");
+
+        // Round 9 main request (index 10) must have exactly ONE compacted summary (never stacked) + recent 6 rounds (3..8).
+        List<ModelMessage> round9 = requests.getAllValues().get(10).messages();
+        assertThat(text(round9.get(0))).isEqualTo("Sys");
+        assertThat(text(round9.get(1))).isEqualTo("Initial Task");
+        assertThat(round9)
+                .filteredOn(m -> text(m).contains("<compacted_history>"))
+                .hasSize(1);
+        assertThat(text(round9.get(2)))
+                .contains("Merged goal")
+                .doesNotContain("First summary goal");
+        assertThat(round9)
+                .filteredOn(ModelMessage.AssistantMessage.class::isInstance)
+                .map(ModelMessage.AssistantMessage.class::cast)
+                .flatExtracting(ModelMessage.AssistantMessage::toolCalls)
+                .extracting(ModelMessage.ToolCall::id)
+                .containsExactly("call-3", "call-4", "call-5", "call-6", "call-7", "call-8");
+    }
+
+    @Test
+    void cancellationDuringCompactionStopsRunCleanlyAndPreservesAccumulatedUsage() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(12);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicInteger mainCall = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                cancelled.set(true);
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage("partial summary", List.of(), null),
+                                                "stop",
+                                                new ModelClient.Usage(250, 30, 0, 0)));
+                            }
+                            int n = mainCall.incrementAndGet();
+                            long prompt = n == 7 ? 9_500L : 2_000L;
+                            return Mono.just(
+                                    new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 10, 0, 0)));
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Sys",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        cancelled::get);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.text()).contains("取消");
+        assertThat(result.failureCode()).isNull();
+        assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 6 + 9_500L + 250L);
+        assertThat(result.metrics().completionTokens()).isEqualTo(10L * 7 + 30L);
+        // Stopped during round 8 compaction before round 8 main model call.
+        verify(model, times(8)).stream(any(), any());
+    }
+
+    @Test
+    void subagentCompletionAfterCompactionContinuesAndUsesCompactedContext() {
+        when(model.contextWindow()).thenReturn(10_000L);
+        AgentLoop loop = loop(14);
+        AtomicInteger mainCall = new AtomicInteger();
+        AtomicBoolean subagentDelivered = new AtomicBoolean();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                return reply("## Goal\nWait for subagent and combine results.");
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 7) {
+                                long prompt = n == 7 ? 9_500L : 2_000L;
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(prompt, 10, 0, 0)));
+                            }
+                            if (n == 8) {
+                                return reply("Waiting on child agent...");
+                            }
+                            return reply("Combined final answer with subagent result.");
+                        });
+        AgentLoop.UpdateSource updates =
+                new AgentLoop.UpdateSource() {
+                    public List<ModelMessage> drain() {
+                        return List.of();
+                    }
+
+                    public List<ModelMessage> awaitNext() {
+                        if (mainCall.get() == 8 && subagentDelivered.compareAndSet(false, true)) {
+                            return List.of(
+                                    new ModelMessage.UserMessage(
+                                            "<subagent_update>Child finished: found fix in Foo.java</subagent_update>"));
+                        }
+                        return List.of();
+                    }
+                };
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        loop.conversation("Sys", List.of(new ModelMessage.UserMessage("Task"))),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false,
+                        updates);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("Combined final answer with subagent result.");
+        assertThat(result.rounds()).isEqualTo(9);
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        verify(model, times(10)).stream(requests.capture(), any());
+        List<ModelMessage> round9 = requests.getAllValues().get(9).messages();
+        assertThat(round9)
+                .anySatisfy(m -> assertThat(text(m)).contains("Wait for subagent and combine results."))
+                .anySatisfy(m -> assertThat(text(m)).contains("Child finished: found fix in Foo.java"));
+    }
+
+    @Test
+    void contextLengthExceededCompactsAndRetriesOnceThenSucceeds() {
+        when(model.contextWindow()).thenReturn(100_000L);
+        AgentLoop loop = loop(12);
+        RecordingSink sink = new RecordingSink();
+        AtomicInteger mainCall = new AtomicInteger();
+        AtomicInteger summaryCalls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                summaryCalls.incrementAndGet();
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "## Goal\nRecovered from overflow.", List.of(), null),
+                                                "stop",
+                                                new ModelClient.Usage(400, 80, 0, 0)));
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 7) {
+                                // Stay well below 80% so no proactive fold/compaction happens.
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "Step " + n,
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                            }
+                            if (n == 8) {
+                                return Mono.error(
+                                        ModelFailureException.contextLengthExceeded(
+                                                new IllegalStateException("maximum context length")));
+                            }
+                            return Mono.just(
+                                    new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "Recovered answer", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(1_500, 50, 0, 0)));
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        loop.conversation("Sys", List.of(new ModelMessage.UserMessage("Initial task"))),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false,
+                        AgentLoop.UpdateSource.NONE,
+                        sink);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("Recovered answer");
+        assertThat(result.rounds()).isEqualTo(8);
+        assertThat(sink.rounds).isEqualTo(8);
+        assertThat(summaryCalls.get()).isEqualTo(1);
+        assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 7 + 400L + 1_500L);
+        assertThat(result.metrics().completionTokens()).isEqualTo(10L * 7 + 80L + 50L);
+
+        ArgumentCaptor<ModelClient.Request> requests =
+                ArgumentCaptor.forClass(ModelClient.Request.class);
+        // 7 rounds + overflowing round 8 + 1 summary + 1 retried round 8 = 10 calls.
+        verify(model, times(10)).stream(requests.capture(), any());
+        List<ModelMessage> retried = requests.getAllValues().get(9).messages();
+        assertThat(text(retried.get(0))).isEqualTo("Sys");
+        assertThat(text(retried.get(1))).isEqualTo("Initial task");
+        assertThat(text(retried.get(2))).contains("Recovered from overflow.");
+        assertThat(retried)
+                .filteredOn(ModelMessage.AssistantMessage.class::isInstance)
+                .map(ModelMessage.AssistantMessage.class::cast)
+                .flatExtracting(ModelMessage.AssistantMessage::toolCalls)
+                .extracting(ModelMessage.ToolCall::id)
+                .containsExactly("call-2", "call-3", "call-4", "call-5", "call-6", "call-7");
+    }
+
+    @Test
+    void contextLengthExceededFailsCleanlyWhenNoCompactableHistoryExists() {
+        AgentLoop loop = loop(5);
+        when(model.stream(any(), any()))
+                .thenReturn(
+                        Mono.error(
+                                ModelFailureException.contextLengthExceeded(
+                                        new IllegalStateException("maximum context length"))));
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Sys",
+                        List.of(new ModelMessage.UserMessage("Oversized first prompt")),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(result.text()).contains("上下文", "上限");
+        assertThat(result.rounds()).isEqualTo(1);
+        verify(model, times(1)).stream(any(), any());
+    }
+
+    @Test
+    void contextLengthExceededRetriesOnlyOnceAndFailsCleanlyWhenRetryAlsoOverflows() {
+        when(model.contextWindow()).thenReturn(100_000L);
+        AgentLoop loop = loop(12);
+        AtomicInteger mainCall = new AtomicInteger();
+        AtomicInteger summaryCalls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                summaryCalls.incrementAndGet();
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "## Goal\nStill too big.", List.of(), null),
+                                                "stop",
+                                                new ModelClient.Usage(300, 60, 0, 0)));
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 7) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                            }
+                            return Mono.error(
+                                    ModelFailureException.contextLengthExceeded(
+                                            new IllegalStateException("still too long")));
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Sys",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(result.text()).contains("上下文", "重试");
+        assertThat(result.rounds()).isEqualTo(8);
+        assertThat(summaryCalls.get()).isEqualTo(1);
+        assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 7 + 300L);
+        // 7 rounds + initial overflow + 1 summary + 1 retried overflow = 10 calls (no infinite loop!).
+        verify(model, times(10)).stream(any(), any());
+    }
+
+    @Test
+    void contextLengthExceededFailsCleanlyWhenCompactionItselfFails() {
+        when(model.contextWindow()).thenReturn(100_000L);
+        AgentLoop loop = loop(12);
+        AtomicInteger mainCall = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            if (req.tools().isEmpty()) {
+                                return reply("   ");
+                            }
+                            int n = mainCall.incrementAndGet();
+                            if (n <= 7) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                            }
+                            return Mono.error(
+                                    ModelFailureException.contextLengthExceeded(
+                                            new IllegalStateException("maximum context length")));
+                        });
+
+        AgentLoop.Result result =
+                loop.run(
+                        TestIds.next(),
+                        "Sys",
+                        List.of(new ModelMessage.UserMessage("Task")),
+                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                        () -> false);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
+        assertThat(result.text()).contains("摘要");
+        assertThat(result.rounds()).isEqualTo(8);
+        // 7 rounds + overflow + 1 failed summary = 9 calls, no retry!
+        verify(model, times(9)).stream(any(), any());
+    }
+
+    @Test
+    void normalNonContextLengthErrorDoesNotTriggerCompaction() {
+        when(model.contextWindow()).thenReturn(100_000L);
+        AgentLoop loop = loop(12);
+        AtomicInteger call = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            assertThat(req.tools())
+                                    .as("normal error must never trigger compaction")
+                                    .isNotEmpty();
+                            int n = call.incrementAndGet();
+                            if (n <= 7) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                            }
+                            return Mono.error(new IllegalStateException("HTTP 400 invalid argument"));
+                        });
+
+        Throwable thrown =
+                catchThrowable(
+                        () ->
+                                loop.run(
+                                        TestIds.next(),
+                                        "Sys",
+                                        List.of(new ModelMessage.UserMessage("Task")),
+                                        () -> callbacks(new BigAndSmallTools("x", "ok")),
+                                        () -> false));
+
+        assertThat(thrown).isInstanceOf(LoopFailure.class).hasMessage("HTTP 400 invalid argument");
+        assertThat(((LoopFailure) thrown).snapshot().metrics().promptTokens()).isEqualTo(14_000L);
+        verify(model, times(8)).stream(any(), any());
+    }
+
+    @Test
     void completionNoticeDrainedAtFinalBoundaryIsSentBackToModel() {
         AgentLoop loop = loop(4);
         when(model.stream(any(), any())).thenReturn(reply("仍有工作"), reply("已汇总"));
