@@ -41,7 +41,6 @@ class ActivateSkillToolTest {
                 .thenReturn(skill(skillId, "database-migration", rawBody));
 
         ToolCallback callback = activateSkillCallback();
-        assertThat(callback.structured()).isTrue();
         assertThat(callback.description())
                 .doesNotContain("5", "预算", "激活", "Skill 目录")
                 .containsIgnoringCase("skill");

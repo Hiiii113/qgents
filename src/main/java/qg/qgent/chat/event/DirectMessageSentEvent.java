@@ -10,9 +10,4 @@ public record DirectMessageSentEvent(
     Long conversationId,
     Long messageId,
     Long agentId,
-    Long sequenceNo) {
-    public DirectMessageSentEvent(
-        Long actor, Long projectId, Long conversationId, Long messageId, Long agentId) {
-        this(actor, projectId, conversationId, messageId, agentId, null);
-    }
-}
+    Long sequenceNo) {}

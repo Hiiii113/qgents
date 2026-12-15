@@ -62,7 +62,6 @@ class GitHubToolsTest {
             .extracting(ToolCallback::name)
             .containsExactlyInAnyOrder("github_list_repositories", "github_request", "github_git");
         for (ToolCallback cb : registry.callbacks()) {
-            assertThat(cb.structured()).isTrue();
             assertThat(cb.description()).isNotBlank().doesNotContain("仅列出", "调用全部", "在工作区执行");
         }
         var callback = registry.callbacks().stream()
@@ -475,13 +474,21 @@ class GitHubToolsTest {
     @Test
     void importAccessAndConfigurationFailuresAreExplicit() {
         when(repositories.repositoryToken(1L, 2L, "owner/repo"))
-            .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "REPOSITORY_NOT_IMPORTED", "Repository is not imported"));
-        assertThat(tools.request("GET", "/repos/owner/repo/pulls", null).errorCode()).isEqualTo("REPOSITORY_NOT_IMPORTED");
+            .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "REPOSITORY_NOT_IMPORTED", "请先将目标仓库导入当前项目"));
+        ToolOutput notImported = tools.request("GET", "/repos/owner/repo/pulls", null);
+        assertThat(notImported.errorCode()).isEqualTo("REPOSITORY_NOT_IMPORTED");
+        assertThat(notImported.text())
+            .contains("Repository is not imported")
+            .doesNotContain("仓库");
         assertThat(tools.git(List.of("fetch"), ".", "owner/repo").errorCode()).isEqualTo("REPOSITORY_NOT_IMPORTED");
 
         when(repositories.catalog(1L, 2L))
-            .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "Project not found"));
-        assertThat(tools.listRepositories(null, null).errorCode()).isEqualTo("PROJECT_ACCESS_DENIED");
+            .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或不可见"));
+        ToolOutput denied = tools.listRepositories(null, null);
+        assertThat(denied.errorCode()).isEqualTo("PROJECT_ACCESS_DENIED");
+        assertThat(denied.text())
+            .contains("Project does not exist or is not accessible")
+            .doesNotContain("项目");
 
         doThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "GITHUB_APP_NOT_CONFIGURED", "Not configured"))
             .when(repositories).repositoryToken(1L, 2L, "owner/repo");

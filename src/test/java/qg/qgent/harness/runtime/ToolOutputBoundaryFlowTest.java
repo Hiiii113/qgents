@@ -66,6 +66,7 @@ import qg.qgent.harness.mapper.AgentPlanMapper;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.metrics.HarnessMetrics;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
@@ -124,14 +125,14 @@ class ToolOutputBoundaryFlowTest {
                     "{\"steps\":[{\"content\":\"核对输出边界\",\"status\":\"in_progress\"}]}");
                 case 3 -> toolCall("c-read-ok", "read_file", "{\"path\":\"src/App.java\"}");
                 case 4 -> toolCall("c-read-err", "read_file", "{\"path\":\"missing.java\"}");
-                case 5 -> toolCall("c-legacy-ok", "legacy_probe", "{\"mode\":\"ok\"}");
-                case 6 -> toolCall("c-legacy-err", "legacy_probe", "{\"mode\":\"fail\"}");
+                case 5 -> toolCall("c-mcp-ok", "mcp_probe", "{\"mode\":\"ok\"}");
+                case 6 -> toolCall("c-mcp-err", "mcp_probe", "{\"mode\":\"fail\"}");
                 default -> reply("全部核对完成");
             };
         });
 
         AgentChatService.Outcome outcome =
-            fx.chatService.runTask(fx.topicTask(), "核对记忆、计划、文件工具与未迁移工具");
+            fx.chatService.runTask(fx.topicTask(), "核对记忆、计划、文件工具与外部 MCP 工具");
 
         assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
 
@@ -146,10 +147,10 @@ class ToolOutputBoundaryFlowTest {
         assertThat(readErrResponse)
             .isEqualTo("Error [TOOL_PATH_INVALID]: File not found")
             .doesNotContain("\"ok\"");
-        String legacyOkResponse = lastToolResponse(requests.get(5));
-        assertThat(legacyOkResponse).contains("\"ok\":true", "probe");
-        String legacyErrResponse = lastToolResponse(requests.get(6));
-        assertThat(legacyErrResponse).contains("\"ok\":false", "LEGACY_FAIL");
+        String mcpOkResponse = lastToolResponse(requests.get(5));
+        assertThat(mcpOkResponse).isEqualTo("probe ok");
+        String mcpErrResponse = lastToolResponse(requests.get(6));
+        assertThat(mcpErrResponse).isEqualTo("Error [MCP_PROBE_FAIL]: probe failed");
 
         // Compare recorded agent_run_tools rows:
         assertThat(fx.toolRows)
@@ -159,8 +160,8 @@ class ToolOutputBoundaryFlowTest {
                 org.assertj.core.groups.Tuple.tuple("c-plan", "ok", null),
                 org.assertj.core.groups.Tuple.tuple("c-read-ok", "ok", null),
                 org.assertj.core.groups.Tuple.tuple("c-read-err", "failed", "TOOL_PATH_INVALID"),
-                org.assertj.core.groups.Tuple.tuple("c-legacy-ok", "ok", null),
-                org.assertj.core.groups.Tuple.tuple("c-legacy-err", "failed", "LEGACY_FAIL"));
+                org.assertj.core.groups.Tuple.tuple("c-mcp-ok", "ok", null),
+                org.assertj.core.groups.Tuple.tuple("c-mcp-err", "failed", "MCP_PROBE_FAIL"));
 
         // Verify DB-recovered active snapshot keeps plan adoption & step statuses intact.
         AgentRunEntity root = fx.runStore.get(outcome.runId());
@@ -185,6 +186,10 @@ class ToolOutputBoundaryFlowTest {
         Fixture fx = new Fixture(tempDir, childExecutor, false);
         doThrow(new ApiException(HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限"))
             .when(fx.access).requireProjectAdmin(fx.projectId, fx.actorId);
+        when(fx.workspaceService.require(fx.projectId, 9999L))
+            .thenThrow(new IllegalArgumentException("工作区不存在"));
+        when(fx.attachments.previewMetadata(fx.actorId, fx.projectId, 404L))
+            .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "ATTACHMENT_NOT_FOUND", "附件不存在或无权访问"));
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
@@ -198,6 +203,8 @@ class ToolOutputBoundaryFlowTest {
                     "{\"text\":\"hi\",\"mentions\":[{\"type\":\"USER\",\"id\":\"999999\"}]}");
                 case 3 -> toolCall("c-msgid", "read_chat_message", "{\"messageId\":\"abc\"}");
                 case 4 -> toolCall("c-unknown", "no_such_tool", "{}");
+                case 5 -> toolCall("c-ws", "use_workspace", "{\"workspaceId\":\"9999\"}");
+                case 6 -> toolCall("c-att", "read_attachment", "{\"attachmentId\":\"404\"}");
                 default -> reply("已处理失败场景");
             };
         });
@@ -207,8 +214,8 @@ class ToolOutputBoundaryFlowTest {
 
         assertThat(topicOutcome.status()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(lastToolResponse(requests.get(1)))
-            .startsWith("Error [PROJECT_ADMIN_REQUIRED]:")
-            .doesNotContain("\"ok\"");
+            .isEqualTo("Error [PROJECT_ADMIN_REQUIRED]: Project admin permission is required")
+            .doesNotContain("\"ok\"", "权限");
         assertThat(lastToolResponse(requests.get(2)))
             .startsWith("Error [MENTION_NOT_IN_TOPIC]:")
             .doesNotContain("\"ok\"");
@@ -217,6 +224,12 @@ class ToolOutputBoundaryFlowTest {
             .doesNotContain("\"ok\"");
         assertThat(lastToolResponse(requests.get(4)))
             .isEqualTo("Error [TOOL_NOT_FOUND]: Unknown tool: no_such_tool");
+        assertThat(lastToolResponse(requests.get(5)))
+            .isEqualTo("Error [WORKSPACE_NOT_FOUND]: Workspace does not exist")
+            .doesNotContain("工作区");
+        assertThat(lastToolResponse(requests.get(6)))
+            .isEqualTo("Error [ATTACHMENT_NOT_FOUND]: Attachment does not exist or is not accessible")
+            .doesNotContain("附件");
 
         assertThat(fx.toolRows)
             .extracting(AgentRunToolEntity::getToolCallId, AgentRunToolEntity::getState, AgentRunToolEntity::getErrorCode)
@@ -224,7 +237,9 @@ class ToolOutputBoundaryFlowTest {
                 org.assertj.core.groups.Tuple.tuple("c-unauth", "failed", "PROJECT_ADMIN_REQUIRED"),
                 org.assertj.core.groups.Tuple.tuple("c-mention", "failed", "MENTION_NOT_IN_TOPIC"),
                 org.assertj.core.groups.Tuple.tuple("c-msgid", "failed", "MESSAGE_ID_INVALID"),
-                org.assertj.core.groups.Tuple.tuple("c-unknown", "failed", "TOOL_NOT_FOUND"));
+                org.assertj.core.groups.Tuple.tuple("c-unknown", "failed", "TOOL_NOT_FOUND"),
+                org.assertj.core.groups.Tuple.tuple("c-ws", "failed", "WORKSPACE_NOT_FOUND"),
+                org.assertj.core.groups.Tuple.tuple("c-att", "failed", "ATTACHMENT_NOT_FOUND"));
 
         // Direct chat rejects topic memory read and records MEMORY_TOPIC_REQUIRED.
         fx.toolRows.clear();
@@ -414,6 +429,7 @@ class ToolOutputBoundaryFlowTest {
         final TopicService topics = mock(TopicService.class);
         final ChatHistoryService history = mock(ChatHistoryService.class);
         final AttachmentService attachments = mock(AttachmentService.class);
+        final WorkspaceService workspaceService = mock(WorkspaceService.class);
         final ProjectMemoryService projectMemory;
         final AgentStreamService streams;
         final AgentChatService chatService;
@@ -550,7 +566,6 @@ class ToolOutputBoundaryFlowTest {
             WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
             when(workspaceMapper.selectById(defaultWorkspaceId)).thenReturn(defaultWs);
             when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of(defaultWs));
-            WorkspaceService workspaceService = mock(WorkspaceService.class);
             when(workspaceService.defaultWorkspace(projectId)).thenReturn(defaultWs);
             when(workspaceService.require(projectId, defaultWorkspaceId)).thenReturn(defaultWs);
 
@@ -609,12 +624,24 @@ class ToolOutputBoundaryFlowTest {
                 return null;
             }).when(runService).finishRoot(any(), any(), any(), anyInt());
 
+            when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
             when(history.recentMessages(any(), any(), any(), anyInt())).thenReturn(List.of());
             SkillService skills = mock(SkillService.class);
             when(skills.publishedCatalog(any(), any())).thenReturn(List.of());
 
+            WorkspaceRepositoryService repoService = mock(WorkspaceRepositoryService.class);
             BriefingService briefing =
-                new BriefingService(topics, history, skills, projectMemory, topicMemory, agentMemory, planService);
+                new BriefingService(
+                    topics,
+                    history,
+                    skills,
+                    projectMemory,
+                    topicMemory,
+                    agentMemory,
+                    planService,
+                    workspaceService,
+                    repoService,
+                    java.time.Clock.systemUTC());
 
             // Migrated plain-text ToolOutput coding tool (CodingTools -> SandboxFiles)
             SandboxFiles files = mock(SandboxFiles.class);
@@ -623,26 +650,25 @@ class ToolOutputBoundaryFlowTest {
             when(files.readFile(eq(defaultWorkspaceId), eq("missing.java"), anyInt(), anyInt(), anyInt()))
                 .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
 
-            // Synthetic unmigrated legacy JSON ToolCallback to verify backward compatibility
             McpToolCallbacks mcp = mock(McpToolCallbacks.class);
-            ToolCallback legacyProbe =
-                new ToolCallback(
-                    "legacy_probe",
-                    "Legacy JSON probe",
+            ToolCallback mcpProbe =
+                ToolCallback.of(
+                    "mcp_probe",
+                    "MCP probe",
                     "{}",
                     false,
                     args ->
                         args.contains("fail")
-                            ? "{\"ok\":false,\"errorCode\":\"LEGACY_FAIL\",\"error\":\"failed\"}"
-                            : "{\"ok\":true,\"data\":\"probe\"}");
-            when(mcp.forRun(any(), any(), any())).thenReturn(List.of(legacyProbe));
+                            ? ToolOutput.error("MCP_PROBE_FAIL", "probe failed")
+                            : ToolOutput.ok("probe ok"));
+            when(mcp.forRun(any(), any(), any())).thenReturn(List.of(mcpProbe));
 
             this.chatService =
                 new AgentChatService(
                     new GitHubCapability(mock(SandboxCommands.class), mock(GitHubRepositoryService.class)),
                     mock(SandboxCommands.class),
                     workspaceService,
-                    mock(WorkspaceRepositoryService.class),
+                    repoService,
                     new AgentLoop(model, json, 10, 4, Duration.ofSeconds(15)),
                     json,
                     briefing,
@@ -668,11 +694,11 @@ class ToolOutputBoundaryFlowTest {
         }
 
         AgentChatService.TaskRun topicTask() {
-            return new AgentChatService.TaskRun(agentId, projectId, topicId, actorId, null, false);
+            return AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, false);
         }
 
         AgentChatService.TaskRun directTask() {
-            return new AgentChatService.TaskRun(agentId, projectId, directId, actorId, null, true);
+            return AgentChatService.TaskRun.forTask(agentId, projectId, directId, actorId, true);
         }
     }
 }

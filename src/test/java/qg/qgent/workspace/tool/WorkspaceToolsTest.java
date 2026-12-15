@@ -229,10 +229,11 @@ class WorkspaceToolsTest {
         assertThat(result.text())
                 .contains(
                         "WORKSPACE_ENVIRONMENT_FAILED",
-                        "无法启动沙箱",
+                        "Workspace operation failed",
                         "Workspace 21 (created, not selected)",
                         "repo 42",
-                        "state=NOT_STARTED");
+                        "state=NOT_STARTED")
+                .doesNotContain("无法启动沙箱");
         verifyNoInteractions(repositories);
         verify(session, never()).select(anyLong());
     }
@@ -309,6 +310,28 @@ class WorkspaceToolsTest {
         assertThat(emptyResult.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(emptyResult.text())
                 .contains("Selected workspace 13 (default).", "Prepared repositories: none");
+    }
+
+    @Test
+    void chineseWorkspaceServiceExceptionsNeverLeakRawChineseToModel() {
+        when(workspaces.require(7L, 99L)).thenThrow(new IllegalArgumentException("工作区不存在"));
+        assertThatThrownBy(() -> tools.useWorkspace("99"))
+                .isInstanceOf(qg.qgent.common.web.ApiException.class)
+                .satisfies(err -> {
+                    var api = (qg.qgent.common.web.ApiException) err;
+                    assertThat(api.code()).isEqualTo("WORKSPACE_NOT_FOUND");
+                    assertThat(api.getMessage()).isEqualTo("Workspace does not exist");
+                });
+
+        var current = workspace(11L, true);
+        when(workspaces.require(7L, 11L)).thenReturn(current);
+        when(session.ensure(11L)).thenThrow(new IllegalStateException("沙箱初始化失败"));
+        ToolOutput failed = tools.prepareWorkspace("11", false, null, specs(repository("42")));
+        assertThat(failed.isFailed()).isTrue();
+        assertThat(failed.errorCode()).isEqualTo("WORKSPACE_ENVIRONMENT_FAILED");
+        assertThat(failed.text())
+                .contains("Workspace operation failed")
+                .doesNotContain("沙箱");
     }
 
     private static List<WorkspaceTools.RepositorySpec> specs(

@@ -12,11 +12,12 @@ import java.util.List;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import qg.qgent.harness.entity.RunStatus;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.runtime.AgentLoop;
 import qg.qgent.harness.tool.ToolCallback;
-import qg.qgent.harness.tool.ToolResult;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.support.TestIds;
 import reactor.core.publisher.Mono;
 
@@ -28,6 +29,7 @@ class HarnessMetricsTest {
         HarnessMetrics metrics = new HarnessMetrics(registry);
         ModelClient model = mock(ModelClient.class);
         when(model.modelName()).thenReturn("deepseek-chat");
+        when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
 
         ModelClient.Reply toolRound =
             new ModelClient.Reply(
@@ -58,19 +60,13 @@ class HarnessMetricsTest {
         ObjectMapper json = new ObjectMapper();
         List<ToolCallback> tools =
             List.of(
-                new ToolCallback("mcp_1a_search_abcdef123456", "mcp", "{}", false, args -> "{\"ok\":true}"),
-                new ToolCallback(
+                ToolCallback.of("mcp_1a_search_abcdef123456", "mcp", "{}", false, args -> ToolOutput.ok("ok")),
+                ToolCallback.of(
                     "read_file",
                     "read",
                     "{}",
                     false,
-                    args -> {
-                        try {
-                            return json.writeValueAsString(ToolResult.error("NOT_FOUND", "missing"));
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
-                        }
-                    }));
+                    args -> ToolOutput.error("NOT_FOUND", "missing")));
 
         AgentLoop loop = new AgentLoop(model, json, metrics, 5, 4, Duration.ofSeconds(30));
         AgentLoop.Result result =
@@ -110,6 +106,7 @@ class HarnessMetricsTest {
         HarnessMetrics metrics = new HarnessMetrics(registry);
         ModelClient model = mock(ModelClient.class);
         when(model.modelName()).thenReturn("deepseek-chat");
+        when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
         when(model.stream(any(), any()))
             .thenReturn(Mono.never())
             .thenReturn(Mono.never())

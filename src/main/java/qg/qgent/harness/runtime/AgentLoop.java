@@ -8,7 +8,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.metrics.HarnessMetrics;
-import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
@@ -35,8 +34,10 @@ public class AgentLoop {
     // 截断的工具调用参数不完整，执行只会得到误导性错误；先让模型自己缩小一步再重试。
     private static final int MAX_TRUNCATION_RECOVERIES = 2;
     private static final String TRUNCATION_RECOVERY_GUIDE =
-        "Your previous response was truncated at max_tokens, so its incomplete tool calls were discarded and not executed. "
-            + "Split large edits or outputs into smaller steps and retry (for example, break edit_file changes into smaller edits instead of writing an entire large file in one call).";
+        "<recovery_notice source=\"runtime\">\n"
+            + "Your previous response was truncated at max_tokens, so its incomplete tool calls were discarded and not executed. "
+            + "Split large edits or outputs into smaller steps and retry (for example, break edit_file changes into smaller edits instead of writing an entire large file in one call).\n"
+            + "</recovery_notice>";
     // 部分正文仍要交付，但必须让用户知道回答被输出上限截断了。
     static final String TRUNCATED_TEXT_MARKER = "\n\n…（本次回复因输出长度上限被截断，内容可能不完整）";
     private final ModelClient model;
@@ -72,7 +73,7 @@ public class AgentLoop {
         @Value("${app.agent.model-call-timeout:5m}") Duration modelCallTimeout) {
         this.model = model;
         this.metrics = metrics;
-        this.toolCalls = new ToolCallExecutor(json, maxParallelToolCalls, metrics);
+        this.toolCalls = new ToolCallExecutor(maxParallelToolCalls, metrics);
         if (maxRounds < 1) throw new IllegalArgumentException("max-rounds 必须大于 0");
         if (modelCallTimeout.isZero() || modelCallTimeout.isNegative())
             throw new IllegalArgumentException("model-call-timeout 必须大于 0");
@@ -147,7 +148,7 @@ public class AgentLoop {
         int truncationRecoveries = 0;
         int currentRound = 0;
         // 折叠间隔与用量锚点状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
-        ContextBudget budget = new ContextBudget(effectiveContextWindow());
+        ContextBudget budget = new ContextBudget(model.contextWindow());
         try {
             for (int round = 1; round <= maxRounds; round++) {
                 currentRound = round;
@@ -596,11 +597,6 @@ public class AgentLoop {
 
     private static Result cancelledResult(int rounds, RunMetricsState runMetrics) {
         return new Result(false, "Agent 运行已取消", rounds, runMetrics.snapshot());
-    }
-
-    private long effectiveContextWindow() {
-        long window = model.contextWindow();
-        return window > 0 ? window : AiModelProperties.DEFAULT_CONTEXT_WINDOW;
     }
 
     private static Metrics snapshot(

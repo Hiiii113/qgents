@@ -374,16 +374,18 @@ public class AgentChatService {
         try {
             String input =
                 briefing.userMessage(
-                    task.actorId(),
-                    task.projectId(),
-                    task.topicId(),
-                    task.agentId(),
-                    Scope.ROOT,
-                    task.direct(),
-                    task.triggerMessageId(),
-                    loop.modelName(),
-                    taskSource(task),
-                    instruction);
+                    new BriefingService.UserBriefingRequest(
+                        task.actorId(),
+                        task.projectId(),
+                        task.topicId(),
+                        task.agentId(),
+                        Scope.ROOT,
+                        task.direct(),
+                        task.triggerMessageId(),
+                        loop.modelName(),
+                        null,
+                        taskSource(task),
+                        instruction));
             ModelMessage.UserMessage user = new ModelMessage.UserMessage(input);
             AgentLoop.Conversation conversation =
                 loop.conversation(
@@ -476,43 +478,11 @@ public class AgentChatService {
         boolean triggeredByAgent,
         Long triggerSenderId,
         Long triggerSequenceNo) {
-        public TaskRun(
-            Long agentId,
-            Long projectId,
-            Long topicId,
-            Long actorId,
-            Long triggerMessageId,
-            boolean direct) {
-            this(
-                agentId,
-                projectId,
-                topicId,
-                actorId,
-                triggerMessageId,
-                direct,
-                false,
-                actorId,
-                null);
-        }
 
-        public TaskRun(
-            Long agentId,
-            Long projectId,
-            Long topicId,
-            Long actorId,
-            Long triggerMessageId,
-            boolean direct,
-            boolean triggeredByAgent) {
-            this(
-                agentId,
-                projectId,
-                topicId,
-                actorId,
-                triggerMessageId,
-                direct,
-                triggeredByAgent,
-                triggeredByAgent ? null : actorId,
-                null);
+        public static TaskRun forTask(
+            Long agentId, Long projectId, Long topicId, Long actorId, boolean direct) {
+            return new TaskRun(
+                agentId, projectId, topicId, actorId, null, direct, false, actorId, null);
         }
     }
 
@@ -899,17 +869,18 @@ public class AgentChatService {
                         List.of(
                             new ModelMessage.UserMessage(
                                 briefing.userMessage(
-                                    work.actorId,
-                                    work.projectId,
-                                    work.topicId,
-                                    work.agentId,
-                                    Scope.CHILD,
-                                    work.direct,
-                                    null,
-                                    loop.modelName(),
-                                    selected,
-                                    BriefingService.TaskSource.subagent(work.agentId),
-                                    text)))));
+                                    new BriefingService.UserBriefingRequest(
+                                        work.actorId,
+                                        work.projectId,
+                                        work.topicId,
+                                        work.agentId,
+                                        Scope.CHILD,
+                                        work.direct,
+                                        null,
+                                        loop.modelName(),
+                                        selected,
+                                        BriefingService.TaskSource.subagent(work.agentId),
+                                        text))))));
         }
 
         @Tool(

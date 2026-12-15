@@ -158,21 +158,6 @@ public final class ToolRegistry {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("无法编码工具结果 " + method.getName(), exception);
         }
-        if (result instanceof ToolResult legacy) {
-            return fromLegacyResult(legacy, encoded);
-        }
-        return ToolOutput.done(encoded);
-    }
-
-    private static ToolOutput fromLegacyResult(ToolResult legacy, String encoded) {
-        Object ok = legacy.get("ok");
-        if (Boolean.TRUE.equals(ok)) {
-            return ToolOutput.ok(encoded);
-        }
-        if (Boolean.FALSE.equals(ok)) {
-            Object code = legacy.get("errorCode");
-            return ToolOutput.errorRaw(code instanceof String s ? s : null, encoded);
-        }
         return ToolOutput.done(encoded);
     }
 

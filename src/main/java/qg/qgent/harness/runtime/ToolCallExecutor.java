@@ -1,14 +1,12 @@
 package qg.qgent.harness.runtime;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.MDC;
 import qg.qgent.harness.entity.AgentRunToolEntity;
 import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
 import qg.qgent.harness.model.ModelMessage.ToolResponse;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 
@@ -24,18 +22,16 @@ import java.util.function.BooleanSupplier;
  * 能否并行由 {@link ToolCallback#parallel(String)} 按本次调用参数判定。
  */
 final class ToolCallExecutor {
-    private final ObjectMapper json;
     private final int maxParallel;
     private final HarnessMetrics metrics;
 
-    ToolCallExecutor(ObjectMapper json, int maxParallel) {
-        this(json, maxParallel, HarnessMetrics.noop());
+    ToolCallExecutor(int maxParallel) {
+        this(maxParallel, HarnessMetrics.noop());
     }
 
-    ToolCallExecutor(ObjectMapper json, int maxParallel, HarnessMetrics metrics) {
+    ToolCallExecutor(int maxParallel, HarnessMetrics metrics) {
         if (maxParallel < 1 || maxParallel > 16)
             throw new IllegalArgumentException("max-parallel-tool-calls 必须为 1～16");
-        this.json = json;
         this.maxParallel = maxParallel;
         this.metrics = metrics;
     }
@@ -163,7 +159,7 @@ final class ToolCallExecutor {
         invoked.incrementAndGet();
         long startNanos = System.nanoTime();
         sink.toolStarted(call.id(), call.name(), call.arguments());
-        // 未知工具与异常一定是失败；正常返回时只信 ToolResult 的 ok 字段，其他结果不声称成功。
+        // 未知工具与异常一定是失败；正常返回时按 ToolOutput 的内部状态记录。
         String state = AgentRunToolEntity.STATE_FAILED;
         String errorCode = "TOOL_FAILED";
         String outcome = "error";
@@ -179,7 +175,7 @@ final class ToolCallExecutor {
                 try {
                     ToolOutput output =
                         SandboxExecutionContext.within(
-                            runId, call.id(), () -> invokeCallback(callback, call.arguments()));
+                            runId, call.id(), () -> callback.execute(call.arguments()));
                     result = output.text();
                     switch (output.status()) {
                         case OK -> {
@@ -220,10 +216,7 @@ final class ToolCallExecutor {
                                 : exception instanceof IllegalArgumentException
                                     ? "INVALID_ARGUMENT"
                                     : "TOOL_FAILED";
-                        String message =
-                            exception.getMessage() == null || exception.getMessage().isBlank()
-                                ? "Tool execution failed"
-                                : exception.getMessage();
+                        String message = ToolErrors.englishMessage(errorCode, exception.getMessage());
                         result = ToolOutput.error(errorCode, message).text();
                     }
                 }
@@ -236,46 +229,6 @@ final class ToolCallExecutor {
             sink.toolFinished(call.id(), call.name(), state, errorCode, result);
         }
         return new ToolResponse(call.id(), call.name(), result);
-    }
-
-    private ToolOutput invokeCallback(ToolCallback callback, String arguments) {
-        if (callback.structured()) {
-            return callback.execute(arguments);
-        }
-        String raw = callback.call(arguments);
-        JsonNode node = parseJson(raw);
-        Boolean ok = extractOk(node);
-        if (Boolean.TRUE.equals(ok)) {
-            return ToolOutput.ok(raw);
-        }
-        if (Boolean.FALSE.equals(ok)) {
-            return ToolOutput.errorRaw(extractErrorCode(node), raw);
-        }
-        return ToolOutput.done(raw);
-    }
-
-    private JsonNode parseJson(String result) {
-        if (result == null) return null;
-        try {
-            return json.readTree(result);
-        } catch (JsonProcessingException exception) {
-            return null;
-        }
-    }
-
-    /**
-     * 工具结果里显式的 ok 字段；不是 ToolResult 形状时返回 null，由日志与前端按中性状态记录。
-     */
-    private static Boolean extractOk(JsonNode node) {
-        var ok = node == null ? null : node.get("ok");
-        return ok != null && ok.isBoolean() ? ok.booleanValue() : null;
-    }
-
-    private static String extractErrorCode(JsonNode node) {
-        var code = node == null ? null : node.get("errorCode");
-        if (code == null || !code.isTextual()) return null;
-        String value = code.textValue().strip();
-        return value.isEmpty() ? null : value;
     }
 
     private static boolean parallel(

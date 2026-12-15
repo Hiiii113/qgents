@@ -1003,8 +1003,8 @@ class AgentChatServiceTest {
         AgentChatService.Outcome outcome =
                 fixture.service()
                         .runTask(
-                                new AgentChatService.TaskRun(
-                                        fixture.agentId(), project, group, actor, null, false),
+                                AgentChatService.TaskRun.forTask(
+                                        fixture.agentId(), project, group, actor, false),
                                 "检查状态");
 
         assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
@@ -1042,8 +1042,8 @@ class AgentChatServiceTest {
             var used = fixture(model, actor, project, group, null, childExecutor);
             used.service()
                     .runTask(
-                            new AgentChatService.TaskRun(
-                                    used.agentId(), project, group, actor, null, false),
+                            AgentChatService.TaskRun.forTask(
+                                    used.agentId(), project, group, actor, false),
                             "统计缓存命中");
 
             ModelClient failingModel = model();
@@ -1062,8 +1062,8 @@ class AgentChatServiceTest {
                             childExecutor);
             failed.service()
                     .runTask(
-                            new AgentChatService.TaskRun(
-                                    failed.agentId(), failedProject, failedTopic, failedActor, null, false),
+                            AgentChatService.TaskRun.forTask(
+                                    failed.agentId(), failedProject, failedTopic, failedActor, false),
                             "没有用量");
 
             List<String> finalized =
@@ -1108,7 +1108,7 @@ class AgentChatServiceTest {
         fixture.service()
                 .replyToDirectMessage(
                         new DirectMessageSentEvent(
-                                actor, project, conversation, message, fixture.agentId()),
+                                actor, project, conversation, message, fixture.agentId(), null),
                         "你好");
 
         verify(fixture.messages())
@@ -2641,7 +2641,9 @@ class AgentChatServiceTest {
     }
 
     private ModelClient model() {
-        return mock(ModelClient.class);
+        ModelClient model = mock(ModelClient.class);
+        when(model.contextWindow()).thenReturn(qg.qgent.harness.model.AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+        return model;
     }
 
     @Test
@@ -2663,8 +2665,8 @@ class AgentChatServiceTest {
         evalFixture
                 .service()
                 .runTask(
-                        new AgentChatService.TaskRun(
-                                evalFixture.agentId(), project, topic, actor, null, false),
+                        AgentChatService.TaskRun.forTask(
+                                evalFixture.agentId(), project, topic, actor, false),
                         "评测任务正文");
 
         org.mockito.ArgumentCaptor<ModelClient.Request> evalCaptor =
@@ -2867,8 +2869,8 @@ class AgentChatServiceTest {
         AgentChatService.Outcome outcome =
                 fixture.service()
                         .runTask(
-                                new AgentChatService.TaskRun(
-                                        fixture.agentId(), project, topic, actor, null, false, false),
+                                AgentChatService.TaskRun.forTask(
+                                        fixture.agentId(), project, topic, actor, false),
                                 "Execute release checklist");
 
         assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
@@ -2949,8 +2951,8 @@ class AgentChatServiceTest {
         AgentChatService.Outcome outcome =
                 fixture.service()
                         .runTask(
-                                new AgentChatService.TaskRun(
-                                        fixture.agentId(), project, topic, actor, null, false, false),
+                                AgentChatService.TaskRun.forTask(
+                                        fixture.agentId(), project, topic, actor, false),
                                 "Run full audit");
 
         assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);

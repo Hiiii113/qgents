@@ -31,7 +31,6 @@ public class FileReadTool {
      * 读取文件原文窗口；startLine 从 1 开始，byteOffset 为 startLine 内的 0 起始 UTF-8 字节偏移。
      */
     public ToolOutput read(Path workspace, String path, int startLine, int lineCount, int byteOffset) {
-        validateArguments(path, startLine, lineCount, byteOffset);
         Path file = files.resolveExisting(workspace, path);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new SandboxException(
@@ -85,21 +84,6 @@ public class FileReadTool {
             throw new IllegalStateException("File read interrupted", exception);
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to read UTF-8 file: " + exception.getMessage(), exception);
-        }
-    }
-
-    private static void validateArguments(String path, int startLine, int lineCount, int byteOffset) {
-        if (path == null || path.isBlank() || path.length() > 1024) {
-            throw new IllegalArgumentException("Invalid path");
-        }
-        if (startLine < 1) {
-            throw new IllegalArgumentException("startLine must be >= 1");
-        }
-        if (lineCount < 1 || lineCount > MAX_LINES) {
-            throw new IllegalArgumentException("lineCount must be between 1 and " + MAX_LINES);
-        }
-        if (byteOffset < 0) {
-            throw new IllegalArgumentException("byteOffset must be >= 0");
         }
     }
 

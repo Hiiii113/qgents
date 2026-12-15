@@ -49,6 +49,7 @@ import qg.qgent.harness.briefing.BriefingService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.metrics.HarnessMetrics;
+import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
@@ -322,6 +323,7 @@ class WorkspaceEnvironmentFlowTest {
         private final List<ProjectRepositoryEntity> storedRepos = new CopyOnWriteArrayList<>();
 
         Fixture(Path tempDir, ExecutorService childExecutor) {
+            when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
             this.directories = new ProjectDirectoryService(tempDir.toString(), tempDir.toString());
             when(workspaceMapper.selectOne(any()))
                     .thenAnswer(
@@ -486,7 +488,7 @@ class WorkspaceEnvironmentFlowTest {
         }
 
         AgentChatService.TaskRun task() {
-            return new AgentChatService.TaskRun(agentId, projectId, topicId, actorId, null, false);
+            return AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, false);
         }
 
         WorkspaceEntity registerWorkspace(Long id, boolean isDefault) {

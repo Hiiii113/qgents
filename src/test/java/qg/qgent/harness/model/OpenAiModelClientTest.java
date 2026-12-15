@@ -521,7 +521,13 @@ class OpenAiModelClientTest {
 
     private static OpenAiModelClient client(int port) {
         return new OpenAiModelClient(
-            "test-key", "http://127.0.0.1:" + port, "test-model", 0.2, 4096, JSON);
+            "test-key",
+            "http://127.0.0.1:" + port,
+            "test-model",
+            0.2,
+            4096,
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
+            JSON);
     }
 
     private static ModelClient.Request request(String text) {

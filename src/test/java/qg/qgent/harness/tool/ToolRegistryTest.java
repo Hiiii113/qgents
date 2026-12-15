@@ -67,7 +67,7 @@ class ToolRegistryTest {
     @Test
     void parallelToolIsMarkedAndOthersAreNot() {
         ToolRegistry registry = registry(new Fixture());
-        assertThat(registry.callbacks()).hasSize(9);
+        assertThat(registry.callbacks()).hasSize(8);
         assertThat(registry.callbacks()).filteredOn(callback -> callback.parallel("{}"))
             .extracting(ToolCallback::name).containsExactly("read_files");
     }
@@ -199,7 +199,6 @@ class ToolRegistryTest {
     void structuredToolOutputBypassesJsonSerializationAndPreservesInternalStatus() {
         ToolCallback ok = callback(new Fixture(), "read_plain");
         ToolOutput okOutput = ok.execute("{}");
-        assertThat(ok.structured()).isTrue();
         assertThat(okOutput.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(okOutput.errorCode()).isNull();
         assertThat(okOutput.text()).isEqualTo("{\"ok\":false,\"note\":\"raw body\"}");
@@ -211,21 +210,6 @@ class ToolRegistryTest {
         assertThat(failedOutput.errorCode()).isEqualTo("FORBIDDEN");
         assertThat(failedOutput.text()).isEqualTo("Error [FORBIDDEN]: permission denied");
         assertThat(failedOutput.text()).doesNotContain("\"ok\"");
-    }
-
-    @Test
-    void legacyToolResultStillSerializesToJsonAndCarriesStructuredStatus() throws Exception {
-        ToolCallback legacyOk = callback(new Fixture("甲"), "list_workspaces");
-        ToolOutput okOut = legacyOk.execute("{}");
-        assertThat(okOut.status()).isEqualTo(ToolOutput.Status.OK);
-        assertThat(okOut.errorCode()).isNull();
-        assertThat(json.readTree(okOut.text()).get("owner").asText()).isEqualTo("甲");
-
-        ToolCallback legacyErr = callback(new Fixture(), "legacy_error");
-        ToolOutput errOut = legacyErr.execute("{}");
-        assertThat(errOut.status()).isEqualTo(ToolOutput.Status.FAILED);
-        assertThat(errOut.errorCode()).isEqualTo("OLD_ERR");
-        assertThat(json.readTree(errOut.text()).get("ok").asBoolean()).isFalse();
     }
 
     @Test
@@ -274,15 +258,13 @@ class ToolRegistryTest {
         }
 
         @Tool(name = "list_workspaces", description = "列出当前项目的 Workspace")
-        public ToolResult listWorkspaces() {
-            ToolResult result = ToolResult.ok();
-            result.put("owner", owner);
-            return result;
+        public Map<String, Object> listWorkspaces() {
+            return Map.of("owner", owner);
         }
 
         @ParallelTool
         @Tool(name = "read_files", description = "读取文件")
-        public ToolResult readFiles(
+        public Map<String, Object> readFiles(
             @ToolParam(description = "工作区相对文件路径") String path,
             @ToolParam(description = "stdout 字节游标") Long offset,
             @ToolParam(description = "返回数量", required = false) Integer limit,
@@ -290,7 +272,7 @@ class ToolRegistryTest {
             @ToolParam(description = "可执行文件和参数") List<String> command,
             @ToolParam(description = "JSON 请求正文") Map<String, Object> body,
             @ToolParam(description = "任务涉及的仓库") List<Map<String, Object>> repositories) {
-            ToolResult result = ToolResult.ok();
+            Map<String, Object> result = new java.util.LinkedHashMap<>();
             result.put("owner", owner);
             result.put("path", path);
             result.put("offset", offset);
@@ -308,27 +290,22 @@ class ToolRegistryTest {
         }
 
         @Tool(name = "reject", description = "拒绝申请")
-        public ToolResult reject() {
+        public ToolOutput reject() {
             throw new ApiException(HttpStatus.CONFLICT, "APPLICATION_STATE_CHANGED", "申请已处理");
         }
 
         @ParallelTool(argument = "method", value = "GET")
         @Tool(name = "github_request", description = "调用 GitHub API")
-        public ToolResult githubRequest(
+        public Map<String, Object> githubRequest(
             @ToolParam(description = "HTTP 方法") String method,
             @ToolParam(description = "相对路径") String path) {
-            ToolResult result = ToolResult.ok();
-            result.put("method", method);
-            result.put("path", path);
-            return result;
+            return Map.of("method", method, "path", path);
         }
 
         @Tool(name = "prepare", description = "准备仓库")
-        public ToolResult prepare(
+        public Map<String, Object> prepare(
             @ToolParam(description = "仓库列表") List<Repository> repositories) {
-            ToolResult result = ToolResult.ok();
-            result.put("repositories", repositories);
-            return result;
+            return Map.of("repositories", repositories);
         }
 
         @Tool(name = "read_plain", description = "Read raw text")
@@ -339,11 +316,6 @@ class ToolRegistryTest {
         @Tool(name = "fail_plain", description = "Fail with plain text")
         public ToolOutput failPlain() {
             return ToolOutput.error("FORBIDDEN", "permission denied");
-        }
-
-        @Tool(name = "legacy_error", description = "Legacy soft failure")
-        public ToolResult legacyError() {
-            return ToolResult.error("OLD_ERR", "legacy failed");
         }
     }
 }

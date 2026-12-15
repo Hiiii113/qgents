@@ -9,6 +9,7 @@ import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.workspace.service.WorkSession;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,6 +17,9 @@ import java.util.List;
  * 面向模型的文件工具：直接返回原文和简洁英文结果，不维护文件版本缓存。
  */
 public class CodingTools {
+    private static final int MAX_PATH_LENGTH = 1024;
+    private static final int MAX_WRITE_BYTES = 256 * 1024;
+
     private final WorkSession session;
     private final SandboxFiles files;
 
@@ -64,6 +68,9 @@ public class CodingTools {
         if (content == null) {
             throw new IllegalArgumentException("content must not be null");
         }
+        if (content.getBytes(StandardCharsets.UTF_8).length > MAX_WRITE_BYTES) {
+            return ToolOutput.error("TOOL_ARGUMENT_INVALID", "content must not exceed 256 KiB");
+        }
         return files.writeFile(session.ensure(), path, content);
     }
 
@@ -101,8 +108,14 @@ public class CodingTools {
             if (item.oldText() == null || item.oldText().isEmpty()) {
                 throw new IllegalArgumentException("edits[" + i + "].oldText must not be empty");
             }
+            if (item.oldText().length() > MAX_WRITE_BYTES) {
+                throw new IllegalArgumentException("edits[" + i + "].oldText exceeds maximum length");
+            }
             if (item.newText() == null) {
                 throw new IllegalArgumentException("edits[" + i + "].newText must not be null");
+            }
+            if (item.newText().length() > MAX_WRITE_BYTES) {
+                throw new IllegalArgumentException("edits[" + i + "].newText exceeds maximum length");
             }
             result.add(new FileEditTool.Edit(item.oldText(), item.newText()));
         }
@@ -111,7 +124,7 @@ public class CodingTools {
 
     private String resolveFile(String value) {
         String path = WorkSession.resolveDirectory(".", value);
-        if (".".equals(path)) {
+        if (".".equals(path) || path.length() > MAX_PATH_LENGTH) {
             throw new IllegalArgumentException("A workspace-relative file path is required");
         }
         return path;

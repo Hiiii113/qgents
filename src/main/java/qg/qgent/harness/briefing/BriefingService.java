@@ -50,49 +50,6 @@ public class BriefingService {
     private final WorkspaceRepositoryService repositories;
     private final Clock clock;
 
-    public BriefingService(
-        TopicService groups,
-        ChatHistoryService history,
-        SkillService skills,
-        ProjectMemoryService projectMemory,
-        TopicMemoryService groupMemory,
-        AgentMemoryService agentMemories,
-        AgentPlanService plans) {
-        this(
-            groups,
-            history,
-            skills,
-            projectMemory,
-            groupMemory,
-            agentMemories,
-            plans,
-            null,
-            null,
-            Clock.systemUTC());
-    }
-
-    public BriefingService(
-        TopicService groups,
-        ChatHistoryService history,
-        SkillService skills,
-        ProjectMemoryService projectMemory,
-        TopicMemoryService groupMemory,
-        AgentMemoryService agentMemories,
-        AgentPlanService plans,
-        Clock clock) {
-        this(
-            groups,
-            history,
-            skills,
-            projectMemory,
-            groupMemory,
-            agentMemories,
-            plans,
-            null,
-            null,
-            clock);
-    }
-
     @Autowired
     public BriefingService(
         TopicService groups,
@@ -127,16 +84,34 @@ public class BriefingService {
      * (for example, eval runs without a trigger chat message) and are never fabricated.
      */
     public record TaskSource(
-        String source,
+        Kind kind,
         String senderType,
         Long senderId,
         Long messageId,
         Long sequenceNo) {
 
+        public enum Kind {
+            TOPIC_MENTION("Topic mention"),
+            DIRECT_MESSAGE("Direct message"),
+            TOPIC_TASK("Topic task"),
+            DIRECT_TASK("Direct task"),
+            SUBAGENT("Subagent delegation");
+
+            private final String label;
+
+            Kind(String label) {
+                this.label = label;
+            }
+
+            public String label() {
+                return label;
+            }
+        }
+
         public static TaskSource topicMention(
             boolean triggeredByAgent, Long senderId, Long messageId, Long sequenceNo) {
             return new TaskSource(
-                "Topic mention",
+                Kind.TOPIC_MENTION,
                 triggeredByAgent ? "AGENT" : "USER",
                 senderId,
                 messageId,
@@ -144,12 +119,12 @@ public class BriefingService {
         }
 
         public static TaskSource directMessage(Long senderId, Long messageId, Long sequenceNo) {
-            return new TaskSource("Direct message", "USER", senderId, messageId, sequenceNo);
+            return new TaskSource(Kind.DIRECT_MESSAGE, "USER", senderId, messageId, sequenceNo);
         }
 
         public static TaskSource task(boolean direct, boolean triggeredByAgent, Long senderId) {
             return new TaskSource(
-                direct ? "Direct task" : "Topic task",
+                direct ? Kind.DIRECT_TASK : Kind.TOPIC_TASK,
                 triggeredByAgent ? "AGENT" : "USER",
                 senderId,
                 null,
@@ -157,22 +132,22 @@ public class BriefingService {
         }
 
         public static TaskSource subagent(Long parentAgentId) {
-            return new TaskSource("Subagent delegation", "AGENT", parentAgentId, null, null);
+            return new TaskSource(Kind.SUBAGENT, "AGENT", parentAgentId, null, null);
         }
     }
 
-    public String systemPrompt(AgentEntity agent, Scope scope) {
-        return systemPrompt(agent, null, null, scope, false, false);
-    }
-
-    public String systemPrompt(AgentEntity agent, Scope scope, boolean direct) {
-        return systemPrompt(agent, null, null, scope, direct, false);
-    }
-
-    public String systemPrompt(
-        AgentEntity agent, Scope scope, boolean direct, boolean projectAdmin) {
-        return systemPrompt(agent, null, null, scope, direct, projectAdmin);
-    }
+    public record UserBriefingRequest(
+        Long actor,
+        Long projectId,
+        Long conversationId,
+        Long agentId,
+        Scope scope,
+        boolean direct,
+        Long triggerMessageId,
+        String modelName,
+        Long selectedWorkspaceId,
+        TaskSource source,
+        String instruction) {}
 
     /**
      * Renders the concise English system prompt partitioned by tags and pruned by scope, channel,
@@ -203,147 +178,58 @@ public class BriefingService {
         return prompt.toString();
     }
 
-    public String context(Long actor, Long projectId, Long conversationId, Long agentId, Scope scope) {
-        return context(actor, projectId, conversationId, agentId, scope, false, null, null);
-    }
-
-    public String context(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct) {
-        return context(actor, projectId, conversationId, agentId, scope, direct, null, null);
-    }
-
-    public String context(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct,
-        Long triggerMessageId) {
-        return context(
-            actor, projectId, conversationId, agentId, scope, direct, triggerMessageId, null);
-    }
-
-    public String context(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct,
-        Long triggerMessageId,
-        String modelName) {
-        return context(
-            actor, projectId, conversationId, agentId, scope, direct, triggerMessageId, modelName, null);
-    }
-
     /**
-     * Renders the partitioned startup context in fixed prefix-stable order:
-     * project memory -> agent private memory -> session -> topic memory -> plan -> recent messages -> environment.
+     * Renders the complete initial user message: partitioned prefix-stable context followed by
+     * {@code <current_task>}.
      */
-    public String context(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct,
-        Long triggerMessageId,
-        String modelName,
-        Long selectedWorkspaceId) {
+    public String userMessage(UserBriefingRequest request) {
+        StringBuilder message = new StringBuilder(context(request));
+        appendSection(message, "current_task", buildCurrentTask(request.source(), request.instruction()));
+        return message.toString();
+    }
+
+    private String context(UserBriefingRequest request) {
         StringBuilder briefing = new StringBuilder();
-        appendMemorySection(briefing, "project_memory", projectMemory.get(actor, projectId).getContent());
-        appendMemorySection(briefing, "agent_memory", agentMemories.view(projectId, agentId));
-        if (scope == Scope.ROOT) {
+        appendMemorySection(
+            briefing,
+            "project_memory",
+            projectMemory.get(request.actor(), request.projectId()).getContent());
+        appendMemorySection(
+            briefing, "agent_memory", agentMemories.view(request.projectId(), request.agentId()));
+        if (request.scope() == Scope.ROOT) {
             appendSection(
                 briefing,
                 "session",
-                direct
-                    ? buildDirectSession(conversationId)
-                    : buildTopicSession(actor, projectId, conversationId));
+                request.direct()
+                    ? buildDirectSession(request.conversationId())
+                    : buildTopicSession(
+                        request.actor(), request.projectId(), request.conversationId()));
         }
-        if (!direct) {
+        if (!request.direct()) {
             appendMemorySection(
-                briefing, "topic_memory", groupMemory.read(projectId, conversationId).getContent());
+                briefing,
+                "topic_memory",
+                groupMemory.read(request.projectId(), request.conversationId()).getContent());
         }
-        if (scope == Scope.ROOT) {
-            String plan = buildCurrentPlan(projectId, conversationId, agentId);
+        if (request.scope() == Scope.ROOT) {
+            String plan =
+                buildCurrentPlan(request.projectId(), request.conversationId(), request.agentId());
             if (!plan.isEmpty()) {
                 appendSection(briefing, "plan", plan);
             }
             String recent =
-                buildRecentMessages(actor, projectId, conversationId, triggerMessageId);
+                buildRecentMessages(
+                    request.actor(),
+                    request.projectId(),
+                    request.conversationId(),
+                    request.triggerMessageId());
             if (!recent.isEmpty()) {
                 appendSection(briefing, "recent_messages", recent);
             }
         }
-        appendEnvironment(briefing, projectId, modelName, selectedWorkspaceId);
+        appendEnvironment(
+            briefing, request.projectId(), request.modelName(), request.selectedWorkspaceId());
         return briefing.toString();
-    }
-
-    /**
-     * Renders the complete initial user message: partitioned context followed by {@code <current_task>}.
-     */
-    public String userMessage(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct,
-        Long triggerMessageId,
-        String modelName,
-        TaskSource source,
-        String instruction) {
-        return userMessage(
-            actor,
-            projectId,
-            conversationId,
-            agentId,
-            scope,
-            direct,
-            triggerMessageId,
-            modelName,
-            null,
-            source,
-            instruction);
-    }
-
-    /**
-     * Renders the complete initial user message with an optional pre-selected workspace (for example,
-     * inherited by a subagent) followed by {@code <current_task>}.
-     */
-    public String userMessage(
-        Long actor,
-        Long projectId,
-        Long conversationId,
-        Long agentId,
-        Scope scope,
-        boolean direct,
-        Long triggerMessageId,
-        String modelName,
-        Long selectedWorkspaceId,
-        TaskSource source,
-        String instruction) {
-        StringBuilder message =
-            new StringBuilder(
-                context(
-                    actor,
-                    projectId,
-                    conversationId,
-                    agentId,
-                    scope,
-                    direct,
-                    triggerMessageId,
-                    modelName,
-                    selectedWorkspaceId));
-        appendSection(message, "current_task", buildCurrentTask(source, instruction));
-        return message.toString();
     }
 
     public List<TopicMemberResponse> topicMembers(Long actor, Long projectId, Long topicId) {
@@ -581,14 +467,11 @@ public class BriefingService {
 
     private void appendWorkspaceEnvironment(
         StringBuilder env, Long projectId, Long selectedWorkspaceId) {
-        WorkspaceEntity workspace = null;
         boolean selected = selectedWorkspaceId != null;
-        if (workspaces != null && projectId != null) {
-            workspace =
-                selected
-                    ? workspaces.find(projectId, selectedWorkspaceId).orElse(null)
-                    : workspaces.findDefault(projectId).orElse(null);
-        }
+        WorkspaceEntity workspace =
+            selected
+                ? workspaces.find(projectId, selectedWorkspaceId).orElse(null)
+                : workspaces.findDefault(projectId).orElse(null);
         if (selected) {
             if (workspace != null && Boolean.TRUE.equals(workspace.getIsDefault())) {
                 env.append("\nWorkspace: ").append(workspace.getId()).append(" (default, selected)");
@@ -605,49 +488,29 @@ public class BriefingService {
             env.append("\nPrepared repositories: none");
             return;
         }
-        List<WorkspaceRepositoryService.RepositoryView> prepared = List.of();
-        if (workspace != null && repositories != null) {
-            List<WorkspaceRepositoryService.RepositoryView> listed =
-                repositories.list(projectId, workspace);
-            if (listed != null) {
-                prepared =
-                    listed.stream()
-                        .filter(repo -> "READY".equals(repo.state()))
-                        .toList();
-            }
-        }
+        List<WorkspaceRepositoryService.RepositoryView> prepared =
+            workspace == null
+                ? List.of()
+                : repositories.list(projectId, workspace).stream()
+                    .filter(repo -> "READY".equals(repo.state()))
+                    .toList();
         if (prepared.isEmpty()) {
             env.append("\nPrepared repositories: none");
             return;
         }
         env.append("\nPrepared repositories:");
         for (WorkspaceRepositoryService.RepositoryView repo : prepared) {
-            env.append("\n- ").append(formatPreparedRepository(repo));
+            env.append("\n- ").append(repo.formatPrepared());
         }
-    }
-
-    private static String formatPreparedRepository(
-        WorkspaceRepositoryService.RepositoryView repo) {
-        StringBuilder line = new StringBuilder();
-        line.append("path=").append(repo.path());
-        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
-            line.append(" (").append(repo.name()).append(')');
-        }
-        String branch =
-            repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
-        String head = WorkspaceRepositoryService.shortHead(repo.head());
-        line.append(", branch=").append(branch);
-        line.append(", head=").append(head == null ? "none" : head);
-        return line.toString();
     }
 
     private String buildCurrentTask(TaskSource source, String instruction) {
         StringBuilder out = new StringBuilder();
         if (source != null) {
-            if (source.source() != null && !source.source().isBlank()) {
-                out.append("Source: ").append(source.source());
+            if (source.kind() != null) {
+                out.append("Source: ").append(source.kind().label());
             }
-            if ("Subagent delegation".equals(source.source())) {
+            if (source.kind() == TaskSource.Kind.SUBAGENT) {
                 if (source.senderId() != null) {
                     appendLine(out, "Delegated by: AGENT " + source.senderId());
                 }

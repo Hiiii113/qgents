@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.StringJoiner;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -102,18 +101,8 @@ public final class TopicMessageTool {
             request.setContent(Map.of("text", text.trim()));
             request.setMentions(validated);
             MessageResponse sent = messages.sendAsAgent(agentId, topicId, actorId, request);
-            return ToolOutput.ok(formatSent("Sent topic message", sent));
+            return ToolOutput.ok(ChatToolOutput.formatSent("Sent topic message", sent));
         });
-    }
-
-    private static String formatSent(String prefix, MessageResponse sent) {
-        if (sent == null) {
-            return prefix + ".";
-        }
-        StringJoiner meta = new StringJoiner(", ");
-        if (sent.getId() != null && !sent.getId().isBlank()) meta.add("messageId=" + sent.getId());
-        if (sent.getSequence() != null) meta.add("seq=" + sent.getSequence());
-        return meta.length() == 0 ? prefix + "." : prefix + " (" + meta + ").";
     }
 
     private static String key(String type, String id) {

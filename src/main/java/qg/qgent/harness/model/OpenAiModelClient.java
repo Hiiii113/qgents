@@ -87,23 +87,6 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         String model,
         double temperature,
         long maxTokens,
-        ObjectMapper objectMapper) {
-        this(
-            apiKey,
-            baseUrl,
-            model,
-            temperature,
-            maxTokens,
-            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
-            objectMapper);
-    }
-
-    public OpenAiModelClient(
-        String apiKey,
-        String baseUrl,
-        String model,
-        double temperature,
-        long maxTokens,
         long contextWindow,
         ObjectMapper objectMapper) {
         if (maxTokens < 1) throw new IllegalArgumentException("max-tokens 必须大于 0");
@@ -134,7 +117,14 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         double temperature,
         long maxTokens,
         ObjectMapper objectMapper) {
-        return new OpenAiModelClient(apiKey, baseUrl, model, temperature, maxTokens, objectMapper);
+        return new OpenAiModelClient(
+            apiKey,
+            baseUrl,
+            model,
+            temperature,
+            maxTokens,
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
+            objectMapper);
     }
 
     @Override

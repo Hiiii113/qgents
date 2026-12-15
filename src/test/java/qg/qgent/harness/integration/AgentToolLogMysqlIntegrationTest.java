@@ -81,6 +81,7 @@ import qg.qgent.harness.runtime.AgentStreamService;
 import qg.qgent.harness.runtime.RunStreamSink;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.dto.TopicMemoryResponse;
@@ -358,31 +359,43 @@ class AgentToolLogMysqlIntegrationTest {
         AgentMemoryService agentMemory = mock(AgentMemoryService.class);
         when(agentMemory.view(projectId, agentId)).thenReturn("");
         BriefingService briefing =
-                new BriefingService(topics, history, skills, projectMemory, topicMemory, agentMemory, plans);
+                new BriefingService(
+                        topics,
+                        history,
+                        skills,
+                        projectMemory,
+                        topicMemory,
+                        agentMemory,
+                        plans,
+                        workspaces,
+                        mock(WorkspaceRepositoryService.class),
+                        Clock.systemUTC());
 
         GitHubCapability github = mock(GitHubCapability.class);
         when(github.tools(anyLong(), anyLong(), any())).thenReturn(mock(GitHubTools.class));
 
         // 通过 MCP 回调挂入中性返回和超长截断失败工具，与真实内置工具一起经由 AgentChatService 驱动。
         ToolCallback mixedProbe =
-                new ToolCallback(
+                ToolCallback.of(
                         "mixed_probe",
                         "mixed",
                         "{}",
                         false,
                         args -> {
                             if (args.contains("succeed")) {
-                                return "{\"ok\":true}";
+                                return ToolOutput.ok("{\"ok\":true}");
                             }
                             if (args.contains("fail")) {
-                                return "{\"detail\":\""
-                                        + "x".repeat(2500)
-                                        + "\",\"ok\":false,\"errorCode\":\"PROBE_CONFLICT\"}";
+                                return ToolOutput.errorRaw(
+                                        "PROBE_CONFLICT",
+                                        "{\"detail\":\""
+                                                + "x".repeat(2500)
+                                                + "\",\"ok\":false,\"errorCode\":\"PROBE_CONFLICT\"}");
                             }
-                            return "{\"status\":\"noted\"}";
+                            return ToolOutput.done("{\"status\":\"noted\"}");
                         });
         ToolCallback neutralOnly =
-                new ToolCallback("neutral_only", "neutral", "{}", false, args -> "plain text");
+                ToolCallback.of("neutral_only", "neutral", "{}", false, args -> ToolOutput.done("plain text"));
         McpToolCallbacks mcp = mock(McpToolCallbacks.class);
         when(mcp.forRun(projectId, agentId, actorId)).thenReturn(List.of(mixedProbe, neutralOnly));
 
@@ -475,7 +488,7 @@ class AgentToolLogMysqlIntegrationTest {
 
         AgentChatService.Outcome alphaOutcome =
                 alphaChat.runTask(
-                        new AgentChatService.TaskRun(agentId, projectId, topicId, actorId, null, false),
+                        AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, false),
                         "执行 alpha 场景");
         assertThat(alphaOutcome.status()).isEqualTo(RunStatus.SUCCEEDED);
 
@@ -539,7 +552,7 @@ class AgentToolLogMysqlIntegrationTest {
 
         AgentChatService.Outcome betaOutcome =
                 betaChat.runTask(
-                        new AgentChatService.TaskRun(agentId, projectId, topicId, actorId, null, false),
+                        AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, false),
                         "执行 beta 命令场景");
         assertThat(betaOutcome.status()).isEqualTo(RunStatus.SUCCEEDED);
 
@@ -591,8 +604,8 @@ class AgentToolLogMysqlIntegrationTest {
                 asyncRunner.submit(
                         () ->
                                 cancelChat.runTask(
-                                        new AgentChatService.TaskRun(
-                                                agentId, projectId, topicId, actorId, null, false),
+                                        AgentChatService.TaskRun.forTask(
+                                                agentId, projectId, topicId, actorId, false),
                                         "会被取消的命令"));
         assertThat(cancelCommandStarted.await(5, TimeUnit.SECONDS)).isTrue();
         Long runningCancelId = findRunningRunIdByInstruction("会被取消的命令");

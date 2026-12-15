@@ -1,6 +1,5 @@
 package qg.qgent.eval;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +22,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,9 @@ public class EvalRunner {
     private static final Logger log = LoggerFactory.getLogger(EvalRunner.class);
     private static final DateTimeFormatter BATCH_TIME =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+    private static final Pattern OPENAI_SDK_STATUS =
+        Pattern.compile("com\\.openai\\.errors\\.[A-Za-z0-9_]+Exception:\\s*(\\d{3}):");
+    private static final Set<Integer> UPSTREAM_HTTP_STATUSES = Set.of(401, 402, 403, 429);
 
     private final UserMapper userMapper;
     private final TeamService teamService;
@@ -125,15 +129,7 @@ public class EvalRunner {
         EvalModelConfig modelConfig =
             EvalModelConfig.load(evalsDir.resolve("models.yaml"), objectMapper);
         List<EvalCase> allCases = EvalCase.loadAll(evalsDir.resolve("cases"), objectMapper);
-        List<EvalCase> selected =
-            allCases.stream()
-                .filter(c -> matchesCaseFilter(c.getId(), options.caseId()))
-                .filter(
-                    c ->
-                        options.suite() == null
-                            || "all".equalsIgnoreCase(options.suite())
-                            || options.suite().equalsIgnoreCase(c.getSuite()))
-                .toList();
+        List<EvalCase> selected = selectCases(allCases, options.suite(), options.caseId());
         if (selected.isEmpty()) {
             throw new IllegalArgumentException(
                 "未匹配到评测用例 (suite=" + options.suite() + ", case=" + options.caseId() + ")");
@@ -385,12 +381,11 @@ public class EvalRunner {
                         ? env.memberUserId()
                         : env.adminUserId();
                 AgentChatService.TaskRun task =
-                    new AgentChatService.TaskRun(
+                    AgentChatService.TaskRun.forTask(
                         env.agentId(),
                         env.projectId(),
                         env.defaultTopicId(),
                         actorId,
-                        null,
                         turn.isDirect());
                 final Thread worker = Thread.currentThread();
                 ScheduledFuture<?> timeoutTask =
@@ -560,11 +555,7 @@ public class EvalRunner {
             return List.of();
         }
         Set<Long> allRunIds = new LinkedHashSet<>(rootRunIds);
-        List<AgentRunEntity> children =
-            agentRunMapper.selectList(
-                Wrappers.<AgentRunEntity>lambdaQuery()
-                    .select(AgentRunEntity::getId)
-                    .in(AgentRunEntity::getParentRunId, rootRunIds));
+        List<AgentRunEntity> children = agentRunMapper.selectChildrenByParentIds(rootRunIds);
         if (children != null) {
             for (AgentRunEntity child : children) {
                 if (child.getId() != null) {
@@ -886,10 +877,25 @@ public class EvalRunner {
     }
 
     /**
-     * 区分上游模型基础设施故障（欠费/鉴权/限流/5xx/连接中断）与业务失败，
+     * 按 suite 与逗号分隔的 caseId 过滤列表筛选待执行的评测用例。
+     */
+    public static List<EvalCase> selectCases(
+        List<EvalCase> allCases, String suite, String caseFilter) {
+        return allCases.stream()
+            .filter(c -> matchesCaseFilter(c.getId(), caseFilter))
+            .filter(
+                c ->
+                    suite == null
+                        || "all".equalsIgnoreCase(suite)
+                        || suite.equalsIgnoreCase(c.getSuite()))
+            .toList();
+    }
+
+    /**
+     * 区分上游模型基础设施故障（结构化 FailureCode、OpenAI SDK HTTP 401/402/403/429/5xx、网络不可达）与业务失败，
      * 避免将外部 API 环境故障计入有效通过率分母。
      */
-    static String classifyUpstreamEnvironmentError(
+    private static String classifyUpstreamEnvironmentError(
         RunStatus status, FailureCode failureCode, String responseText) {
         if (status != RunStatus.FAILED) {
             return null;
@@ -900,24 +906,21 @@ public class EvalRunner {
         if (responseText == null || responseText.isBlank()) {
             return null;
         }
-        String lower = responseText.toLowerCase(Locale.ROOT);
-        if (lower.contains("insufficient balance")
-            || lower.contains("402:")
-            || lower.contains("401:")
-            || lower.contains("403:")
-            || lower.contains("429:")
-            || lower.contains("unexpectedstatuscodeexception")
-            || lower.contains("unauthorizedexception")
-            || lower.contains("permissiondeniedexception")
-            || lower.contains("ratelimitexception")
-            || lower.contains("internalserverexception")
-            || lower.contains("connection refused")) {
+        Matcher sdkStatus = OPENAI_SDK_STATUS.matcher(responseText);
+        if (sdkStatus.find()) {
+            int httpStatus = Integer.parseInt(sdkStatus.group(1));
+            if (UPSTREAM_HTTP_STATUSES.contains(httpStatus) || (httpStatus >= 500 && httpStatus < 600)) {
+                return "上游模型环境故障 [HTTP " + httpStatus + "]: " + responseText;
+            }
+        }
+        if (responseText.contains("java.net.ConnectException")
+            || responseText.contains("java.net.UnknownHostException")) {
             return "上游模型环境故障: " + responseText;
         }
         return null;
     }
 
-    static boolean matchesCaseFilter(String caseId, String caseFilter) {
+    private static boolean matchesCaseFilter(String caseId, String caseFilter) {
         if (caseFilter == null || caseFilter.isBlank()) {
             return true;
         }

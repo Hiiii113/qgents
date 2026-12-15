@@ -108,7 +108,7 @@ class CommandRunToolTest {
         assertThatThrownBy(() ->
                 tool.run(null, root, ".", List.of(), Duration.ofSeconds(5), Map.of(), 1L))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("命令不能为空");
+            .hasMessageContaining("Command must not be empty");
         assertThat(
                 tool.run(
                         null,

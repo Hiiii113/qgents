@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.service.McpOperations;
@@ -86,7 +87,7 @@ public class McpToolCallbacks {
                         ? "auth_error"
                         : "error";
                 recordMcpCall(outcome, System.nanoTime() - startNanos);
-                return ToolOutput.error(e.code(), e.getMessage());
+                return ToolOutput.error(e.code(), ToolErrors.englishMessage(e));
             } catch (RuntimeException e) {
                 recordMcpCall("error", System.nanoTime() - startNanos);
                 throw e;
@@ -98,7 +99,11 @@ public class McpToolCallbacks {
         String name = toolName(server, "") + "_status";
         String description = "Check why tools from " + label(server) + " could not be loaded.";
         String inputSchema = encode(Map.of("type", "object", "properties", Map.of()));
-        return callback(name, description, inputSchema, ignored -> ToolOutput.error(error.code(), error.getMessage()));
+        return callback(
+            name,
+            description,
+            inputSchema,
+            ignored -> ToolOutput.error(error.code(), ToolErrors.englishMessage(error)));
     }
 
     private ToolCallback callback(

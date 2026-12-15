@@ -3,6 +3,7 @@ package qg.qgent.sandbox.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
@@ -10,7 +11,6 @@ import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -22,7 +22,6 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class SandboxFiles {
-    private static final int MAX_WRITE_BYTES = 256 * 1024;
     private final SandboxSessionManager sessions;
     private final WorkspacePathResolver paths;
     private final FileReadTool read;
@@ -35,10 +34,6 @@ public class SandboxFiles {
     }
 
     public ToolOutput writeFile(Long id, String path, String content) {
-        if (content == null || content.getBytes(StandardCharsets.UTF_8).length > MAX_WRITE_BYTES) {
-            return ToolOutput.error(
-                "TOOL_ARGUMENT_INVALID", "content must not be null or exceed 256 KiB");
-        }
         return mutate(id, (session, workspace) -> write.write(workspace, path, content));
     }
 
@@ -55,7 +50,7 @@ public class SandboxFiles {
         } catch (RuntimeException exception) {
             return ToolOutput.error(
                 "TOOL_FAILED",
-                exception.getMessage() == null ? "Sandbox execution failed" : exception.getMessage());
+                ToolErrors.englishMessage("TOOL_FAILED", exception.getMessage(), "Sandbox execution failed"));
         }
     }
 
@@ -68,13 +63,15 @@ public class SandboxFiles {
             Thread.currentThread().interrupt();
             return ToolOutput.error("TOOL_EXECUTION_TIMED_OUT", "Tool execution timed out or was interrupted");
         } catch (SandboxException exception) {
-            return ToolOutput.error(
-                exception.getCode(),
-                exception.getMessage() == null ? "File operation failed" : exception.getMessage());
+            String message =
+                exception.getCode().startsWith("EDIT_")
+                    ? exception.getMessage()
+                    : ToolErrors.englishMessage(exception.getCode(), exception.getMessage(), "File operation failed");
+            return ToolOutput.error(exception.getCode(), message);
         } catch (IllegalArgumentException exception) {
             return ToolOutput.error(
                 "TOOL_ARGUMENT_INVALID",
-                exception.getMessage() == null ? "Invalid tool argument" : exception.getMessage());
+                ToolErrors.englishMessage("TOOL_ARGUMENT_INVALID", exception.getMessage(), "Invalid tool argument"));
         } catch (RuntimeException exception) {
             log.error("sandbox file operation failed workspaceId={}", id, exception);
             return ToolOutput.error("TOOL_EXECUTION_FAILED", "Tool execution failed");

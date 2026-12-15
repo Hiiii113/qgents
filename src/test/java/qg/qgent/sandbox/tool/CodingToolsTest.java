@@ -85,7 +85,6 @@ class CodingToolsTest {
             .extracting(ToolCallback::name)
             .containsExactlyInAnyOrder("read_file", "write_file", "edit_file");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
-            assertThat(callback.structured()).isTrue();
             assertThat(callback.description()).doesNotContainPattern("[\\u4e00-\\u9fff]");
             assertThat(callback.inputSchema())
                 .doesNotContain("expectedHash", "sha256", "replaceAll")

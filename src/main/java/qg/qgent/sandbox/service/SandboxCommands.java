@@ -2,6 +2,7 @@ package qg.qgent.sandbox.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.execution.entity.ExecutionStatus;
@@ -41,7 +42,6 @@ public class SandboxCommands {
 
     private CommandExecution await(Long id, String directory, List<String> command,
                                    int timeoutSeconds, Map<String, String> environment) {
-        if (command == null || command.isEmpty()) throw new IllegalArgumentException("command must not be empty");
         SandboxSession session = sessions.require(id);
         CommandExecution execution = executions.start(session.sandboxId(),
             SandboxExecutionContext.currentAgentRunId(),
@@ -133,19 +133,7 @@ public class SandboxCommands {
         if ("EXECUTION_QUEUE_UNAVAILABLE".equals(errorCode)) {
             return "Command execution queue is temporarily unavailable";
         }
-        if (reason == null || reason.isBlank() || "工具执行失败".equals(reason)) {
-            return "Command execution failed";
-        }
-        if ("工作目录必须在工作区内".equals(reason)) {
-            return "Working directory must stay inside workspace";
-        }
-        if ("工作目录不存在".equals(reason)) {
-            return "Working directory does not exist";
-        }
-        if ("命令不能为空".equals(reason)) {
-            return "Command must not be empty";
-        }
-        return reason;
+        return ToolErrors.englishMessage(errorCode, reason, "Command execution failed");
     }
 
     private static String formatTruncationNote(

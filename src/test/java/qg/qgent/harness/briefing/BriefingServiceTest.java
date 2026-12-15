@@ -22,6 +22,7 @@ import qg.qgent.chat.service.ChatHistoryService;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.briefing.BriefingService.Scope;
 import qg.qgent.harness.briefing.BriefingService.TaskSource;
+import qg.qgent.harness.briefing.BriefingService.UserBriefingRequest;
 import qg.qgent.harness.dto.AgentPlanResponse;
 import qg.qgent.harness.dto.PlanStep;
 import qg.qgent.harness.dto.PlanStepStatus;
@@ -74,8 +75,8 @@ class BriefingServiceTest {
         agent.setDescription("负责代码评审");
         agent.setSystemPrompt("你只评审 Pull Request");
 
-        String rootPrompt = service.systemPrompt(agent, Scope.ROOT, false, false);
-        String childPrompt = service.systemPrompt(agent, Scope.CHILD, false, false);
+        String rootPrompt = service.systemPrompt(agent, null, null, Scope.ROOT, false, false);
+        String childPrompt = service.systemPrompt(agent, null, null, Scope.CHILD, false, false);
 
         assertThat(rootPrompt)
                 .contains("<identity>", "</identity>", "<rules>", "<collaboration>", "<workspace>", "<memory>")
@@ -103,10 +104,10 @@ class BriefingServiceTest {
         AgentEntity agent = new AgentEntity();
         agent.setName("后端 Agent");
 
-        String topicAdmin = service.systemPrompt(agent, Scope.ROOT, false, true);
-        String topicMember = service.systemPrompt(agent, Scope.ROOT, false, false);
-        String directAdmin = service.systemPrompt(agent, Scope.ROOT, true, true);
-        String childInTopic = service.systemPrompt(agent, Scope.CHILD, false, true);
+        String topicAdmin = service.systemPrompt(agent, null, null, Scope.ROOT, false, true);
+        String topicMember = service.systemPrompt(agent, null, null, Scope.ROOT, false, false);
+        String directAdmin = service.systemPrompt(agent, null, null, Scope.ROOT, true, true);
+        String childInTopic = service.systemPrompt(agent, null, null, Scope.CHILD, false, true);
 
         assertThat(topicAdmin)
                 .contains("<collaboration>", "project admin", "Topic memory")
@@ -205,16 +206,18 @@ class BriefingServiceTest {
 
         String userMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        triggerMessageId,
-                        "deepseek-chat",
-                        TaskSource.topicMention(false, 7L, triggerMessageId, 4L),
-                        "检查登录");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                triggerMessageId,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.topicMention(false, 7L, triggerMessageId, 4L),
+                                "检查登录"));
 
         assertThat(userMessage)
                 .contains("# 项目记忆", "# 分工", "登录改造", "# Topic 记忆")
@@ -258,16 +261,18 @@ class BriefingServiceTest {
 
         String userMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        conversationId,
-                        agentId,
-                        Scope.ROOT,
-                        true,
-                        triggerMessageId,
-                        "deepseek-chat",
-                        TaskSource.directMessage(actor, triggerMessageId, 2L),
-                        "私聊问题");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                conversationId,
+                                agentId,
+                                Scope.ROOT,
+                                true,
+                                triggerMessageId,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.directMessage(actor, triggerMessageId, 2L),
+                                "私聊问题"));
 
         assertThat(userMessage)
                 .contains("<session>", "Direct chat", "Conversation ID: " + conversationId)
@@ -301,16 +306,18 @@ class BriefingServiceTest {
 
         String childMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.CHILD,
-                        false,
-                        null,
-                        "deepseek-chat",
-                        TaskSource.subagent(agentId),
-                        "独立分析接口");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.CHILD,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.subagent(agentId),
+                                "独立分析接口"));
 
         assertThat(childMessage)
                 .contains(
@@ -350,16 +357,18 @@ class BriefingServiceTest {
 
         String evalMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        null,
-                        "deepseek-chat",
-                        TaskSource.task(false, false, actor),
-                        "修复校验逻辑");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "修复校验逻辑"));
 
         assertThat(evalMessage)
                 .contains("Source: Topic task", "Sender: USER " + actor, "修复校验逻辑")
@@ -386,16 +395,18 @@ class BriefingServiceTest {
 
         String message =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        null,
-                        null,
-                        TaskSource.task(false, false, actor),
-                        "简单问题");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                null,
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "简单问题"));
 
         assertThat(message)
                 .contains("<session>", "<environment>", "Date: 2026-12-14", "<current_task>")
@@ -420,17 +431,18 @@ class BriefingServiceTest {
 
         String message =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        null,
-                        "deepseek-chat",
-                        null,
-                        TaskSource.task(false, false, actor),
-                        "什么是 HTTP 幂等性？");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "什么是 HTTP 幂等性？"));
 
         assertThat(message)
                 .contains(
@@ -488,17 +500,18 @@ class BriefingServiceTest {
 
         String rootMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.ROOT,
-                        false,
-                        null,
-                        "deepseek-chat",
-                        null,
-                        TaskSource.task(false, false, actor),
-                        "检查两个仓库");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.ROOT,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                null,
+                                TaskSource.task(false, false, actor),
+                                "检查两个仓库"));
 
         assertThat(rootMessage)
                 .contains(
@@ -515,17 +528,18 @@ class BriefingServiceTest {
 
         String childMessage =
                 service.userMessage(
-                        actor,
-                        projectId,
-                        topicId,
-                        agentId,
-                        Scope.CHILD,
-                        false,
-                        null,
-                        "deepseek-chat",
-                        21L,
-                        TaskSource.subagent(agentId),
-                        "在隔离工作区继续");
+                        new UserBriefingRequest(
+                                actor,
+                                projectId,
+                                topicId,
+                                agentId,
+                                Scope.CHILD,
+                                false,
+                                null,
+                                "deepseek-chat",
+                                21L,
+                                TaskSource.subagent(agentId),
+                                "在隔离工作区继续"));
 
         assertThat(childMessage)
                 .contains(

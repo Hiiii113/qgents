@@ -6,8 +6,11 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.sandbox.service.SandboxCommands;
@@ -53,7 +56,7 @@ public final class WorkspaceTools {
         StringBuilder out = new StringBuilder();
         out.append("Current workspace: ")
             .append(current == null ? "none (default will be used on demand)" : current);
-        if (all == null || all.isEmpty()) {
+        if (all.isEmpty()) {
             out.append("\nWorkspaces: none");
             return ToolOutput.ok(out.toString());
         }
@@ -66,8 +69,8 @@ public final class WorkspaceTools {
                 out.append(" (").append(String.join(", ", flags)).append(')');
             }
             List<WorkspaceRepositoryService.RepositoryView> repos =
-                repositories == null ? List.of() : repositories.list(projectId, workspace);
-            if (repos == null || repos.isEmpty()) {
+                repositories.list(projectId, workspace);
+            if (repos.isEmpty()) {
                 out.append("\n  repositories: none");
             } else {
                 for (WorkspaceRepositoryService.RepositoryView repo : repos) {
@@ -167,10 +170,11 @@ public final class WorkspaceTools {
                 + "its prepared repositories; does not start a sandbox.")
     public ToolOutput useWorkspace(
         @ToolParam(description = "Existing workspace ID") String workspaceId) {
-        WorkspaceEntity workspace = workspaces.require(projectId, requiredResourceId(workspaceId));
+        Long id = requiredResourceId(workspaceId);
+        WorkspaceEntity workspace = requireWorkspace(id);
         session.select(workspace.getId());
         List<WorkspaceRepositoryService.RepositoryView> repos =
-            repositories == null ? List.of() : repositories.list(projectId, workspace);
+            repositories.list(projectId, workspace);
         StringBuilder out = new StringBuilder();
         out.append("Selected workspace ").append(workspace.getId());
         if (Boolean.TRUE.equals(workspace.getIsDefault())) {
@@ -178,15 +182,13 @@ public final class WorkspaceTools {
         }
         out.append('.');
         List<WorkspaceRepositoryService.RepositoryView> ready =
-            repos == null
-                ? List.of()
-                : repos.stream().filter(repo -> "READY".equals(repo.state())).toList();
+            repos.stream().filter(repo -> "READY".equals(repo.state())).toList();
         if (ready.isEmpty()) {
             out.append("\nPrepared repositories: none");
         } else {
             out.append("\nPrepared repositories:");
             for (WorkspaceRepositoryService.RepositoryView repo : ready) {
-                out.append("\n- ").append(formatSelectedRepository(repo));
+                out.append("\n- ").append(repo.formatPrepared());
             }
         }
         return ToolOutput.ok(out.toString());
@@ -210,9 +212,19 @@ public final class WorkspaceTools {
     }
 
     private WorkspaceEntity workspace(String workspaceId) {
-        if (workspaceId != null && !workspaceId.isBlank()) return workspaces.require(projectId, requiredResourceId(workspaceId));
+        if (workspaceId != null && !workspaceId.isBlank()) {
+            return requireWorkspace(requiredResourceId(workspaceId));
+        }
         Long selected = session.workspaceId();
-        return selected == null ? workspaces.defaultWorkspace(projectId) : workspaces.require(projectId, selected);
+        return selected == null ? workspaces.defaultWorkspace(projectId) : requireWorkspace(selected);
+    }
+
+    private WorkspaceEntity requireWorkspace(Long id) {
+        try {
+            return workspaces.require(projectId, id);
+        } catch (IllegalArgumentException exception) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "WORKSPACE_NOT_FOUND", "Workspace does not exist");
+        }
     }
 
     private List<RepositoryRequest> repositoryRequests(List<RepositorySpec> repositories) {
@@ -326,27 +338,17 @@ public final class WorkspaceTools {
         return line.toString();
     }
 
-    private static String formatSelectedRepository(WorkspaceRepositoryService.RepositoryView repo) {
-        StringBuilder line = new StringBuilder();
-        line.append("path=").append(repo.path());
-        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
-            line.append(" (").append(repo.name()).append(')');
-        }
-        String branch =
-            repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
-        String head = WorkspaceRepositoryService.shortHead(repo.head());
-        line.append(", branch=").append(branch);
-        line.append(", head=").append(head == null ? "none" : head);
-        return line.toString();
-    }
-
     private WorkspaceRepositoryService.Preparation blankItem(Long id, String state, String error) {
         return new WorkspaceRepositoryService.Preparation(
             id.toString(), null, null, null, null, null, state, error, null);
     }
 
     private String describe(RuntimeException exception) {
-        return exception.getMessage() == null ? "Workspace operation failed" : exception.getMessage();
+        if (exception instanceof ApiException api) {
+            return ToolErrors.englishMessage(api);
+        }
+        String code = exception instanceof IllegalArgumentException ? "INVALID_ARGUMENT" : null;
+        return ToolErrors.englishMessage(code, exception.getMessage(), "Workspace operation failed");
     }
 
     /**

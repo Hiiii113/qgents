@@ -44,6 +44,12 @@ import reactor.core.publisher.Mono;
 class AgentLoopTest {
     private final ModelClient model = mock(ModelClient.class);
 
+    @org.junit.jupiter.api.BeforeEach
+    void stubDefaultContextWindow() {
+        when(model.contextWindow())
+                .thenReturn(qg.qgent.harness.model.AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+    }
+
     private AgentLoop loop(int rounds) {
         return loop(rounds, Duration.ofMinutes(5));
     }
@@ -1986,6 +1992,8 @@ class AgentLoopTest {
                 .anySatisfy(
                         message ->
                                 assertThat(text(message))
+                                        .startsWith("<recovery_notice source=\"runtime\">\n")
+                                        .endsWith("\n</recovery_notice>")
                                         .contains("max_tokens", "edit_file")
                                         .doesNotContain("file_edit")
                                         .doesNotContainPattern("[\\u4e00-\\u9fff]"));

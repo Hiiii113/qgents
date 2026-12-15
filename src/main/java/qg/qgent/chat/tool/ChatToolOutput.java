@@ -1,6 +1,7 @@
 package qg.qgent.chat.tool;
 
 import qg.qgent.chat.dto.ContextMessage;
+import qg.qgent.chat.dto.MessageResponse;
 
 import java.util.List;
 import java.util.StringJoiner;
@@ -63,6 +64,16 @@ final class ChatToolOutput {
             out.append('\n').append(message.getText());
         }
         return out.toString();
+    }
+
+    static String formatSent(String prefix, MessageResponse sent) {
+        if (sent == null) {
+            return prefix + ".";
+        }
+        StringJoiner meta = new StringJoiner(", ");
+        if (nonBlank(sent.getId())) meta.add("messageId=" + sent.getId());
+        if (sent.getSequence() != null) meta.add("seq=" + sent.getSequence());
+        return meta.length() == 0 ? prefix + "." : prefix + " (" + meta + ").";
     }
 
     static String excerpt(String text) {

@@ -74,6 +74,23 @@ public class WorkspaceRepositoryService {
         String state,
         boolean managed,
         boolean imported) {
+
+        /**
+         * 格式化已就绪仓库的简洁单行摘要（path、可选展示名、branch、7 位短 HEAD）。
+         */
+        public String formatPrepared() {
+            StringBuilder line = new StringBuilder();
+            line.append("path=").append(path);
+            if (name != null && !name.isBlank() && !name.equals(path)) {
+                line.append(" (").append(name).append(')');
+            }
+            String effectiveBranch =
+                branch != null && !branch.isBlank() ? branch : "(detached)";
+            String shortHead = shortHead(head);
+            line.append(", branch=").append(effectiveBranch);
+            line.append(", head=").append(shortHead == null ? "none" : shortHead);
+            return line.toString();
+        }
     }
 
     /**

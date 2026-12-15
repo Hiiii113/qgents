@@ -9,7 +9,6 @@ import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 
 import java.util.Map;
-import java.util.StringJoiner;
 
 /**
  * 根运行在当前私聊会话内主动发送消息的工具（如大型任务开始时的简短概述），发送后继续当前运行。
@@ -40,16 +39,7 @@ public final class DirectMessageTool {
             request.setType("TEXT");
             request.setContent(Map.of("text", text.trim()));
             MessageResponse sent = messages.replyInConversation(agentId, conversationId, request);
-            if (sent == null) {
-                return ToolOutput.ok("Sent direct message.");
-            }
-            StringJoiner meta = new StringJoiner(", ");
-            if (sent.getId() != null && !sent.getId().isBlank()) meta.add("messageId=" + sent.getId());
-            if (sent.getSequence() != null) meta.add("seq=" + sent.getSequence());
-            return ToolOutput.ok(
-                meta.length() == 0
-                    ? "Sent direct message."
-                    : "Sent direct message (" + meta + ").");
+            return ToolOutput.ok(ChatToolOutput.formatSent("Sent direct message", sent));
         });
     }
 }

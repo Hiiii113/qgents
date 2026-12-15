@@ -43,13 +43,6 @@ public class FileWriteTool {
      * 创建或整篇覆盖 UTF-8 文件。
      */
     public ToolOutput write(Path workspace, String path, String content) {
-        if (path == null || path.isBlank() || path.length() > 1024) {
-            throw new IllegalArgumentException("Invalid path");
-        }
-        String text = content == null ? "" : content;
-        if (text.length() > 2 * 1024 * 1024) {
-            throw new IllegalArgumentException("Content exceeds maximum length");
-        }
         Path target = files.resolveForWrite(workspace, path);
         try {
             boolean existed = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
@@ -63,7 +56,7 @@ public class FileWriteTool {
             if (existed) {
                 decodeUtf8(previous);
             }
-            byte[] next = text.getBytes(StandardCharsets.UTF_8);
+            byte[] next = content.getBytes(StandardCharsets.UTF_8);
             // 新建空文件时 previous 与 next 都为空字节数组，存在性已变化，必须实际创建并记为变更。
             boolean changed = !existed || !Arrays.equals(previous, next);
             if (changed) {

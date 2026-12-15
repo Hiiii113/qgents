@@ -214,4 +214,25 @@ class MemoryToolsTest {
         assertThat(topicErr.isFailed()).isTrue();
         assertThat(topicErr.errorCode()).isEqualTo("MEMORY_UNAVAILABLE");
     }
+
+    @Test
+    void chineseMemoryDomainExceptionsTranslateToConciseEnglishAndBugsAreNotSwallowed() {
+        tools.writeMemory("project", "# Rules\n- Keep changes small\n");
+        ToolOutput missingAnchor = tools.editMemory("project", "does-not-exist", "replacement");
+        assertThat(missingAnchor.isFailed()).isTrue();
+        assertThat(missingAnchor.errorCode()).isEqualTo("MEMORY_EDIT_ANCHOR_NOT_FOUND");
+        assertThat(missingAnchor.text())
+                .contains("Anchor text not found in memory")
+                .doesNotContainPattern("[\\u4e00-\\u9fff]");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () ->
+                                qg.qgent.harness.tool.ToolErrors.execute(
+                                        "MEMORY_UNAVAILABLE",
+                                        "Failed to read memory",
+                                        () -> {
+                                            throw new NullPointerException("bug");
+                                        }))
+                .isInstanceOf(NullPointerException.class);
+    }
 }

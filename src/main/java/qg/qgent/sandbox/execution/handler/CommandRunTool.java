@@ -35,10 +35,6 @@ public class CommandRunTool {
         String fullLogPath,
         boolean fullLogSaveFailed) {
 
-        public Outcome(int exitCode, CommandTail stdout, CommandTail stderr) {
-            this(exitCode, stdout, stderr, null, false);
-        }
-
         /**
          * 持久化与返回给模型的结果形状；不包含临时环境变量或宿主机路径。
          */
@@ -69,14 +65,17 @@ public class CommandRunTool {
         Map<String, String> environment,
         Long executionId)
         throws InterruptedException {
-        if (command == null || command.isEmpty()) throw new IllegalArgumentException("命令不能为空");
+        if (command == null || command.isEmpty()) {
+            throw new IllegalArgumentException("Command must not be empty");
+        }
         String workingDirectory = directory == null || directory.isBlank() ? "." : directory;
         Map<String, String> credentials = environment == null ? Map.of() : environment;
         try {
             Path root = localWorkspace.toRealPath();
             Path target = root.resolve(workingDirectory).normalize().toRealPath();
-            if (!target.startsWith(root) || !Files.isDirectory(target))
-                throw new IllegalArgumentException("工作目录必须在工作区内");
+            if (!target.startsWith(root) || !Files.isDirectory(target)) {
+                throw new IllegalArgumentException("Working directory must stay inside workspace");
+            }
             String cwd =
                 "/workspace"
                     + (target.equals(root)
@@ -113,7 +112,7 @@ public class CommandRunTool {
             return new Outcome(
                 result.getExitCode(), stdout, stderr, fullLogPath, fullLogSaveFailed);
         } catch (java.io.IOException exception) {
-            throw new IllegalArgumentException("工作目录不存在", exception);
+            throw new IllegalArgumentException("Working directory does not exist", exception);
         }
     }
 

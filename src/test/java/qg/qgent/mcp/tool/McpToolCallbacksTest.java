@@ -60,7 +60,6 @@ class McpToolCallbacksTest {
                 .isError(false)
                 .build());
 
-        assertThat(callback.structured()).isTrue();
         assertThat(callback.description()).contains("Docs", "Read a documentation page").doesNotContain("项目共享连接");
 
         ToolOutput output = callback.execute("{\"slug\":\"intro\"}");

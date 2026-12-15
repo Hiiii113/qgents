@@ -25,7 +25,6 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 @Component
 @RequiredArgsConstructor
 public class FileEditTool {
-    private static final int MAX_TEXT_BYTES = 256 * 1024;
     private static final long MAX_FILE_BYTES = 2L * 1024 * 1024;
     private final RepositoryFileResolver files;
     private final SandboxProperties properties;
@@ -35,7 +34,6 @@ public class FileEditTool {
     private record MatchedEdit(int index, int start, int end, String replacement) {}
 
     public ToolOutput edit(Path workspace, String path, List<Edit> edits) {
-        validateArguments(path, edits);
         Path target = files.resolveExisting(workspace, path);
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new SandboxException(
@@ -66,33 +64,6 @@ public class FileEditTool {
                 UNPROCESSABLE_ENTITY, "TOOL_PATH_INVALID", "File is not valid UTF-8");
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to edit file: " + exception.getMessage(), exception);
-        }
-    }
-
-    private static void validateArguments(String path, List<Edit> edits) {
-        if (path == null || path.isBlank() || path.length() > 1024) {
-            throw new IllegalArgumentException("Invalid path");
-        }
-        if (edits == null || edits.isEmpty()) {
-            throw new IllegalArgumentException("edits must not be empty");
-        }
-        for (int i = 0; i < edits.size(); i++) {
-            Edit item = edits.get(i);
-            if (item == null) {
-                throw new IllegalArgumentException("edits[" + i + "] must not be null");
-            }
-            if (item.oldText() == null || item.oldText().isEmpty()) {
-                throw new IllegalArgumentException("edits[" + i + "].oldText must not be empty");
-            }
-            if (item.oldText().length() > MAX_TEXT_BYTES) {
-                throw new IllegalArgumentException("edits[" + i + "].oldText exceeds maximum length");
-            }
-            if (item.newText() == null) {
-                throw new IllegalArgumentException("edits[" + i + "].newText must not be null");
-            }
-            if (item.newText().length() > MAX_TEXT_BYTES) {
-                throw new IllegalArgumentException("edits[" + i + "].newText exceeds maximum length");
-            }
         }
     }
 

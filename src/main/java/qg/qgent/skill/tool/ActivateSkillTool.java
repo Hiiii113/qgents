@@ -53,7 +53,9 @@ public class ActivateSkillTool {
                     projectId,
                     parsedSkillId,
                     exception.code());
-                return ToolOutput.error(exception.code(), errorMessage(exception));
+                return ToolOutput.error(
+                    exception.code(),
+                    ToolErrors.englishMessage(exception.code(), exception.getMessage(), "Skill unavailable"));
             } catch (RuntimeException exception) {
                 log.info(
                     "skill activation denied projectId={} skillId={} category={}",
@@ -63,17 +65,5 @@ public class ActivateSkillTool {
                 throw exception;
             }
         });
-    }
-
-    private static String errorMessage(ApiException exception) {
-        String code = exception.code();
-        if ("SKILL_NOT_AVAILABLE".equals(code)) {
-            return "Skill does not exist, is not published, or is not accessible";
-        }
-        if ("PROJECT_NOT_FOUND".equals(code)) {
-            return "Project does not exist or is not accessible";
-        }
-        String message = exception.getMessage();
-        return message == null || message.isBlank() ? "Skill unavailable" : message.strip();
     }
 }

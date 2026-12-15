@@ -973,7 +973,7 @@ class Spec64EvalBoundaryTest {
         }
 
         AgentChatService.TaskRun evalTask(boolean direct) {
-            return new AgentChatService.TaskRun(agentId, projectId, topicId, actorId, null, direct);
+            return AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, direct);
         }
     }
 

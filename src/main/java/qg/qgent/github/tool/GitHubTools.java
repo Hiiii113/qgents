@@ -12,6 +12,7 @@ import qg.qgent.github.client.GitHubApiException;
 import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.sandbox.service.SandboxCommands;
@@ -294,10 +295,20 @@ public class GitHubTools {
                 case "GITHUB_APP_NOT_CONFIGURED", "GITHUB_APP_PRIVATE_KEY_INVALID" -> "GITHUB_NOT_CONFIGURED";
                 default -> failure.code();
             };
-            return errorOutput(code, failure.getMessage(), nextAction(code), failure.status().value(), null);
+            return errorOutput(
+                code,
+                ToolErrors.englishMessage(code, failure.getMessage(), "GitHub operation failed"),
+                nextAction(code),
+                failure.status().value(),
+                null);
         }
         if (exception instanceof IllegalArgumentException) {
-            return errorOutput("INVALID_ARGUMENT", exception.getMessage(), null, null, null);
+            return errorOutput(
+                "INVALID_ARGUMENT",
+                ToolErrors.englishMessage("INVALID_ARGUMENT", exception.getMessage()),
+                null,
+                null,
+                null);
         }
         throw exception;
     }
