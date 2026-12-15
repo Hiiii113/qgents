@@ -8,8 +8,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
+import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.output.CommandOutput.LimitedOutputStream;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +78,38 @@ public class DockerCommandExecutor implements CommandExecutor {
         try {
             return executeLocked(
                 sandbox, workingDirectory, command, timeout, environment, outputDirectory);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public String stageFullLog(SandboxAllocation sandbox, Long executionId, Path outputDirectory) {
+        if (sandbox == null || sandbox.getRuntimeHandle() == null) {
+            throw new IllegalStateException("Sandbox container handle is missing");
+        }
+        String fileName = "qgents-cmd-" + executionId + ".log";
+        String containerPath = "/tmp/" + fileName;
+        ReentrantLock lock =
+            sandboxCommandLocks.computeIfAbsent(
+                sandbox.getRuntimeHandle(), ignored -> new ReentrantLock());
+        lock.lock();
+        try (InputStream tar =
+            CommandOutput.openFullLogTar(
+                outputDirectory, fileName, properties.containerUid(), properties.containerGid())) {
+            docker.copyArchiveToContainerCmd(sandbox.getRuntimeHandle())
+                .withRemotePath("/tmp")
+                .withTarInputStream(tar)
+                .exec();
+            return containerPath;
+        } catch (IOException | RuntimeException exception) {
+            log.warn(
+                "sandbox full log copy failed executionId={} sandboxId={} category={}",
+                executionId,
+                sandbox.getId(),
+                exception.getClass().getSimpleName());
+            throw new IllegalStateException(
+                "Failed to copy full command log to sandbox /tmp", exception);
         } finally {
             lock.unlock();
         }

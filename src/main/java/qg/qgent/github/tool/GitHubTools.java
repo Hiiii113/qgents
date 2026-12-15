@@ -14,7 +14,6 @@ import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.workspace.service.WorkSession;
 
@@ -122,9 +121,9 @@ public class GitHubTools {
             List<String> argv = new ArrayList<>();
             argv.add("git");
             argv.addAll(command);
-            ToolResult raw = commands.run(
+            ToolOutput output = commands.run(
                 session.ensure(), cwd, argv, GitHubRepositoryService.gitAuthEnvironment(credential.token()));
-            return formatCommandResult(raw, credential.token());
+            return redactOutput(output, credential.token());
         } catch (RuntimeException e) {
             return error(e);
         }
@@ -174,48 +173,11 @@ public class GitHubTools {
         return out.toString();
     }
 
-    private ToolOutput formatCommandResult(ToolResult raw, String secretToken) {
-        if (raw == null) {
+    private ToolOutput redactOutput(ToolOutput output, String secretToken) {
+        if (output == null) {
             return ToolOutput.error("COMMAND_FAILED", "Git command returned no result");
         }
-        boolean ok = !Boolean.FALSE.equals(raw.get("ok"));
-        String errorCode = raw.get("errorCode") instanceof String s && !s.isBlank() ? s : "COMMAND_FAILED";
-        String errorMessage = raw.get("error") instanceof String s && !s.isBlank() ? s : "Git command failed";
-        String status = raw.get("status") instanceof String s && !s.isBlank() ? s : null;
-        Integer exitCode = raw.get("exitCode") instanceof Number n ? n.intValue() : null;
-
-        StringBuilder out = new StringBuilder();
-        if (!ok) {
-            out.append("Error [").append(errorCode).append("]: ").append(redact(errorMessage, secretToken));
-            List<String> meta = new ArrayList<>();
-            if (status != null) meta.add("status: " + status);
-            if (exitCode != null) meta.add("exitCode: " + exitCode);
-            if (!meta.isEmpty()) out.append('\n').append(String.join(", ", meta));
-        } else {
-            if (status != null && !"SUCCEEDED".equals(status)) {
-                out.append("status: ").append(status);
-                if (exitCode != null) out.append(", exitCode: ").append(exitCode);
-            } else if (exitCode != null) {
-                out.append("exitCode: ").append(exitCode);
-            } else {
-                out.append("status: SUCCEEDED");
-            }
-        }
-
-        appendStream(out, "stdout", raw.get("stdout"), secretToken);
-        appendStream(out, "stderr", raw.get("stderr"), secretToken);
-
-        String text = out.toString();
-        return ok ? ToolOutput.ok(text) : ToolOutput.errorRaw(errorCode, text);
-    }
-
-    private void appendStream(StringBuilder out, String label, Object streamObj, String secretToken) {
-        if (!(streamObj instanceof Map<?, ?> map)) return;
-        Object rawText = map.get("text");
-        if (!(rawText instanceof String text) || text.isEmpty()) return;
-        boolean truncated = Boolean.TRUE.equals(map.get("truncated"));
-        out.append('\n').append(label).append(truncated ? " (truncated):\n" : ":\n")
-            .append(redact(text, secretToken));
+        return new ToolOutput(output.status(), output.errorCode(), redact(output.text(), secretToken));
     }
 
     private String redact(String text, String secretToken) {

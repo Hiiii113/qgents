@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.execution.handler;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.output.CommandTail;
@@ -18,24 +19,40 @@ import java.util.Map;
 /**
  * 在沙箱容器内执行参数数组；普通命令保存完整输出，带凭证命令只保存有界脱敏输出。
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class CommandRunTool {
     private final CommandExecutor executor;
 
     /**
-     * 命令进程退出码与两个输出流的尾部窗口。
+     * 命令进程退出码、两个输出流的尾部窗口，以及截断后在沙箱 /tmp 中的完整日志状态。
      */
-    public record Outcome(int exitCode, CommandTail stdout, CommandTail stderr) {
+    public record Outcome(
+        int exitCode,
+        CommandTail stdout,
+        CommandTail stderr,
+        String fullLogPath,
+        boolean fullLogSaveFailed) {
+
+        public Outcome(int exitCode, CommandTail stdout, CommandTail stderr) {
+            this(exitCode, stdout, stderr, null, false);
+        }
 
         /**
-         * 持久化与返回给模型的结果形状；不包含临时环境变量。
+         * 持久化与返回给模型的结果形状；不包含临时环境变量或宿主机路径。
          */
         public Map<String, Object> toMap() {
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("stdout", stdout.toMap());
             value.put("stderr", stderr.toMap());
             value.put("outputAvailable", true);
+            if (fullLogPath != null) {
+                value.put("fullLogPath", fullLogPath);
+            }
+            if (fullLogSaveFailed) {
+                value.put("fullLogSaveFailed", true);
+            }
             return value;
         }
     }
@@ -74,10 +91,27 @@ public class CommandRunTool {
                 result = executor.execute(sandbox, cwd, command, timeout, credentials);
                 CommandOutput.save(output, result, credentials);
             }
+            CommandOutput.CombinedTail combined = CommandOutput.tail(output);
+            CommandTail stdout = redact(combined.stdout(), credentials);
+            CommandTail stderr = redact(combined.stderr(), credentials);
+            String fullLogPath = null;
+            boolean fullLogSaveFailed = false;
+            if (credentials.isEmpty() && combined.truncated()) {
+                try {
+                    String staged = executor.stageFullLog(sandbox, executionId, output);
+                    if (staged != null && !staged.isBlank()) {
+                        fullLogPath = staged;
+                    }
+                } catch (RuntimeException exception) {
+                    log.warn(
+                        "command full log staging failed executionId={} category={}",
+                        executionId,
+                        exception.getClass().getSimpleName());
+                    fullLogSaveFailed = true;
+                }
+            }
             return new Outcome(
-                result.getExitCode(),
-                redact(CommandOutput.tail(output, "stdout"), credentials),
-                redact(CommandOutput.tail(output, "stderr"), credentials));
+                result.getExitCode(), stdout, stderr, fullLogPath, fullLogSaveFailed);
         } catch (java.io.IOException exception) {
             throw new IllegalArgumentException("工作目录不存在", exception);
         }

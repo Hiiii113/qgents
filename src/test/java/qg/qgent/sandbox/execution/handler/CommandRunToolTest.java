@@ -6,10 +6,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -118,5 +121,103 @@ class CommandRunToolTest {
                     .stdout()
                     .text())
             .contains("echo hi");
+    }
+
+    @Test
+    void truncatedNormalCommandStagesFullLogInContainerTmp() throws Exception {
+        var executor = mock(CommandExecutor.class);
+        Long executionId = TestIds.next();
+        String longOutput = "EARLY_MARKER\n" + "x".repeat(60_000) + "\nTAIL_MARKER";
+        when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(call -> {
+                Path outputDir = call.getArgument(5);
+                Files.createDirectories(outputDir);
+                Files.writeString(outputDir.resolve("stdout"), longOutput, StandardCharsets.UTF_8);
+                return new CommandExecutionResult(0, List.of(), List.of());
+            });
+        String expectedPath = "/tmp/qgents-cmd-" + executionId + ".log";
+        when(executor.stageFullLog(any(), eq(executionId), any())).thenReturn(expectedPath);
+
+        var outcome =
+            new CommandRunTool(executor)
+                .run(null, root, ".", List.of("cat", "big.log"), Duration.ofSeconds(10), Map.of(), executionId);
+
+        assertThat(outcome.stdout().truncated()).isTrue();
+        assertThat(outcome.stdout().text()).endsWith("TAIL_MARKER").doesNotContain("EARLY_MARKER");
+        assertThat(outcome.fullLogPath()).isEqualTo(expectedPath);
+        assertThat(outcome.fullLogSaveFailed()).isFalse();
+        assertThat(outcome.toMap())
+            .containsEntry("fullLogPath", expectedPath)
+            .doesNotContainKey("fullLogSaveFailed");
+    }
+
+    @Test
+    void nonTruncatedNormalCommandDoesNotStageFullLog() throws Exception {
+        var executor = mock(CommandExecutor.class);
+        Long executionId = TestIds.next();
+        when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(call -> {
+                Path outputDir = call.getArgument(5);
+                Files.createDirectories(outputDir);
+                Files.writeString(outputDir.resolve("stdout"), "short output\n", StandardCharsets.UTF_8);
+                return new CommandExecutionResult(0, List.of("short output"), List.of());
+            });
+
+        var outcome =
+            new CommandRunTool(executor)
+                .run(null, root, ".", List.of("echo", "short"), Duration.ofSeconds(10), Map.of(), executionId);
+
+        assertThat(outcome.stdout().truncated()).isFalse();
+        assertThat(outcome.fullLogPath()).isNull();
+        assertThat(outcome.fullLogSaveFailed()).isFalse();
+        verify(executor, never()).stageFullLog(any(), any(), any());
+    }
+
+    @Test
+    void stagingFailureRecordsFailureWithoutReturningBogusPath() throws Exception {
+        var executor = mock(CommandExecutor.class);
+        Long executionId = TestIds.next();
+        when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
+            .thenAnswer(call -> {
+                Path outputDir = call.getArgument(5);
+                Files.createDirectories(outputDir);
+                Files.writeString(outputDir.resolve("stdout"), "x".repeat(60_000) + "\nEND", StandardCharsets.UTF_8);
+                return new CommandExecutionResult(0, List.of(), List.of());
+            });
+        when(executor.stageFullLog(any(), eq(executionId), any()))
+            .thenThrow(new IllegalStateException("No space left on device"));
+
+        var outcome =
+            new CommandRunTool(executor)
+                .run(null, root, ".", List.of("cat", "big.log"), Duration.ofSeconds(10), Map.of(), executionId);
+
+        assertThat(outcome.exitCode()).isZero();
+        assertThat(outcome.stdout().truncated()).isTrue();
+        assertThat(outcome.stdout().text()).endsWith("END");
+        assertThat(outcome.fullLogPath()).isNull();
+        assertThat(outcome.fullLogSaveFailed()).isTrue();
+        assertThat(outcome.toMap())
+            .doesNotContainKey("fullLogPath")
+            .containsEntry("fullLogSaveFailed", true);
+    }
+
+    @Test
+    void truncatedCredentialedCommandNeverStagesFullLogAndRedactsTail() throws Exception {
+        var executor = mock(CommandExecutor.class);
+        Long executionId = TestIds.next();
+        Map<String, String> environment = Map.of("TOKEN", "super-secret-token-12345");
+        String hugeSecretLine = "prefix " + "super-secret-token-12345 ".repeat(6000) + "TAIL super-secret-token-12345";
+        when(executor.execute(any(), anyString(), anyList(), any(), anyMap()))
+            .thenReturn(new CommandExecutionResult(0, List.of(hugeSecretLine), List.of()));
+
+        var outcome =
+            new CommandRunTool(executor)
+                .run(null, root, ".", List.of("git", "fetch"), Duration.ofSeconds(10), environment, executionId);
+
+        assertThat(outcome.stdout().truncated()).isTrue();
+        assertThat(outcome.stdout().text()).contains("[redacted]").doesNotContain("super-secret-token-12345");
+        assertThat(outcome.fullLogPath()).isNull();
+        assertThat(outcome.fullLogSaveFailed()).isFalse();
+        verify(executor, never()).stageFullLog(any(), any(), any());
     }
 }

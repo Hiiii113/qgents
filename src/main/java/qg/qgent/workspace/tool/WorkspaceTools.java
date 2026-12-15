@@ -10,7 +10,6 @@ import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.harness.tool.ToolResult;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.WorkSession;
@@ -193,15 +192,20 @@ public final class WorkspaceTools {
         return ToolOutput.ok(out.toString());
     }
 
-    @Tool(name = "run_command", description = "在 Docker 沙箱执行 argv 数组，同步等待到结束或超时，返回终态 exitCode 与有界截断的 stdout/stderr。找文件与搜索代码用 rg/find 等命令。directory 相对 Workspace 根，省略为根目录。")
-    public ToolResult runCommand(
-        @ToolParam(description = "可执行文件与参数，如 [git,status]") List<String> command,
-        @ToolParam(description = "相对 Workspace 根的工作目录", required = false) String directory,
-        @ToolParam(description = "超时秒数，1～600，默认 120", required = false) Integer timeoutSeconds) {
-        if (command == null || command.isEmpty()) throw new IllegalArgumentException("命令不能为空");
+    @Tool(
+        name = "run_command",
+        description = "Run a command argv array in the sandbox container and wait for completion or timeout. "
+            + "Returns exit status and bounded tail output (up to 2000 lines or 50 KiB combined); "
+            + "when truncated, includes a container /tmp log path searchable with rg. "
+            + "Use rg/find to search files and code. directory is relative to workspace root.")
+    public ToolOutput runCommand(
+        @ToolParam(description = "Executable and arguments, e.g. [\"git\", \"status\"]") List<String> command,
+        @ToolParam(description = "Working directory relative to workspace root (default: root)", required = false) String directory,
+        @ToolParam(description = "Timeout in seconds (1-600, default: 120)", required = false) Integer timeoutSeconds) {
+        if (command == null || command.isEmpty()) throw new IllegalArgumentException("command must not be empty");
         String cwd = WorkSession.resolveDirectory(".", directory);
         int timeout = timeoutSeconds == null ? 120 : timeoutSeconds;
-        if (timeout < 1 || timeout > 600) throw new IllegalArgumentException("超时秒数须为 1～600");
+        if (timeout < 1 || timeout > 600) throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600");
         return commands.run(session.ensure(), cwd, command, timeout);
     }
 
