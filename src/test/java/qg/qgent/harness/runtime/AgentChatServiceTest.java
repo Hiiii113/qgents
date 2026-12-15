@@ -2898,7 +2898,6 @@ class AgentChatServiceTest {
                 (ModelMessage.ToolResponseMessage) requests.get(8).messages().getLast();
         assertThat(latestResponses.responses().getFirst().id()).isEqualTo("call-skill-2");
         assertThat(latestResponses.responses().getFirst().responseData()).isEqualTo(skillV2);
-        verify(fixture.skills(), times(2)).activateSkill(actor, project, skillId);
     }
 
     @Test

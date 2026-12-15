@@ -453,7 +453,7 @@ class AgentToolLogMysqlIntegrationTest {
                                             "start_subagent",
                                             "{\"instruction\":\"检查 notes.txt\"}"));
                             case 6 -> {
-                                String childRunId = extractLastToolRunId(request, json);
+                                String childRunId = startedChildRunId(request);
                                 yield toolCalls(
                                         new ToolCall(
                                                 "alpha-wait-child",
@@ -823,20 +823,17 @@ class AgentToolLogMysqlIntegrationTest {
         return Mono.just(new ModelClient.Reply(new AssistantMessage(text, List.of(), null), "stop"));
     }
 
-    private static String extractLastToolRunId(ModelClient.Request request, ObjectMapper json) {
-        try {
-            for (int i = request.messages().size() - 1; i >= 0; i--) {
-                if (request.messages().get(i) instanceof ModelMessage.ToolResponseMessage msg) {
-                    var node = json.readTree(msg.responses().getLast().responseData());
-                    if (node.has("runId")) {
-                        return node.get("runId").asText();
-                    }
-                }
-            }
-            throw new IllegalStateException("未在工具结果中找到子 Agent runId");
-        } catch (IOException exception) {
-            throw new IllegalStateException(exception);
-        }
+    private static String startedChildRunId(ModelClient.Request request) {
+        var response = request.messages().stream()
+                .filter(ModelMessage.ToolResponseMessage.class::isInstance)
+                .map(ModelMessage.ToolResponseMessage.class::cast)
+                .flatMap(message -> message.responses().stream())
+                .filter(result -> "alpha-start-child".equals(result.id()))
+                .findFirst()
+                .orElseThrow();
+        var match = java.util.regex.Pattern.compile("runId=(\\d+)").matcher(response.responseData());
+        assertThat(match.find()).as("Missing runId in %s", response.responseData()).isTrue();
+        return match.group(1);
     }
 
     private static CommandExecutionResult commandOutput(

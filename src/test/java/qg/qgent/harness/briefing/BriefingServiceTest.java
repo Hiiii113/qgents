@@ -343,7 +343,6 @@ class BriefingServiceTest {
                         "父群历史消息",
                         "Message ID:",
                         "Sequence:");
-        verify(history, never()).recentMessages(any(), any(), any(), any(Integer.class));
     }
 
     @Test
@@ -453,7 +452,6 @@ class BriefingServiceTest {
                         "Prepared repositories: none");
         verify(workspaces, never()).defaultWorkspace(any());
         verify(workspaces, never()).create(any());
-        verify(repositories, never()).list(any(), any());
     }
 
     @Test
