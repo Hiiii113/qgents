@@ -419,7 +419,7 @@ class AgentToolLogMysqlIntegrationTest {
                                     new ToolCall(
                                             "alpha-edit-fail",
                                             "edit_file",
-                                            "{\"path\":\"notes.txt\",\"oldText\":\"missing\",\"newText\":\"hi\"}"));
+                                            "{\"path\":\"notes.txt\",\"edits\":[{\"oldText\":\"missing\",\"newText\":\"hi\"}]}"));
                             case 2 -> toolCalls(
                                     new ToolCall("alpha-read-1", "read_file", "{\"path\":\"notes.txt\"}"),
                                     new ToolCall("alpha-read-2", "read_file", "{\"path\":\"extra.txt\"}"));
@@ -427,7 +427,7 @@ class AgentToolLogMysqlIntegrationTest {
                                     new ToolCall(
                                             "alpha-edit-ok",
                                             "edit_file",
-                                            "{\"path\":\"notes.txt\",\"oldText\":\"hello\",\"newText\":\"hi\"}"));
+                                            "{\"path\":\"notes.txt\",\"edits\":[{\"oldText\":\"hello\",\"newText\":\"hi\"}]}"));
                             case 4 -> toolCalls(
                                     new ToolCall("alpha-unknown", "nonexistent_tool", "{}"),
                                     new ToolCall("alpha-probe-ok", "mixed_probe", "{\"mode\":\"succeed\"}"),
@@ -510,7 +510,7 @@ class AgentToolLogMysqlIntegrationTest {
                                     new ToolCall(
                                             "beta-edit-fail",
                                             "edit_file",
-                                            "{\"path\":\"notes.txt\",\"oldText\":\"missing\",\"newText\":\"bye\"}"));
+                                            "{\"path\":\"notes.txt\",\"edits\":[{\"oldText\":\"missing\",\"newText\":\"bye\"}]}"));
                             default -> finalReply("beta 完成");
                         };
                     }
