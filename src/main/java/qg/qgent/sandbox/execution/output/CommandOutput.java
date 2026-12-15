@@ -131,6 +131,16 @@ public final class CommandOutput {
                 StandardCharsets.UTF_8
                     .decode(ByteBuffer.wrap(bytes, lineStart, len - lineStart))
                     .toString();
+            // 非法字节解码为 U+FFFD 后可能占用更多 UTF-8 字节。
+            if (text.indexOf('\uFFFD') >= 0) {
+                byte[] decoded = text.getBytes(StandardCharsets.UTF_8);
+                if (decoded.length > maxBytes) {
+                    int first = decoded.length - maxBytes;
+                    while ((decoded[first] & 0xc0) == 0x80) first++;
+                    return new CommandTail(
+                        new String(decoded, first, decoded.length - first, StandardCharsets.UTF_8), true);
+                }
+            }
             return new CommandTail(text, offset > 0 || lineTruncated);
         } catch (IOException exception) {
             throw new IllegalStateException("读取命令输出失败", exception);

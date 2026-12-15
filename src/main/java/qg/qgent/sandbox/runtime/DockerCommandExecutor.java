@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.runtime;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -102,14 +103,13 @@ public class DockerCommandExecutor implements CommandExecutor {
                 .withTarInputStream(tar)
                 .exec();
             return containerPath;
-        } catch (IOException | RuntimeException exception) {
+        } catch (IOException | DockerException | java.io.UncheckedIOException exception) {
             log.warn(
                 "sandbox full log copy failed executionId={} sandboxId={} category={}",
                 executionId,
                 sandbox.getId(),
                 exception.getClass().getSimpleName());
-            throw new IllegalStateException(
-                "Failed to copy full command log to sandbox /tmp", exception);
+            throw new LogStagingException(exception);
         } finally {
             lock.unlock();
         }

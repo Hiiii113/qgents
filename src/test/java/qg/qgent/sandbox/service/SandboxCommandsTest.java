@@ -198,6 +198,25 @@ class SandboxCommandsTest {
     }
 
     @Test
+    void invalidUtf8StillFitsModelBudgetAfterDecoding() throws Exception {
+        when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any())).thenAnswer(call -> {
+            Path directory = call.getArgument(5);
+            var exit = output(directory, "", "", 0);
+            byte[] bytes = new byte[20_000];
+            java.util.Arrays.fill(bytes, (byte) 0xff);
+            Files.write(directory.resolve("stdout"), bytes);
+            Files.writeString(directory.resolve("stdout"), "END", java.nio.file.StandardOpenOption.APPEND);
+            return exit;
+        });
+        when(container.stageFullLog(any(), anyLong(), any())).thenReturn("/tmp/output.log");
+
+        String text = tools.runCommand(List.of("binary"), null, null).text();
+        assertThat(text.getBytes(StandardCharsets.UTF_8).length)
+            .isLessThanOrEqualTo(CommandOutput.MAX_TAIL_BYTES + 512);
+        assertThat(text).contains("END", "/tmp/output.log", "Truncated");
+    }
+
+    @Test
     void stagingFailureStatesAvailableRangeAndNeverEmitsNonexistentPath() throws Exception {
         StringBuilder lines = new StringBuilder();
         for (int i = 1; i <= 2500; i++) {
@@ -206,7 +225,7 @@ class SandboxCommandsTest {
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), lines.toString(), "", 0));
         when(container.stageFullLog(any(), anyLong(), any()))
-            .thenThrow(new IllegalStateException("No space left on device"));
+            .thenThrow(new CommandExecutor.LogStagingException(new java.io.IOException("No space left on device")));
 
         ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);

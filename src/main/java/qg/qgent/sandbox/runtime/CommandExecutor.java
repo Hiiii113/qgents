@@ -53,6 +53,12 @@ public interface CommandExecutor {
         return result;
     }
 
+    final class LogStagingException extends RuntimeException {
+        public LogStagingException(Throwable cause) {
+            super("Failed to copy full command log to sandbox /tmp", cause);
+        }
+    }
+
     /**
      * 将截断的普通命令完整输出复制到沙箱容器的 /tmp 目录，供 rg 直接搜索。
      * 不支持容器临时日志的运行器返回 null；复制失败时抛出异常。

@@ -337,7 +337,7 @@ public class CommandExecutionService {
     /**
      * 读取命令合并尾部输出（最多 2000 行或 50 KiB），用于超时或取消后的部分输出汇总。
      */
-    public CommandOutput.CombinedTail tailOutput(Long executionId) {
+    public Map<String, Object> tailOutput(Long executionId, boolean stageLog) {
         ToolExecutionEntity execution = require(executionId);
         if (!COMMAND_TOOL.equals(execution.getToolName()))
             throw new SandboxException(
@@ -346,7 +346,7 @@ public class CommandExecutionService {
         var directory =
             CommandOutput.directory(
                 paths.resolveLocal(sandbox.getWorkspaceStorageKey()), executionId);
-        return CommandOutput.tail(directory);
+        return commands.outcome(sandbox, executionId, directory, -1, Map.of(), stageLog).toMap();
     }
 
     private void run(

@@ -185,7 +185,7 @@ class CommandRunToolTest {
                 return new CommandExecutionResult(0, List.of(), List.of());
             });
         when(executor.stageFullLog(any(), eq(executionId), any()))
-            .thenThrow(new IllegalStateException("No space left on device"));
+            .thenThrow(new CommandExecutor.LogStagingException(new java.io.IOException("No space left on device")));
 
         var outcome =
             new CommandRunTool(executor)

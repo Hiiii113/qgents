@@ -8,9 +8,11 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import com.github.dockerjava.httpclient5.ApacheDockerHttpClient;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -76,7 +78,7 @@ class DockerSandboxCommandIntegrationTest {
     private final List<Runnable> cleanups = new ArrayList<>();
 
     @BeforeAll
-    static void checkDockerAvailability() {
+    static void checkDockerAvailability() throws IOException {
         String configuredHost = System.getenv("DOCKER_HOST");
         if (configuredHost != null && !configuredHost.isBlank()) {
             dockerHost = configuredHost.strip();
@@ -90,7 +92,11 @@ class DockerSandboxCommandIntegrationTest {
         try (DockerClient probe = createDockerClient(dockerHost)) {
             probe.pingCmd().exec();
             probe.inspectImageCmd(sandboxImage).exec();
-        } catch (Exception unavailable) {
+        } catch (RuntimeException unavailable) {
+            // docker-java wraps transport IO failures in a plain RuntimeException.
+            if (!(unavailable instanceof NotFoundException) && !(unavailable.getCause() instanceof IOException)) {
+                throw unavailable;
+            }
             Assumptions.assumeTrue(
                 false,
                 "Docker or sandbox image " + sandboxImage + " unavailable: " + unavailable.getMessage());
@@ -106,10 +112,7 @@ class DockerSandboxCommandIntegrationTest {
     @AfterEach
     void tearDown() throws Exception {
         for (int i = cleanups.size() - 1; i >= 0; i--) {
-            try {
-                cleanups.get(i).run();
-            } catch (RuntimeException ignored) {
-            }
+            cleanups.get(i).run();
         }
         cleanups.clear();
         if (workers != null) {
@@ -283,6 +286,21 @@ class DockerSandboxCommandIntegrationTest {
         assertThat(record.getResultJson())
             .contains("\"fullLogSaveFailed\":true")
             .doesNotContain("fullLogPath");
+    }
+
+    @Test
+    void timeoutKeepsSearchablePartialLog() throws Exception {
+        Harness harness = startHarness(null);
+        ToolOutput output = harness.tools().runCommand(
+            List.of("sh", "-c", "echo EARLY_TIMEOUT; seq 1 30000; echo LAST_LINE; sleep 30"), null, 2);
+
+        assertThat(output.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
+        assertThat(output.text()).contains("LAST_LINE").doesNotContain("EARLY_TIMEOUT");
+        Matcher matcher = FULL_LOG_PATH.matcher(output.text());
+        assertThat(matcher.find()).isTrue();
+        ToolOutput recovered = harness.tools().runCommand(
+            List.of("rg", "EARLY_TIMEOUT", matcher.group(1)), null, 30);
+        assertThat(recovered.text()).contains("Exit code: 0", "EARLY_TIMEOUT");
     }
 
     private Harness startHarness(String tmpMountOverride) throws Exception {

@@ -90,30 +90,36 @@ public class CommandRunTool {
                 result = executor.execute(sandbox, cwd, command, timeout, credentials);
                 CommandOutput.save(output, result, credentials);
             }
-            CommandOutput.CombinedTail combined = CommandOutput.tail(output);
-            CommandTail stdout = redact(combined.stdout(), credentials);
-            CommandTail stderr = redact(combined.stderr(), credentials);
-            String fullLogPath = null;
-            boolean fullLogSaveFailed = false;
-            if (credentials.isEmpty() && combined.truncated()) {
-                try {
-                    String staged = executor.stageFullLog(sandbox, executionId, output);
-                    if (staged != null && !staged.isBlank()) {
-                        fullLogPath = staged;
-                    }
-                } catch (RuntimeException exception) {
-                    log.warn(
-                        "command full log staging failed executionId={} category={}",
-                        executionId,
-                        exception.getClass().getSimpleName());
-                    fullLogSaveFailed = true;
-                }
-            }
-            return new Outcome(
-                result.getExitCode(), stdout, stderr, fullLogPath, fullLogSaveFailed);
+            return outcome(sandbox, executionId, output, result.getExitCode(), credentials, credentials.isEmpty());
         } catch (java.io.IOException exception) {
             throw new IllegalArgumentException("Working directory does not exist", exception);
         }
+    }
+
+    public Outcome outcome(
+        SandboxAllocation sandbox, Long executionId, Path output, int exitCode,
+        Map<String, String> credentials, boolean stageLog) {
+        CommandOutput.CombinedTail combined = CommandOutput.tail(output);
+        CommandTail stdout = redact(combined.stdout(), credentials);
+        CommandTail stderr = redact(combined.stderr(), credentials);
+        String fullLogPath = null;
+        boolean fullLogSaveFailed = false;
+        if (stageLog && combined.truncated()) {
+            try {
+                String staged = executor.stageFullLog(sandbox, executionId, output);
+                if (staged != null && !staged.isBlank()) {
+                    fullLogPath = staged;
+                }
+            } catch (CommandExecutor.LogStagingException exception) {
+                log.warn(
+                    "command full log staging failed executionId={} category={}",
+                    executionId,
+                    exception.getClass().getSimpleName());
+                fullLogSaveFailed = true;
+            }
+        }
+        return new Outcome(
+            exitCode, stdout, stderr, fullLogPath, fullLogSaveFailed);
     }
 
     /**

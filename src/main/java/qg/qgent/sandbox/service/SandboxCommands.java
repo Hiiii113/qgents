@@ -62,17 +62,12 @@ public class SandboxCommands {
 
     private ToolOutput result(CommandExecution execution, boolean credentialed) {
         Map<String, Object> recorded = execution.result();
-        CommandTail stdout;
-        CommandTail stderr;
-        if (recorded.containsKey("stdout") && recorded.containsKey("stderr")) {
-            stdout = readTail(recorded.get("stdout"));
-            stderr = readTail(recorded.get("stderr"));
-        } else {
-            // 超时/取消没有正常 Outcome，但流式命令可能已留下部分输出。
-            CommandOutput.CombinedTail partial = executions.tailOutput(execution.id());
-            stdout = partial.stdout();
-            stderr = partial.stderr();
+        if (!recorded.containsKey("stdout") || !recorded.containsKey("stderr")) {
+            recorded = executions.tailOutput(
+                execution.id(), !credentialed && execution.status() == ExecutionStatus.TIMED_OUT);
         }
+        CommandTail stdout = readTail(recorded.get("stdout"));
+        CommandTail stderr = readTail(recorded.get("stderr"));
 
         boolean failed = execution.status() != ExecutionStatus.SUCCEEDED;
         String errorCode = failed ? resolveErrorCode(execution) : null;
