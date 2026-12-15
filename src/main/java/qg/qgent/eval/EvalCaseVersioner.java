@@ -104,6 +104,37 @@ public final class EvalCaseVersioner {
             }
         }
         out.put("otherTopics", otherTopics);
+        if (state.getSkills() != null && !state.getSkills().isEmpty()) {
+            List<Map<String, Object>> skills = new ArrayList<>();
+            for (EvalCase.SkillSpec skill : state.getSkills()) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("name", skill.getName());
+                item.put("description", skill.getDescription());
+                item.put("content", resolveText(evalsDir, skill.getContent()));
+                item.put("visibility", skill.getVisibility());
+                skills.add(item);
+            }
+            out.put("skills", skills);
+        }
+        if (state.getExtraWorkspaces() != null && !state.getExtraWorkspaces().isEmpty()) {
+            List<Map<String, Object>> extra = new ArrayList<>();
+            for (EvalCase.ExtraWorkspaceSpec ws : state.getExtraWorkspaces()) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                if (ws.getCodingRepo() != null) {
+                    Map<String, Object> repo = new LinkedHashMap<>();
+                    repo.put("fixtureDir", ws.getCodingRepo().getFixtureDir());
+                    repo.put("targetDir", ws.getCodingRepo().getTargetDir());
+                    if (evalsDir != null && ws.getCodingRepo().getFixtureDir() != null) {
+                        repo.put(
+                            "fixtureDigest",
+                            digestDirectory(evalsDir.resolve(ws.getCodingRepo().getFixtureDir())));
+                    }
+                    item.put("codingRepo", repo);
+                }
+                extra.add(item);
+            }
+            out.put("extraWorkspaces", extra);
+        }
         if (state.getCodingRepo() != null) {
             Map<String, Object> coding = new LinkedHashMap<>();
             coding.put("fixtureDir", state.getCodingRepo().getFixtureDir());

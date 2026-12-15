@@ -177,6 +177,14 @@ class EvalComparisonTest {
         assertThat(cmp.bothPassedEfficiency().avgWallClockMs().delta()).isCloseTo(-1000.0, offset(0.01));
         assertThat(cmp.bothPassedEfficiency().avgTotalTokens().delta()).isCloseTo(-600.0, offset(0.01));
 
+        // 工具调用次数与缓存命中率对比（#76 报告必需指标）
+        assertThat(cmp.avgToolCalls()).isNotNull();
+        assertThat(cmp.avgToolCalls().pairedCases()).isEqualTo(3);
+        assertThat(cmp.cacheHitRatePp()).isNotNull();
+        assertThat(cmp.cacheHitRatePp().pairedCases()).isEqualTo(3);
+        assertThat(cmp.cacheHitRatePp().baseline()).isCloseTo(50.0, offset(0.01));
+        assertThat(cmp.cacheHitRatePp().current()).isCloseTo(50.0, offset(0.01));
+
         // 汇总与 Markdown 渲染必须包含所有关键段
         EvalReport.SuiteReport suite = EvalReportSummary.summarize(current.meta(), current.attempts(), cmp);
         assertThat(suite.errored()).isEqualTo(1);
@@ -184,6 +192,9 @@ class EvalComparisonTest {
         String md = EvalReportRenderer.renderMarkdown(suite, null);
         assertThat(md)
             .contains("Baseline Comparison")
+            .contains("Avg Tool Calls")
+            .contains("Cache Hit Rate (%)")
+            .contains("Tool Usage Diffs")
             .contains("Both-Passed Efficiency Subset")
             .contains("Improved Cases")
             .contains("coding.hidden.rate_effective_on_boundary")

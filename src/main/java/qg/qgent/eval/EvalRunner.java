@@ -37,6 +37,7 @@ import qg.qgent.chat.service.TopicService;
 import qg.qgent.eval.entity.EvalBatchEntity;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
+import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
@@ -53,6 +54,8 @@ import qg.qgent.project.entity.ProjectMemberEntity;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
+import qg.qgent.skill.entity.SkillEntity;
+import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.dto.TeamCreateRequest;
 import qg.qgent.team.dto.TeamResponse;
 import qg.qgent.team.entity.TeamMemberEntity;
@@ -82,6 +85,7 @@ public class EvalRunner {
     private final TopicService groupService;
     private final AgentService agentService;
     private final MessageMapper messageMapper;
+    private final SkillMapper skillMapper;
     private final ProjectMemoryService projectMemoryService;
     private final TopicMemoryService groupMemoryService;
     private final AgentMemoryService agentMemoryService;
@@ -123,7 +127,7 @@ public class EvalRunner {
         List<EvalCase> allCases = EvalCase.loadAll(evalsDir.resolve("cases"), objectMapper);
         List<EvalCase> selected =
             allCases.stream()
-                .filter(c -> options.caseId() == null || options.caseId().equals(c.getId()))
+                .filter(c -> matchesCaseFilter(c.getId(), options.caseId()))
                 .filter(
                     c ->
                         options.suite() == null
@@ -453,6 +457,35 @@ public class EvalRunner {
                         new AttemptRun(rootRunIds, RunStatus.CANCELLED.name(), elapsedMs(wallStart),
                             totalMetrics, totalRounds, allTools, finalResponse), timeout);
                 }
+                if (outcome.status() == RunStatus.FAILED) {
+                    FailureCode failureCode = loadFailureCode(lastRunId);
+                    String upstreamError =
+                        classifyUpstreamEnvironmentError(outcome.status(), failureCode, finalResponse);
+                    if (upstreamError != null) {
+                        List<AgentRunToolEntity> allTools = collectDeduplicatedTools(rootRunIds);
+                        return buildAttemptReport(
+                            batchMeta,
+                            snapshot,
+                            attempt,
+                            evidencePath,
+                            modelConfig,
+                            new AttemptRun(
+                                rootRunIds,
+                                lastRunStatus,
+                                elapsedMs(wallStart),
+                                totalMetrics,
+                                totalRounds,
+                                allTools,
+                                finalResponse),
+                            new EvalGrader.GradingResult(
+                                EvalReport.Verdict.ERROR,
+                                "UPSTREAM_API_ERROR",
+                                upstreamError,
+                                List.of(),
+                                List.of(),
+                                List.of(upstreamError)));
+                    }
+                }
                 if (i + 1 < turns.size()) {
                     appendHistory(
                         env.defaultTopicId(), env.nextSeq(), actorId, null, "USER", turn.getInstruction());
@@ -738,6 +771,28 @@ public class EvalRunner {
             }
         }
 
+        if (state != null && state.getSkills() != null && !state.getSkills().isEmpty()) {
+            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            for (EvalCase.SkillSpec spec : state.getSkills()) {
+                SkillEntity skill = new SkillEntity();
+                skill.setProjectId(projectId);
+                skill.setCreatedBy(adminId);
+                skill.setName(spec.getName());
+                skill.setDescription(spec.getDescription());
+                skill.setContent(EvalCaseVersioner.resolveText(evalsDir, spec.getContent()));
+                skill.setVisibility(
+                    spec.getVisibility() == null || spec.getVisibility().isBlank()
+                        ? "PROJECT_SHARED"
+                        : spec.getVisibility().trim());
+                skill.setStatus("PUBLISHED");
+                skill.setReviewerId(adminId);
+                skill.setReviewedAt(now);
+                skill.setCreatedAt(now);
+                skill.setUpdatedAt(now);
+                skillMapper.insert(skill);
+            }
+        }
+
         Path codingRepoDir = null;
         String baseSha = null;
         if (state != null && state.getCodingRepo() != null) {
@@ -747,6 +802,18 @@ public class EvalRunner {
             baseSha =
                 LocalCodingRepoMaterializer.materializeRepo(
                     evalsDir.resolve(state.getCodingRepo().getFixtureDir()), codingRepoDir);
+        }
+        if (state != null && state.getExtraWorkspaces() != null && !state.getExtraWorkspaces().isEmpty()) {
+            for (EvalCase.ExtraWorkspaceSpec extra : state.getExtraWorkspaces()) {
+                WorkspaceEntity extraWs = workspaceService.create(projectId);
+                if (extra.getCodingRepo() != null) {
+                    Path extraDir =
+                        directoryService.workspace(projectId, WorkspaceService.directoryName(extraWs));
+                    LocalCodingRepoMaterializer.materializeRepo(
+                        evalsDir.resolve(extra.getCodingRepo().getFixtureDir()),
+                        extraDir.resolve(extra.getCodingRepo().getTargetDir()));
+                }
+            }
         }
 
         return new SeededEnv(
@@ -810,6 +877,56 @@ public class EvalRunner {
         projectMember.setUserId(userId);
         projectMember.setRole("PROJECT_MEMBER");
         projectMemberMapper.insert(projectMember);
+    }
+
+    private FailureCode loadFailureCode(Long runId) {
+        if (runId == null) return null;
+        AgentRunEntity row = agentRunMapper.selectById(runId);
+        return row == null ? null : row.getFailureCode();
+    }
+
+    /**
+     * 区分上游模型基础设施故障（欠费/鉴权/限流/5xx/连接中断）与业务失败，
+     * 避免将外部 API 环境故障计入有效通过率分母。
+     */
+    static String classifyUpstreamEnvironmentError(
+        RunStatus status, FailureCode failureCode, String responseText) {
+        if (status != RunStatus.FAILED) {
+            return null;
+        }
+        if (failureCode != null && failureCode.upstreamRetryable()) {
+            return "上游模型环境故障 [" + failureCode.name() + "]: " + (responseText == null ? "" : responseText);
+        }
+        if (responseText == null || responseText.isBlank()) {
+            return null;
+        }
+        String lower = responseText.toLowerCase(Locale.ROOT);
+        if (lower.contains("insufficient balance")
+            || lower.contains("402:")
+            || lower.contains("401:")
+            || lower.contains("403:")
+            || lower.contains("429:")
+            || lower.contains("unexpectedstatuscodeexception")
+            || lower.contains("unauthorizedexception")
+            || lower.contains("permissiondeniedexception")
+            || lower.contains("ratelimitexception")
+            || lower.contains("internalserverexception")
+            || lower.contains("connection refused")) {
+            return "上游模型环境故障: " + responseText;
+        }
+        return null;
+    }
+
+    static boolean matchesCaseFilter(String caseId, String caseFilter) {
+        if (caseFilter == null || caseFilter.isBlank()) {
+            return true;
+        }
+        for (String token : caseFilter.split(",")) {
+            if (token.trim().equals(caseId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static int resolveTimeoutSeconds(Options options, EvalCase evalCase) {

@@ -118,6 +118,7 @@ public final class EvalComparison {
         MetricDelta passRatePp,
         MetricDelta criteriaPassRatePp,
         MetricDelta avgRounds,
+        MetricDelta avgToolCalls,
         MetricDelta avgWallClockMs,
         MetricDelta avgTtftMs,
         MetricDelta toolSuccessRatePp,
@@ -125,6 +126,7 @@ public final class EvalComparison {
         MetricDelta avgCompletionTokens,
         MetricDelta avgReasoningTokens,
         MetricDelta avgCachedTokens,
+        MetricDelta cacheHitRatePp,
         MetricDelta avgTotalTokens,
         MetricDelta avgCost,
         BothPassedEfficiency bothPassedEfficiency,
@@ -193,6 +195,8 @@ public final class EvalComparison {
             reason,
             List.of(),
             0,
+            null,
+            null,
             null,
             null,
             null,
@@ -323,6 +327,7 @@ public final class EvalComparison {
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.passRate, 100.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.criteriaPassRate, 100.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgRounds, 1.0),
+            pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgToolCalls, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgWallClockMs, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgTtftMs, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.toolSuccessRate, 100.0),
@@ -330,6 +335,7 @@ public final class EvalComparison {
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgCompletionTokens, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgReasoningTokens, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgCachedTokens, 1.0),
+            pairedDelta(commonBaseStats, commonCurrStats, s -> s.cacheHitRate, 100.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgTotalTokens, 1.0),
             pairedDelta(commonBaseStats, commonCurrStats, s -> s.avgCost, 1.0),
             bothPassed,
@@ -511,6 +517,10 @@ public final class EvalComparison {
         Double criteriaPassRate = avgNullable(valid, EvalReport.AttemptReport::criteriaPassRate);
         Double avgRounds =
             avgNullable(valid, a -> a.rounds() == null ? null : a.rounds().doubleValue());
+        Double avgToolCalls =
+            valid.isEmpty()
+                ? null
+                : valid.stream().mapToInt(EvalReport.AttemptReport::toolCalls).average().orElse(0.0);
         Double avgWall =
             valid.isEmpty()
                 ? null
@@ -531,6 +541,17 @@ public final class EvalComparison {
                 valid, a -> a.reasoningTokens() == null ? null : a.reasoningTokens().doubleValue());
         Double avgCached =
             avgNullable(valid, a -> a.cachedTokens() == null ? null : a.cachedTokens().doubleValue());
+        long promptSum =
+            valid.stream()
+                .filter(a -> a.promptTokens() != null)
+                .mapToLong(EvalReport.AttemptReport::promptTokens)
+                .sum();
+        long cachedSum =
+            valid.stream()
+                .filter(a -> a.promptTokens() != null)
+                .mapToLong(a -> a.cachedTokens() == null ? 0L : a.cachedTokens())
+                .sum();
+        Double cacheHitRate = promptSum > 0L ? (double) cachedSum / promptSum : null;
         Double avgTotalTokens =
             avgNullable(
                 valid,
@@ -570,6 +591,7 @@ public final class EvalComparison {
             passRate,
             criteriaPassRate,
             avgRounds,
+            avgToolCalls,
             avgWall,
             avgTtft,
             avgModel,
@@ -579,6 +601,7 @@ public final class EvalComparison {
             avgCompletion,
             avgReasoning,
             avgCached,
+            cacheHitRate,
             avgTotalTokens,
             avgCost,
             criterionMap);
@@ -737,6 +760,7 @@ public final class EvalComparison {
         Double passRate,
         Double criteriaPassRate,
         Double avgRounds,
+        Double avgToolCalls,
         Double avgWallClockMs,
         Double avgTtftMs,
         Double avgModelTimeMs,
@@ -746,6 +770,7 @@ public final class EvalComparison {
         Double avgCompletionTokens,
         Double avgReasoningTokens,
         Double avgCachedTokens,
+        Double cacheHitRate,
         Double avgTotalTokens,
         Double avgCost,
         Map<String, CriterionAcc> criterionRates) {}
