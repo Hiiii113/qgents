@@ -4,9 +4,13 @@ import qg.qgent.harness.tool.ParallelTool;
 import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
+import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.workspace.service.WorkSession;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 面向模型的文件工具：直接返回原文和简洁英文结果，不维护文件版本缓存。
@@ -63,24 +67,46 @@ public class CodingTools {
         return files.writeFile(session.ensure(), path, content);
     }
 
+    public record EditSpec(
+        @ToolParam(description = "Exact text to replace (must match uniquely in the original file)")
+        String oldText,
+        @ToolParam(description = "Replacement text (empty string deletes the matched text)")
+        String newText) {}
+
     @Tool(
         name = "edit_file",
         description =
-            "Replace exact text in an existing UTF-8 file while preserving line endings. "
-                + "By default oldText must match once; add surrounding context or set replaceAll=true for multiple matches. "
-                + "Pass empty newText to delete matched text.")
+            "Apply one or more exact text edits to an existing UTF-8 file in a single atomic write, preserving line endings. "
+                + "Every edit's oldText must match uniquely in the original file and matched ranges must not overlap. "
+                + "If any edit fails validation, the file is left unchanged. Pass empty newText to delete matched text.")
     public ToolOutput editFile(
         @ToolParam(description = "Workspace-relative file path") String path,
-        @ToolParam(description = "Exact text to replace (may span multiple lines)") String oldText,
-        @ToolParam(description = "Replacement text (empty string deletes the matched text)") String newText,
-        @ToolParam(description = "Replace all matches instead of requiring a unique match (default false)", required = false)
-        Boolean replaceAll) {
+        @ToolParam(description = "Non-empty list of independent edits matched against the original file")
+        List<EditSpec> edits) {
         path = resolveFile(path);
-        if (oldText == null || oldText.isEmpty() || newText == null) {
-            throw new IllegalArgumentException("oldText must not be empty and newText must not be null");
+        List<FileEditTool.Edit> validated = validateEdits(edits);
+        return files.editFile(session.ensure(), path, validated);
+    }
+
+    private static List<FileEditTool.Edit> validateEdits(List<EditSpec> edits) {
+        if (edits == null || edits.isEmpty()) {
+            throw new IllegalArgumentException("edits must not be empty");
         }
-        return files.editFile(
-            session.ensure(), path, oldText, newText, Boolean.TRUE.equals(replaceAll));
+        List<FileEditTool.Edit> result = new ArrayList<>(edits.size());
+        for (int i = 0; i < edits.size(); i++) {
+            EditSpec item = edits.get(i);
+            if (item == null) {
+                throw new IllegalArgumentException("edits[" + i + "] must not be null");
+            }
+            if (item.oldText() == null || item.oldText().isEmpty()) {
+                throw new IllegalArgumentException("edits[" + i + "].oldText must not be empty");
+            }
+            if (item.newText() == null) {
+                throw new IllegalArgumentException("edits[" + i + "].newText must not be null");
+            }
+            result.add(new FileEditTool.Edit(item.oldText(), item.newText()));
+        }
+        return result;
     }
 
     private String resolveFile(String value) {
