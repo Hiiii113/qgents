@@ -37,6 +37,7 @@ class GitHubRepositoryServiceTest {
     private final GitHubAppProperties properties = new GitHubAppProperties();
     private final TokenService tokens =
             new TokenService("01234567890123456789012345678901", 15, 30, 30);
+    private final BareRepositoryPreparer bareRepositories = mock(BareRepositoryPreparer.class);
     @TempDir Path root;
     private ProjectDirectoryService directories;
     private GitHubRepositoryService service;
@@ -47,7 +48,8 @@ class GitHubRepositoryServiceTest {
         var sandboxProperties = new qg.qgent.sandbox.config.SandboxProperties();
         sandboxProperties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
         service = new GitHubRepositoryService(installations, states, repositories, projects, access, app,
-            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties));
+            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties),
+            bareRepositories);
         when(access.isCanonicalTeamOwner(team, actor)).thenReturn(true);
         var entity = new ProjectEntity();
         entity.setId(project);
@@ -110,6 +112,7 @@ class GitHubRepositoryServiceTest {
         var installation = installation();
         when(installations.selectById(installation.getId())).thenReturn(installation);
         when(app.repositories(12L)).thenReturn(List.of(remote()));
+        when(app.installationToken(12L, 34L)).thenReturn("token");
         var imported = service.importRepository(actor, project, installation.getId(), 34L);
         assertThat(imported.getFullName()).isEqualTo("owner/repo");
         assertThat(imported.getDefaultBranch()).isEqualTo("main");
@@ -119,6 +122,42 @@ class GitHubRepositoryServiceTest {
                 .isSameAs(imported);
         verify(repositories).insert(any(ProjectRepositoryEntity.class));
         verify(access, times(2)).requireProjectAdmin(project, actor);
+    }
+
+    @Test
+    void importingRepositoryCleansStaleDataAndDoesNotRecordWhenBareFetchFails() throws Exception {
+        var installation = installation();
+        when(installations.selectById(installation.getId())).thenReturn(installation);
+        when(app.repositories(12L)).thenReturn(List.of(remote()));
+        when(app.installationToken(12L, 34L)).thenReturn("token");
+        Path staleBare = directories.repositoryGit(project, 34L);
+        Files.createDirectories(staleBare);
+        Files.writeString(staleBare.resolve("stale"), "old");
+        doThrow(new qg.qgent.common.web.ApiException(
+                org.springframework.http.HttpStatus.GATEWAY_TIMEOUT,
+                "REPOSITORY_IMPORT_TIMED_OUT", "仓库代码拉取超时，请稍后重试"))
+            .when(bareRepositories)
+            .prepare(eq(project), eq(34L), any(), any(), any());
+        assertThatThrownBy(
+                () -> service.importRepository(actor, project, installation.getId(), 34L))
+            .isInstanceOfSatisfying(
+                qg.qgent.common.web.ApiException.class,
+                error -> assertThat(error.code()).isEqualTo("REPOSITORY_IMPORT_TIMED_OUT"));
+        assertThat(staleBare).doesNotExist();
+        verify(repositories, never()).insert(any(ProjectRepositoryEntity.class));
+    }
+
+    @Test
+    void importingRepositoryStoresMetadataOnlyAfterBarePreparation() {
+        var installation = installation();
+        when(installations.selectById(installation.getId())).thenReturn(installation);
+        when(app.repositories(12L)).thenReturn(List.of(remote()));
+        when(app.installationToken(12L, 34L)).thenReturn("token");
+        service.importRepository(actor, project, installation.getId(), 34L);
+        var order = inOrder(bareRepositories, repositories);
+        order.verify(bareRepositories).prepare(eq(project), eq(34L),
+            eq("https://github.com/owner/repo.git"), eq("token"), any());
+        order.verify(repositories).insert(any(ProjectRepositoryEntity.class));
     }
 
     @Test

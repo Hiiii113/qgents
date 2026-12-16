@@ -43,6 +43,7 @@ public class GitHubRepositoryService {
     private final TokenService tokens;
     private final ProjectDirectoryService directories;
     private final WorkspaceOperationLock locks;
+    private final BareRepositoryPreparer bareRepositories;
 
     /**
      * 安装回调地址由 GitHub App 设置里的 Setup URL 决定，代码无法覆盖。
@@ -193,7 +194,6 @@ public class GitHubRepositoryService {
         return suspended > 0 ? "PARTIALLY_SUSPENDED" : "ACTIVE";
     }
 
-    @Transactional
     public ProjectRepositoryEntity importRepository(
         Long actor, Long projectId, Long installationId, long repositoryId) {
         access.requireProjectAdmin(projectId, actor);
@@ -205,25 +205,40 @@ public class GitHubRepositoryService {
                 .filter(r -> r.repositoryId() == repositoryId)
                 .findFirst()
                 .orElseThrow(() -> invalid("仓库不在此安装的授权范围内"));
-        var existing =
-            repositories.selectOne(
-                Wrappers.<ProjectRepositoryEntity>lambdaQuery()
-                    .eq(ProjectRepositoryEntity::getProjectId, projectId)
-                    .eq(
-                        ProjectRepositoryEntity::getProviderRepositoryId,
-                        repositoryId));
-        if (existing != null) return existing;
-        var repository = new ProjectRepositoryEntity();
-        repository.setProjectId(projectId);
-        repository.setInstallationId(installationId);
-        apply(repository, remote);
-        try {
-            repositories.insert(repository);
-        } catch (DuplicateKeyException e) {
-            throw new ApiException(
-                HttpStatus.CONFLICT, "REPOSITORY_ALREADY_IMPORTED", "仓库已导入，请刷新列表");
-        }
-        return repository;
+        return locks.execute(
+            projectId + "/repos/" + repositoryId,
+            () -> {
+                var existing = imported(projectId, repositoryId);
+                if (existing != null) return existing;
+                // 没有导入记录时目录只可能是上次失败留下的残留，先清掉避免影响本次准备。
+                directories.deleteRepository(projectId, repositoryId);
+                String token =
+                    app.installationToken(installation.getProviderInstallationId(), repositoryId);
+                bareRepositories.prepare(
+                    projectId,
+                    repositoryId,
+                    "https://github.com/" + remote.fullName() + ".git",
+                    token,
+                    properties.importTimeout());
+                var repository = new ProjectRepositoryEntity();
+                repository.setProjectId(projectId);
+                repository.setInstallationId(installationId);
+                apply(repository, remote);
+                try {
+                    repositories.insert(repository);
+                } catch (DuplicateKeyException e) {
+                    throw new ApiException(
+                        HttpStatus.CONFLICT, "REPOSITORY_ALREADY_IMPORTED", "仓库已导入，请刷新列表");
+                }
+                return repository;
+            });
+    }
+
+    private ProjectRepositoryEntity imported(Long projectId, long repositoryId) {
+        return repositories.selectOne(
+            Wrappers.<ProjectRepositoryEntity>lambdaQuery()
+                .eq(ProjectRepositoryEntity::getProjectId, projectId)
+                .eq(ProjectRepositoryEntity::getProviderRepositoryId, repositoryId));
     }
 
     // 单条删除在仓库锁释放前提交，避免 prepare 读到尚未提交的旧绑定并重建工作树。

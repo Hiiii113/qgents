@@ -10,10 +10,10 @@ COPY src ./src
 # 镜像打包跳过测试，提交前使用 JDK 21 和 Maven 在宿主机执行 mvn clean package。
 RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -DskipTests package
 
-# 运行阶段：curl 用于 Compose 健康检查，CA 证书用于 HTTPS 访问。
+# 运行阶段：curl 用于 Compose 健康检查，CA 证书用于 HTTPS 访问，git 用于导入仓库时拉取 bare 仓。
 FROM eclipse-temurin:21-jre-noble
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 qgents \
     && useradd --uid 10001 --gid qgents --create-home qgents

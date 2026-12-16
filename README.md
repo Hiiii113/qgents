@@ -52,7 +52,7 @@ Qgents 目前处于 **MVP 阶段**，适合本地体验、技术探索和继续�
 | 路径 | 需要安装 | 说明 |
 | --- | --- | --- |
 | 只看界面（Mock） | Node.js `^20.19` 或 `>=22.12` | 前端使用 Vite 8；不需要 Java、MySQL、Redis 或 Docker。 |
-| 真实本地开发 | JDK 21、Maven 3.9+、Docker（含 Compose v2） | 另需用于生成 RSA 密钥的 `openssl`，以及前端所需的 Node.js。 |
+| 真实本地开发 | JDK 21、Maven 3.9+、Docker（含 Compose v2） | 另需用于生成 RSA 密钥的 `openssl`、后端导入仓库时调用的 Git，以及前端所需的 Node.js。 |
 
 ### 方案一：只启动前端，先看界面
 
