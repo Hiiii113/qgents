@@ -363,7 +363,7 @@ class AgentPlanAndDeliveryFlowTest {
             }
             return switch (round.incrementAndGet()) {
                 case 1 -> toolCall("read_file", "{}");
-                case 2 -> toolCall("run_command", "{\"command\":[]}");
+                case 2 -> toolCall("run_command", "{\"command\":\" \\n\\t\"}");
                 case 3 -> toolCall("read_file", "{\"path\":\"broken.txt\"}");
                 default -> reply("已记录工具错误");
             };

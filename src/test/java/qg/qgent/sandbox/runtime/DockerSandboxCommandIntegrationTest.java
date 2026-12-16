@@ -128,19 +128,14 @@ class DockerSandboxCommandIntegrationTest {
     void dualStreamsMultibyteNonZeroExitAndAuditRecordsWorkInRealSandbox() throws Exception {
         Harness harness = startHarness(null);
 
+        String dualScript =
+            "python3 -c \"import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
+                + "sys.stderr.write('错误输出: 警告 ⚠️\\n'); sys.exit(7)\"";
         ToolOutput dual =
             SandboxExecutionContext.within(
                 701L,
                 "real-dual-call",
-                () ->
-                    harness.tools().runCommand(
-                        List.of(
-                            "python3",
-                            "-c",
-                            "import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
-                                + "sys.stderr.write('错误输出: 警告 ⚠️\\n'); sys.exit(7)"),
-                        null,
-                        30));
+                () -> harness.tools().runCommand(dualScript, null, 30));
 
         assertThat(dual.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(dual.errorCode()).isNull();
@@ -161,7 +156,7 @@ class DockerSandboxCommandIntegrationTest {
             .containsOnly(record.getId());
 
         ToolOutput stdoutOnly =
-            harness.tools().runCommand(List.of("python3", "-c", "print('clean stdout')"), null, 30);
+            harness.tools().runCommand("python3 -c \"print('clean stdout')\"", null, 30);
         assertThat(stdoutOnly.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(stdoutOnly.text())
             .contains("Exit code: 0")
@@ -170,10 +165,31 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     @Test
-    void truncatedMultibyteLogIsSavedInSandboxTmpAndSearchableFromStartWithRg() throws Exception {
+    void bashScriptPreservesQuotesPipesAndDefaultExitSemantics() throws Exception {
         Harness harness = startHarness(null);
 
         String script =
+            "printf '%s\\n' \"quoted value\" 'single quoted' "
+                + "| tr '[:lower:]' '[:upper:]'; false | true";
+        ToolOutput piped = harness.tools().runCommand(script, null, 30);
+
+        assertThat(piped.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(piped.text())
+            .contains("Exit code: 0")
+            .contains("QUOTED VALUE")
+            .contains("SINGLE QUOTED")
+            .doesNotContain("stderr:");
+
+        ToolOutput lastCommandFailure = harness.tools().runCommand("true | false", null, 30);
+        assertThat(lastCommandFailure.status()).isEqualTo(ToolOutput.Status.OK);
+        assertThat(lastCommandFailure.text()).contains("Exit code: 1");
+    }
+
+    @Test
+    void truncatedMultibyteLogIsSavedInSandboxTmpAndSearchableFromStartWithRg() throws Exception {
+        Harness harness = startHarness(null);
+
+        String python =
             "import sys\n"
                 + "sys.stdout.write('EARLY_STDOUT_MARKER_42: 中文开头 🚀\\n')\n"
                 + "for i in range(1, 2200):\n"
@@ -183,9 +199,10 @@ class DockerSandboxCommandIntegrationTest {
                 + "for i in range(1, 150):\n"
                 + "    sys.stderr.write(f'err-{i:03d}: stderr detail line\\n')\n"
                 + "sys.stderr.write('FINAL_STDERR_MARKER_88: 最终错误\\n')\n";
+        String script = "python3 - <<'PY'\n" + python + "PY";
 
         ToolOutput truncated =
-            harness.tools().runCommand(List.of("python3", "-c", script), null, 60);
+            harness.tools().runCommand(script, null, 60);
 
         assertThat(truncated.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(truncated.text())
@@ -204,7 +221,7 @@ class DockerSandboxCommandIntegrationTest {
         // Use rg directly inside the SAME sandbox container to recover early stdout & stderr lines.
         ToolOutput rgStdout =
             harness.tools().runCommand(
-                List.of("rg", "-n", "EARLY_STDOUT_MARKER_42", containerLogPath), null, 30);
+                "rg -n EARLY_STDOUT_MARKER_42 " + containerLogPath, null, 30);
         assertThat(rgStdout.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(rgStdout.text())
             .contains("Exit code: 0")
@@ -212,7 +229,7 @@ class DockerSandboxCommandIntegrationTest {
 
         ToolOutput rgStderr =
             harness.tools().runCommand(
-                List.of("rg", "-n", "EARLY_STDERR_MARKER_77", containerLogPath), null, 30);
+                "rg -n EARLY_STDERR_MARKER_77 " + containerLogPath, null, 30);
         assertThat(rgStderr.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(rgStderr.text())
             .contains("Exit code: 0")
@@ -257,7 +274,7 @@ class DockerSandboxCommandIntegrationTest {
         assertThat(Files.readString(hostOutputDir.resolve("stderr"))).doesNotContain(secret);
 
         // Verify NO temp log file was written into container /tmp for the credentialed execution.
-        ToolOutput lsTmp = harness.tools().runCommand(List.of("ls", "-A", "/tmp"), null, 30);
+        ToolOutput lsTmp = harness.tools().runCommand("ls -A /tmp", null, 30);
         assertThat(lsTmp.text()).doesNotContain("qgents-cmd-" + record.getId() + ".log");
     }
 
@@ -265,14 +282,15 @@ class DockerSandboxCommandIntegrationTest {
     void tmpfsSpaceFullFailsGracefullyWithoutReturningNonexistentPath() throws Exception {
         Harness harness = startHarness("rw,noexec,nosuid,size=64k");
 
-        String script =
+        String python =
             "import sys\n"
                 + "sys.stdout.write('EARLY_ENOSPC_MARKER\\n')\n"
                 + "for i in range(4000):\n"
                 + "    sys.stdout.write(f'line-{i:04d}: ' + 'x' * 70 + '\\n')\n"
                 + "sys.stdout.write('TAIL_AFTER_ENOSPC\\n')\n";
+        String script = "python3 - <<'PY'\n" + python + "PY";
 
-        ToolOutput output = harness.tools().runCommand(List.of("python3", "-c", script), null, 60);
+        ToolOutput output = harness.tools().runCommand(script, null, 60);
 
         assertThat(output.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(output.text())
@@ -292,14 +310,14 @@ class DockerSandboxCommandIntegrationTest {
     void timeoutKeepsSearchablePartialLog() throws Exception {
         Harness harness = startHarness(null);
         ToolOutput output = harness.tools().runCommand(
-            List.of("sh", "-c", "echo EARLY_TIMEOUT; seq 1 30000; echo LAST_LINE; sleep 30"), null, 2);
+            "echo EARLY_TIMEOUT; seq 1 30000; echo LAST_LINE; sleep 30", null, 2);
 
         assertThat(output.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
         assertThat(output.text()).contains("LAST_LINE").doesNotContain("EARLY_TIMEOUT");
         Matcher matcher = FULL_LOG_PATH.matcher(output.text());
         assertThat(matcher.find()).isTrue();
         ToolOutput recovered = harness.tools().runCommand(
-            List.of("rg", "EARLY_TIMEOUT", matcher.group(1)), null, 30);
+            "rg EARLY_TIMEOUT " + matcher.group(1), null, 30);
         assertThat(recovered.text()).contains("Exit code: 0", "EARLY_TIMEOUT");
     }
 

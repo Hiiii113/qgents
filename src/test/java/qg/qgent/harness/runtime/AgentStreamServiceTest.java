@@ -98,7 +98,7 @@ class AgentStreamServiceTest {
         sink.toolFinished("call-2", "read_file", "ok", null, "{\"content\":\"private code\"}");
         sink.toolStarted("call-3", "custom_neutral", "{\"raw\":\"hidden\"}");
         sink.toolFinished("call-3", "custom_neutral", "done", null, "plain text output");
-        sink.toolStarted("call-4", "run_command", "{\"command\":[\"git\",\"status\"]}");
+        sink.toolStarted("call-4", "run_command", "{\"command\":\"git status | head -5\"}");
         sink.toolFinished("call-4", "run_command", "cancelled", null, "cancelled");
         sink.toolStarted("call-5", "write_file", "{\"path\":\"src/Big.java\",\"content\":\"truncated…");
         sink.toolFinished("call-5", "write_file", "ok", null, "{\"ok\":true}");
@@ -145,6 +145,28 @@ class AgentStreamServiceTest {
     }
 
     @Test
+    void commandSummaryUsesSimpleLeadingExecutableAndFallsBackForComplexScripts() {
+        AgentRunEntity run = run();
+        when(groups.memberUserIds(run.getTopicId())).thenReturn(Set.of(run.getCreatedBy()));
+
+        RunStreamSink sink = service.sink(run);
+        sink.toolStarted("path", "run_command", "{\"command\":\"./scripts/build.sh --release\"}");
+        sink.toolStarted("absolute", "run_command", "{\"command\":\"/usr/bin/rg TODO src | head\"}");
+        sink.toolStarted("assignment", "run_command", "{\"command\":\"TOKEN=/path/secret command\"}");
+        sink.toolStarted("quoted", "run_command", "{\"command\":\"'git' status\"}");
+        sink.toolStarted("legacy-array", "run_command", "{\"command\":[\"git\",\"status\"]}");
+
+        assertThat(recent(run, run.getCreatedBy()).getSteps())
+            .extracting(ExecutionStep::summary)
+            .containsExactly(
+                "执行命令 build.sh",
+                "执行命令 rg",
+                "执行命令",
+                "执行命令",
+                "执行命令");
+    }
+
+    @Test
     void aggregatesSubagentStepsIntoRootRunAndSettlesCancelledChildSteps() {
         AgentRunEntity root = run();
         AgentRunEntity child = childOf(root);
@@ -155,7 +177,7 @@ class AgentStreamServiceTest {
         rootSink.toolStarted("root-1", "start_subagent", "{}");
         rootSink.toolFinished("root-1", "start_subagent", "ok", null, "{\"ok\":true}");
         childSink.roundStarted();
-        childSink.toolStarted("child-1", "run_command", "{\"command\":[\"mvn\",\"test\"]}");
+        childSink.toolStarted("child-1", "run_command", "{\"command\":\"mvn -q test | tee build.log\"}");
         childSink.toolFinished("child-1", "run_command", "ok", null, "{\"ok\":true}");
         childSink.toolStarted("child-2", "edit_file", "{\"path\":\"src/App.java\"}");
 
@@ -339,7 +361,7 @@ class AgentStreamServiceTest {
     void cancellationOverridesToolActivityUntilTerminalEvent() {
         AgentRunEntity run = run();
         RunStreamSink sink = service.sink(run);
-        sink.toolStarted("call", "run_command", "{\"command\":[\"git\",\"status\"]}");
+        sink.toolStarted("call", "run_command", "{\"command\":\"git status\"}");
         service.statusChanged(run.getId(), RunStatus.CANCELLING);
         assertThat(updatesOf(run).getLast())
             .containsEntry("status", "CANCELLING")

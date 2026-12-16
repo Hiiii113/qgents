@@ -264,7 +264,10 @@ class AgentToolLogMysqlIntegrationTest {
                 .thenAnswer(invocation -> {
                     List<String> cmd = invocation.getArgument(2);
                     Path outputDir = invocation.getArgument(5);
-                    String first = cmd.getFirst();
+                    String first =
+                            cmd.size() >= 3 && "bash".equals(cmd.get(0)) && "-c".equals(cmd.get(1))
+                                    ? cmd.get(2).strip().split("\\s+", 2)[0]
+                                    : cmd.getFirst();
                     return switch (first) {
                         case "mvn" -> commandOutput(outputDir, "", "1 test failed", 5);
                         case "broken-bin" ->
@@ -511,14 +514,14 @@ class AgentToolLogMysqlIntegrationTest {
                         int step = betaStep.incrementAndGet();
                         return switch (step) {
                             case 1 -> toolCalls(
-                                    new ToolCall("beta-cmd-nonzero", "run_command", "{\"command\":[\"mvn\",\"test\"]}"));
+                                    new ToolCall("beta-cmd-nonzero", "run_command", "{\"command\":\"mvn test\"}"));
                             case 2 -> toolCalls(
-                                    new ToolCall("beta-cmd-startfail", "run_command", "{\"command\":[\"broken-bin\"]}"));
+                                    new ToolCall("beta-cmd-startfail", "run_command", "{\"command\":\"broken-bin\"}"));
                             case 3 -> toolCalls(
                                     new ToolCall(
                                             "beta-cmd-timeout",
                                             "run_command",
-                                            "{\"command\":[\"timeout-bin\"],\"timeoutSeconds\":5}"));
+                                            "{\"command\":\"timeout-bin\",\"timeoutSeconds\":5}"));
                             case 4 -> toolCalls(
                                     new ToolCall(
                                             "beta-edit-fail",
@@ -574,7 +577,7 @@ class AgentToolLogMysqlIntegrationTest {
                     public Mono<Reply> stream(Request request, java.util.function.Consumer<String> onTextDelta) {
                         if (cancelStep.incrementAndGet() == 1) {
                             return toolCalls(
-                                    new ToolCall("beta-cmd-cancel", "run_command", "{\"command\":[\"hang-cancel\"]}"));
+                                    new ToolCall("beta-cmd-cancel", "run_command", "{\"command\":\"hang-cancel\"}"));
                         }
                         return finalReply("不应到达");
                     }
