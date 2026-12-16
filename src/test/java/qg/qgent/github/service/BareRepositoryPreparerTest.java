@@ -24,12 +24,16 @@ class BareRepositoryPreparerTest {
         Path source = createSourceRepository();
         ProjectDirectoryService directories = directories();
         var preparer = new BareRepositoryPreparer(directories);
+        Path staleTemp = directories.gitRoot(projectId).resolve(repositoryId + ".git.tmp-stale");
+        Files.createDirectories(staleTemp);
+        Files.writeString(staleTemp.resolve("partial"), "old");
 
         preparer.prepare(
             projectId, repositoryId, source.toUri().toString(), "token", Duration.ofSeconds(30));
 
         Path bare = directories.repositoryGit(projectId, repositoryId);
         assertThat(bare.resolve("refs/remotes/origin/main")).exists();
+        assertThat(staleTemp).doesNotExist();
         try (var entries = Files.list(bare.getParent())) {
             assertThat(entries.map(path -> path.getFileName().toString()).toList())
                 .containsExactly(repositoryId + ".git");

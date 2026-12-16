@@ -33,6 +33,8 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class GitHubRepositoryService {
+    public static final String FETCH_REFSPEC = "+refs/heads/*:refs/remotes/origin/*";
+
     private final GitHubInstallationMapper installations;
     private final GitHubInstallationStateMapper states;
     private final ProjectRepositoryMapper repositories;
@@ -194,6 +196,7 @@ public class GitHubRepositoryService {
         return suspended > 0 ? "PARTIALLY_SUSPENDED" : "ACTIVE";
     }
 
+    // git 拉取最长持续到导入超时，不放在数据库事务里占着连接；失败时清理刚准备的 bare 仓。
     public ProjectRepositoryEntity importRepository(
         Long actor, Long projectId, Long installationId, long repositoryId) {
         access.requireProjectAdmin(projectId, actor);
@@ -208,7 +211,7 @@ public class GitHubRepositoryService {
         return locks.execute(
             projectId + "/repos/" + repositoryId,
             () -> {
-                var existing = imported(projectId, repositoryId);
+                var existing = findImported(projectId, repositoryId);
                 if (existing != null) return existing;
                 // 没有导入记录时目录只可能是上次失败留下的残留，先清掉避免影响本次准备。
                 directories.deleteRepository(projectId, repositoryId);
@@ -217,9 +220,9 @@ public class GitHubRepositoryService {
                 bareRepositories.prepare(
                     projectId,
                     repositoryId,
-                    "https://github.com/" + remote.fullName() + ".git",
+                    remoteUrl(remote.fullName()),
                     token,
-                    properties.importTimeout());
+                    properties.getImportTimeout());
                 var repository = new ProjectRepositoryEntity();
                 repository.setProjectId(projectId);
                 repository.setInstallationId(installationId);
@@ -229,12 +232,19 @@ public class GitHubRepositoryService {
                 } catch (DuplicateKeyException e) {
                     throw new ApiException(
                         HttpStatus.CONFLICT, "REPOSITORY_ALREADY_IMPORTED", "仓库已导入，请刷新列表");
+                } catch (RuntimeException exception) {
+                    directories.deleteRepository(projectId, repositoryId);
+                    throw exception;
                 }
                 return repository;
             });
     }
 
-    private ProjectRepositoryEntity imported(Long projectId, long repositoryId) {
+    public static String remoteUrl(String fullName) {
+        return "https://github.com/" + fullName + ".git";
+    }
+
+    private ProjectRepositoryEntity findImported(Long projectId, long repositoryId) {
         return repositories.selectOne(
             Wrappers.<ProjectRepositoryEntity>lambdaQuery()
                 .eq(ProjectRepositoryEntity::getProjectId, projectId)

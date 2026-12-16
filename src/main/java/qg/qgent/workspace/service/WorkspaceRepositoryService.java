@@ -269,7 +269,7 @@ public class WorkspaceRepositoryService {
             sandboxWorkspaceId,
             projectId,
             providerRepositoryId,
-            "https://github.com/" + remote.getFullName() + ".git");
+            GitHubRepositoryService.remoteUrl(remote.getFullName()));
         String token = github.repositoryTokenByProviderId(actor, projectId, providerRepositoryId);
         fetch(sandboxWorkspaceId, projectId, providerRepositoryId, token);
         String baseCommit =
@@ -403,7 +403,7 @@ public class WorkspaceRepositoryService {
                     "--git-dir=" + containerGit(projectId, providerRepositoryId),
                     "config",
                     "remote.origin.fetch",
-                    "+refs/heads/*:refs/remotes/origin/*"),
+                    GitHubRepositoryService.FETCH_REFSPEC),
                 Map.of(),
                 "无法配置仓库 origin 的 fetch refspec");
         }
@@ -420,7 +420,7 @@ public class WorkspaceRepositoryService {
                 "--quiet",
                 "--no-tags",
                 "origin",
-                "+refs/heads/*:refs/remotes/origin/*"),
+                GitHubRepositoryService.FETCH_REFSPEC),
             GitHubRepositoryService.gitAuthEnvironment(token),
             "无法从远端获取仓库");
     }

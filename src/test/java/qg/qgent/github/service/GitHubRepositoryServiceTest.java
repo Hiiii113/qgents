@@ -7,6 +7,9 @@ import static org.mockito.Mockito.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.workspace.service.WorkspaceOperationLock;
 import java.time.LocalDateTime;
@@ -133,31 +136,38 @@ class GitHubRepositoryServiceTest {
         Path staleBare = directories.repositoryGit(project, 34L);
         Files.createDirectories(staleBare);
         Files.writeString(staleBare.resolve("stale"), "old");
-        doThrow(new qg.qgent.common.web.ApiException(
-                org.springframework.http.HttpStatus.GATEWAY_TIMEOUT,
+        doThrow(new ApiException(
+                HttpStatus.GATEWAY_TIMEOUT,
                 "REPOSITORY_IMPORT_TIMED_OUT", "仓库代码拉取超时，请稍后重试"))
             .when(bareRepositories)
             .prepare(eq(project), eq(34L), any(), any(), any());
         assertThatThrownBy(
                 () -> service.importRepository(actor, project, installation.getId(), 34L))
             .isInstanceOfSatisfying(
-                qg.qgent.common.web.ApiException.class,
+                ApiException.class,
                 error -> assertThat(error.code()).isEqualTo("REPOSITORY_IMPORT_TIMED_OUT"));
         assertThat(staleBare).doesNotExist();
         verify(repositories, never()).insert(any(ProjectRepositoryEntity.class));
     }
 
     @Test
-    void importingRepositoryStoresMetadataOnlyAfterBarePreparation() {
+    void importingRepositoryCleansPreparedBareWhenRecordInsertFails() throws Exception {
         var installation = installation();
         when(installations.selectById(installation.getId())).thenReturn(installation);
         when(app.repositories(12L)).thenReturn(List.of(remote()));
         when(app.installationToken(12L, 34L)).thenReturn("token");
-        service.importRepository(actor, project, installation.getId(), 34L);
-        var order = inOrder(bareRepositories, repositories);
-        order.verify(bareRepositories).prepare(eq(project), eq(34L),
-            eq("https://github.com/owner/repo.git"), eq("token"), any());
-        order.verify(repositories).insert(any(ProjectRepositoryEntity.class));
+        doAnswer(invocation -> {
+                Files.createDirectories(directories.repositoryGit(project, 34L));
+                return null;
+            })
+            .when(bareRepositories)
+            .prepare(eq(project), eq(34L), any(), any(), any());
+        when(repositories.insert(any(ProjectRepositoryEntity.class)))
+            .thenThrow(new DataIntegrityViolationException("insert failed"));
+        assertThatThrownBy(
+                () -> service.importRepository(actor, project, installation.getId(), 34L))
+            .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(directories.repositoryGit(project, 34L)).doesNotExist();
     }
 
     @Test

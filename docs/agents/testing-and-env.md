@@ -8,6 +8,7 @@
   ```powershell
   mvn test
   ```
+  `BareRepositoryPreparerTest` 会在本机调用 `git`，运行测试的机器需安装 Git。
 - **定向单测**（PowerShell 中含逗号的 `-Dtest` 参数需整体加引号）：
   ```powershell
   mvn "-Dtest=BriefingServiceTest,AgentLoopTest" test
