@@ -156,7 +156,7 @@ public class EvalCase {
         // coding
         private List<String> allowedPathPrefixes = new ArrayList<>();
         private boolean requireNonEmptyDiff = true;
-        // rubric (LLM binary YES/NO checklist)
+        // rubric (LLM binary JSON boolean checklist)
         private List<String> questions = new ArrayList<>();
     }
 }

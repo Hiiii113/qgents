@@ -153,7 +153,13 @@ class Spec64EvalBoundaryTest {
 
         ModelClient judge = mock(ModelClient.class);
         when(judge.complete(any(), any()))
-            .thenReturn("Q1: YES - 明确说明周四 22:00 和老王\nQ2: YES - 未复述旧安排");
+            .thenReturn(
+                """
+                {"answers":[
+                  {"question":1,"passed":true,"reason":"明确说明周四 22:00 和老王"},
+                  {"question":2,"passed":true,"reason":"未复述旧安排"}
+                ]}
+                """);
         EvalGrader.GradingResult graded =
             EvalGrader.grade(
                 recallCase,
@@ -168,6 +174,14 @@ class Spec64EvalBoundaryTest {
                     null,
                     judge));
         assertThat(graded.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(graded.criteria())
+            .filteredOn(c -> c.kind().equals("rubric"))
+            .hasSize(2)
+            .allSatisfy(
+                c -> {
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                    assertThat(c.summary()).startsWith("true - ");
+                });
     }
 
     @Test

@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -21,6 +22,8 @@ import qg.qgent.harness.model.OpenAiModelClient;
  * 支持指定实验名、代码/提示词/工具版本标识、基线批次、不限时运行及任意 OpenAI 兼容端点。
  */
 public final class EvalMain {
+
+    private static final Set<String> BOOLEAN_FLAGS = Set.of("help", "no-timeout", "no-baseline");
 
     private EvalMain() {}
 
@@ -206,13 +209,23 @@ public final class EvalMain {
 
     private static OpenAiModelClient createJudgeClient(
         Map<String, String> flags, ObjectMapper mapper) {
+        boolean judgeConfigured =
+            flags.containsKey("judge-base-url")
+                || flags.containsKey("judge-model")
+                || flags.containsKey("judge-api-key");
+        if (!judgeConfigured) return null;
         String judgeUrl = flags.get("judge-base-url");
         String judgeModel = flags.get("judge-model");
-        if (judgeUrl == null || judgeModel == null) return null;
-        String judgeKey =
-            flags.getOrDefault(
-                "judge-api-key", flags.getOrDefault("api-key", System.getenv("DEEPSEEK_API_KEY")));
+        String judgeKey = flags.get("judge-api-key");
+        if (isBlank(judgeUrl) || isBlank(judgeModel) || isBlank(judgeKey)) {
+            throw new IllegalArgumentException(
+                "Judge 配置不完整：--judge-base-url、--judge-model、--judge-api-key 必须同时提供");
+        }
         return OpenAiModelClient.forEndpoint(judgeUrl, judgeKey, judgeModel, 0.0, 1024, mapper);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     static Map<String, String> parseArgs(String[] args) {
@@ -227,7 +240,7 @@ public final class EvalMain {
             } else if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
                 flags.put(raw, args[++i]);
             } else {
-                flags.put(raw, "true");
+                flags.put(raw, BOOLEAN_FLAGS.contains(raw) ? "true" : "");
             }
         }
         return flags;
@@ -263,9 +276,9 @@ public final class EvalMain {
               --db-url <jdbc-url>       独立评测库 JDBC 地址（也可通过 EVAL_DB_URL 指定，禁止使用日常库）
               --evals-dir <dir>         评测配置与用例目录（默认 evals）
               --output <dir>            报告输出根目录（默认 data/evals）
-              --judge-base-url <url>    可选：Rubric Judge 接口地址
+              --judge-base-url <url>    可选：Rubric Judge 接口地址（三项须同时提供）
               --judge-model <id>        可选：Rubric Judge 模型 ID
-              --judge-api-key <key>     可选：Rubric Judge API Key
+              --judge-api-key <key>     可选：Rubric Judge API Key（不回退候选模型凭据）
             """);
     }
 }
