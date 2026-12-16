@@ -9,4 +9,10 @@
             GREATEST(COALESCE(last_read_sequence_no, 0), VALUES(last_read_sequence_no))
     </insert>
 
+    <delete id="deleteByTopicIds">
+        DELETE FROM topic_read_state
+        WHERE topic_id IN
+        <foreach collection="topicIds" item="topicId" open="(" separator="," close=")">#{topicId}</foreach>
+    </delete>
+
 </mapper>

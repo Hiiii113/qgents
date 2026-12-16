@@ -15,4 +15,10 @@
           <foreach collection="topicIds" item="gid" open="(" separator="," close=")">#{gid}</foreach>
     </select>
 
+    <delete id="deleteByTopicIds">
+        DELETE FROM user_topic_preference
+        WHERE topic_id IN
+        <foreach collection="topicIds" item="topicId" open="(" separator="," close=")">#{topicId}</foreach>
+    </delete>
+
 </mapper>

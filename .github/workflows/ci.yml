@@ -55,6 +55,7 @@ jobs:
             'harness.mapper.AgentPlanMapperTest'
             'harness.mapper.AgentRunMapperTest'
             'harness.service.AgentRunServiceTest'
+            'team.service.TeamDisbandMysqlIntegrationTest'
             'sandbox.runtime.DockerSandboxCommandIntegrationTest'
           )
           foreach ($suite in $required) {

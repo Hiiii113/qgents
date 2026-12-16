@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.mysql.cj.jdbc.MysqlDataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.UUID;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
@@ -15,6 +17,7 @@ import org.junit.jupiter.api.Assumptions;
 public final class IsolatedMysql implements AutoCloseable {
     private final String serverUrl;
     private final String database;
+    private final String databaseUrl;
     private final String username;
     private final String password;
     private final SqlSession session;
@@ -34,6 +37,7 @@ public final class IsolatedMysql implements AutoCloseable {
             statement.execute("CREATE DATABASE `" + database + "` CHARACTER SET utf8mb4");
         }
         String url = base + database + options;
+        databaseUrl = url;
         try (var connection = DriverManager.getConnection(url, username, password);
              var statement = connection.createStatement()) {
             statement.execute(Files.readString(Path.of("src/main/resources/db/qgents_schema.sql")));
@@ -61,6 +65,10 @@ public final class IsolatedMysql implements AutoCloseable {
 
     public <T> T mapper(Class<T> type) {
         return session.getMapper(type);
+    }
+
+    public Connection openConnection() throws SQLException {
+        return DriverManager.getConnection(databaseUrl, username, password);
     }
 
     @Override

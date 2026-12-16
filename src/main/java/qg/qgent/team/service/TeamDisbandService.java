@@ -11,6 +11,7 @@ import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
 import qg.qgent.chat.entity.TopicEntity;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.attachment.storage.AvatarStorageService;
@@ -25,6 +26,7 @@ import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.mapper.TeamMapper;
+import qg.qgent.user.mapper.UserTopicPreferenceMapper;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceService;
@@ -41,6 +43,8 @@ public class TeamDisbandService {
     private final NotificationMapper notificationMapper;
     private final TopicMapper chatTopicMapper;
     private final MessageMapper messageMapper;
+    private final TopicReadStateMapper topicReadStateMapper;
+    private final UserTopicPreferenceMapper userTopicPreferenceMapper;
     private final AgentRunMapper agentRuns;
     private final AgentMapper agentMapper;
     private final WorkspaceMapper workspaceMapper;
@@ -140,7 +144,12 @@ public class TeamDisbandService {
             Wrappers.<AttachmentEntity>lambdaQuery()
                 .eq(AttachmentEntity::getProjectId, projectId));
 
-        // topics 引用 project，须在 messages/notifications 之后删除
+        if (!topicIds.isEmpty()) {
+            topicReadStateMapper.deleteByTopicIds(topicIds);
+            userTopicPreferenceMapper.deleteByTopicIds(topicIds);
+        }
+
+        // topics 引用 project，须在 messages/notifications、已读和置顶之后删除
         chatTopicMapper.delete(
             Wrappers.<TopicEntity>lambdaQuery()
                 .eq(TopicEntity::getProjectId, projectId));
