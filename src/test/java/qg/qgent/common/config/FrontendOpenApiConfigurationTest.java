@@ -40,7 +40,7 @@ class FrontendOpenApiConfigurationTest {
                 openApi.getPaths()
                         .get("/api/v1/projects/{projectId}/topics/{topicId}/messages")
                         .getPost();
-        assertEquals(List.of("群组与消息"), sendMessage.getTags());
+        assertEquals(List.of("Topic 与消息"), sendMessage.getTags());
         assertNull(sendMessage.getSummary());
         assertEquals(
                 List.of("团队与邀请"),

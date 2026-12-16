@@ -209,7 +209,7 @@ public class ProjectMemoryDiscoveryService {
         message.setContent(
             Map.of(
                 "text",
-                "从群「"
+                "从 Topic「"
                     + sourceTopicName
                     + "」的Topic 记忆中发现可以写入项目记忆的内容，请项目管理员确认后 @我 更新；"
                     + "未确认不会写入。\n\n"

@@ -116,7 +116,7 @@ services:
   web:
     profiles: [production]
     build:
-      context: ${FRONTEND_DIRECTORY:-../qgents-fronted}
+      context: ${FRONTEND_DIRECTORY:-../qgents-frontend}
       args:
         VITE_API_BASE_URL: /api
         VITE_RSA_KEY_ID: ${RSA_KEY_ID:-rsa-2026-08}

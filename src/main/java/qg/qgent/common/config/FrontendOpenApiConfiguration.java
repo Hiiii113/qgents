@@ -35,7 +35,7 @@ public class FrontendOpenApiConfiguration {
                     "团队与邀请",
                     "项目与项目成员",
                     "GitHub App 与仓库导入",
-                    "群组与消息",
+                    "Topic 与消息",
                     "通知中心",
                     "共享 Skill",
                     "共享 Memory")
@@ -49,7 +49,7 @@ public class FrontendOpenApiConfiguration {
             return "GitHub App 与仓库导入";
         if (path.startsWith("/api/v1/notifications")) return "通知中心";
         if (path.contains("/topics") || path.contains("/messages") || path.contains("/attachments"))
-            return "群组与消息";
+            return "Topic 与消息";
         if (path.contains("/skills")) return "共享 Skill";
         if (path.contains("/memories")) return "共享 Memory";
         if (path.contains("/auth/") || path.equals("/api/v1/me") || path.startsWith("/api/v1/me/"))

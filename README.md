@@ -2,7 +2,7 @@
 
 # Qgents
 
-**在项目群聊里 @ 一个 Agent，它在 Docker 沙箱里把活干完，把分支推回 GitHub。**
+**在项目 Topic 里 @ 一个 Agent，它在 Docker 沙箱里把活干完，把分支推回 GitHub。**
 
 把任务讨论、Agent 执行、项目记忆和代码交付放在同一个工作台里。
 
@@ -186,9 +186,9 @@ flowchart LR
     Model["OpenAI 兼容模型端点<br/>默认 DeepSeek"]
     Docker["Docker Engine"]
     Sandbox["沙箱容器<br/>独立资源与超时"]
-    Data["项目数据目录<br/>记忆 · Skill · 附件 · Git · Workspace"]
+    Data["项目数据目录<br/>记忆 · Git · Workspace"]
+    Files["本地附件目录或 OSS<br/>附件内容"]
     GitHub["GitHub App（可选）"]
-    OSS["阿里云 OSS（可选）"]
 
     UI <-->|"HTTP · WebSocket /api/v1"| API
     API --> DB
@@ -199,12 +199,12 @@ flowchart LR
     API --- Data
     Sandbox --> Data
     API -.-> GitHub
-    API -.-> OSS
+    API -.-> Files
 ```
 
-后端是单个 Java 21 / Spring Boot 应用，同时承载协作业务、Agent Harness、工具调度和沙箱管理。前端在相邻仓库 `qgents-frontend`，使用 React 19。MySQL 保存需要事务和查询的业务数据；项目记忆、Skill、附件和代码工作区保存在项目数据目录中。
+后端是单个 Java 21 / Spring Boot 应用，同时承载协作业务、Agent Harness、工具调度和沙箱管理。前端在相邻仓库 `qgents-frontend`，使用 React 19。MySQL 保存需要事务和查询的业务数据，包括项目 Skill 和附件元数据；项目记忆、Git 仓库和代码工作区保存在项目数据目录中，附件内容保存在本地附件目录或阿里云 OSS。
 
-更完整的架构取舍见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/adr/`](docs/adr/)。
+更完整的架构决策见 [`docs/adr/`](docs/adr/)。
 
 ## 功能
 
@@ -217,7 +217,7 @@ flowchart LR
 
 ### Agent Harness
 
-- **自己的工具循环。** Qgents 自己维护模型请求、工具注册、执行和结果回填，默认最多 30 轮，可通过 `APP_AGENT_MAX_ROUNDS` 调整。
+- **自己的工具循环。** Qgents 自己维护模型请求、工具注册、执行和结果回填，默认最多 100 轮，可通过 `APP_AGENT_MAX_ROUNDS` 调整。
 - **并行只读工具。** 一轮最多并行执行 4 个工具调用，写操作前设置非并行屏障，避免同一工作区中的竞态。
 - **后台子 Agent。** 主 Agent 可以把独立子任务交给临时子 Agent，让它后台运行并收回结果。子 Agent 不能继续委派，默认上限为 8 个。
 - **可取消。** 用户可以从消息上停止正在进行的运行，取消信号会传递给模型调用和工具执行。
@@ -228,7 +228,7 @@ flowchart LR
 
 - **不把用户命令跑在宿主机。** 命令通过 Docker 在独立容器中执行，使用非 root 的 UID/GID、CPU、内存、PID 与进程资源限制。
 - **默认有资源边界。** 每个沙箱默认 2 核 / 4 GiB，空闲 30 分钟回收，最长空闲 2 小时；单条命令默认 15 分钟超时，上限 1 小时。这些值均可在配置中调整。
-- **为编码准备的工具镜像。** `sandbox-images/dev-tools/` 提供 JDK 21、Node 22、Maven、Gradle 和 Android SDK 等常用工具，见[沙箱镜像说明](sandbox-images/dev-tools/README.md)。
+- **为编码准备的工具镜像。** `sandbox-images/dev-tools/` 提供 JDK 21、Node 22、Maven、Gradle 等常用工具，见[沙箱镜像说明](sandbox-images/dev-tools/README.md)。
 - **Git 工作区。** 项目仓库克隆到项目数据目录，按任务生成 worktree。写租约、会话互斥与状态恢复用于约束多个 Agent 对同一仓库的并发修改。
 
 ### 项目上下文、记忆与工具
@@ -268,10 +268,9 @@ src/main/java/qg/qgent/     业务代码，按业务领域分包
 src/main/resources/         配置、建表脚本、日志配置、登录公钥
 src/test/java/              单元测试与按条件启用的集成测试
 assets/                     README 使用的界面截图
-sandbox-images/dev-tools/   Agent 命令沙箱镜像（JDK 21、Node 22、Maven、Gradle、Android SDK）
+sandbox-images/dev-tools/   Agent 命令沙箱镜像（JDK 21、Node 22、Maven、Gradle）
 evals/                      评测模型配置、用例、隐藏测试与夹具
 docs/adr/                   架构决策记录
-docs/architecture.md        架构说明
 Dockerfile                  后端运行镜像
 docker-compose.yml          本地依赖、生产部署与可选 profile
 .env.example                环境变量模板
@@ -317,7 +316,7 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 | `RSA_KEY_ID` / `RSA_PRIVATE_KEY_PATH` | 登录密码解密的密钥标识和私钥 | 默认标识 `rsa-2026-08` |
 | `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | 业务数据库连接 | `.env.example` 默认指向本机 `13306` |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Redis 连接 | 默认本机 `16379` |
-| `APP_AGENT_MAX_ROUNDS` | 单次运行的模型工具轮次上限 | `30` |
+| `APP_AGENT_MAX_ROUNDS` | 单次运行的模型工具轮次上限 | `100` |
 | `APP_AGENT_MAX_PARALLEL_TOOL_CALLS` | 单轮并行工具调用上限 | `4` |
 | `APP_AGENT_MAX_SUBAGENTS` | 子 Agent 上限 | `8` |
 | `PROJECT_DATA_ROOT` / `PROJECT_DATA_DOCKER_HOST_ROOT` | 后端与 Docker 看到的项目数据目录 | 两者应指向同一个宿主机目录 |
@@ -392,17 +391,17 @@ FRONTEND_URL_WEB=https://你的域名
 ## 测试
 
 ```sh
-mvn test              # 运行单元测试，不依赖外部服务
+mvn test              # 运行测试；缺少所需环境时会跳过对应的条件集成测试
 mvn clean package     # 编译、运行测试并打包
 ```
 
-仓库里的 GitHub Actions 会在 Java 21 上执行 `mvn test`。
+仓库里的 GitHub Actions 会在 Java 21 上执行 `mvn test`，并提供隔离 MySQL 与 Docker 沙箱镜像。本地运行条件集成测试时：
 
-依赖真实 MySQL、Redis、RSA 私钥和模型配置的端到端集成测试默认跳过。需要在准备好的本地 `.env` 环境中显式开启：
+- 业务 MySQL 套件需要 `QGENTS_TEST_MYSQL_PASSWORD`；`EvalIsolatedMysqlTest` 需要 `EVAL_TEST_MYSQL_PASSWORD`（未设置时回退 `MYSQL_ROOT_PASSWORD`）。
+- Docker 沙箱测试需要可用的 Docker 引擎与沙箱镜像。
+- `FixedAccountAuthIntegrationTest` 需要设置 `QGENTS_INTEGRATION_TESTS=true`，并准备本地 MySQL、Redis 与 `.env`。
 
-```sh
-QGENTS_INTEGRATION_TESTS=true mvn test
-```
+详细配置见 [`docs/agents/testing-and-env.md`](docs/agents/testing-and-env.md)。
 
 ## 部署
 
