@@ -17,7 +17,7 @@ import qg.qgent.github.service.GitHubItemService;
 import qg.qgent.github.service.GitHubRepositoryService;
 
 /**
- * 团队 App 安装管理与项目仓库导入；导入不会创建执行环境。
+ * 团队 App 安装管理与项目仓库导入；导入会同步拉取项目共享 bare 仓，不创建 Workspace 或沙箱。
  */
 @RestController
 @RequestMapping("/api/v1")
