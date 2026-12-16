@@ -196,19 +196,21 @@ public final class WorkspaceTools {
 
     @Tool(
         name = "run_command",
-        description = "Run a command argv array in the sandbox container and wait for completion or timeout. "
+        description = "Run a Bash script in the sandbox container with bash -c and wait for completion or timeout. "
+            + "Quotes, pipes, redirects, and standard Bash syntax work; pipefail is not enabled. "
             + "Returns exit status and bounded tail output (up to 2000 lines or 50 KiB combined); "
             + "when truncated, includes a container /tmp log path searchable with rg. "
             + "Use rg/find to search files and code. directory is relative to workspace root.")
     public ToolOutput runCommand(
-        @ToolParam(description = "Executable and arguments, e.g. [\"git\", \"status\"]") List<String> command,
+        @ToolParam(description = "Bash script passed unchanged to bash -c, e.g. \"git status\" or \"rg TODO src | head\"")
+        String command,
         @ToolParam(description = "Working directory relative to workspace root (default: root)", required = false) String directory,
         @ToolParam(description = "Timeout in seconds (1-600, default: 120)", required = false) Integer timeoutSeconds) {
-        if (command == null || command.isEmpty()) throw new IllegalArgumentException("command must not be empty");
+        if (command == null || command.isBlank()) throw new IllegalArgumentException("command must not be blank");
         String cwd = WorkSession.resolveDirectory(".", directory);
         int timeout = timeoutSeconds == null ? 120 : timeoutSeconds;
         if (timeout < 1 || timeout > 600) throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600");
-        return commands.run(session.ensure(), cwd, command, timeout);
+        return commands.run(session.ensure(), cwd, List.of("bash", "-c", command), timeout);
     }
 
     private WorkspaceEntity workspace(String workspaceId) {

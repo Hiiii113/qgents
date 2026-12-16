@@ -7,6 +7,8 @@ import qg.qgent.harness.dto.ExecutionStepStatus;
 import qg.qgent.harness.entity.RunStatus;
 
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 将工具调用记录映射为简短可读的执行步骤摘要与展示状态，不暴露原始工具入参或输出。
@@ -14,6 +16,8 @@ import java.util.Locale;
 final class ToolStepSummary {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_LABEL_CHARS = 40;
+    private static final Pattern SIMPLE_COMMAND =
+        Pattern.compile("^\\s*((?:/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+)(?=\\s|;|\\||&|$)");
 
     private ToolStepSummary() {
     }
@@ -102,19 +106,13 @@ final class ToolStepSummary {
     }
 
     private static String withCommandExecutable(String rawInput) {
-        JsonNode root = parseJson(rawInput);
-        if (root == null) {
+        String script = readStringField(rawInput, "command");
+        if (script == null) {
             return "执行命令";
         }
-        JsonNode command = root.get("command");
-        if (command != null && command.isArray() && !command.isEmpty()) {
-            String first = command.get(0).asText("");
-            String exe = shortExecutable(first);
-            if (exe != null) {
-                return "执行命令 " + exe;
-            }
-        }
-        return "执行命令";
+        Matcher matcher = SIMPLE_COMMAND.matcher(script);
+        String exe = matcher.find() ? shortExecutable(matcher.group(1)) : null;
+        return exe == null ? "执行命令" : "执行命令 " + exe;
     }
 
     private static String withMemoryScope(String verb, String rawInput) {

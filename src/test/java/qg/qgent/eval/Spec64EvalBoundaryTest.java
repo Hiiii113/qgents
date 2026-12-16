@@ -395,8 +395,12 @@ class Spec64EvalBoundaryTest {
                     stdout = sb.toString();
                     stderr = "Diagnostic failed: inspect the [ROOT-CAUSE] line in the full log.\n";
                     exitCode = 1;
-                } else if (command.contains("rg") && command.stream().anyMatch(a -> a.startsWith("/tmp/qgents-cmd-"))) {
-                    String containerPath = command.stream().filter(a -> a.startsWith("/tmp/")).findFirst().orElseThrow();
+                } else if (cmdLine.contains("rg ") && command.stream().anyMatch(a -> a.contains("/tmp/qgents-cmd-"))) {
+                    String containerPath = command.stream()
+                        .flatMap(part -> java.util.Arrays.stream(part.split("\\s+")))
+                        .filter(part -> part.startsWith("/tmp/qgents-cmd-"))
+                        .findFirst()
+                        .orElseThrow();
                     Path staged = sandboxTmp.resolve(Path.of(containerPath).getFileName());
                     try {
                         List<String> matches = Files.readAllLines(staged, StandardCharsets.UTF_8).stream()
@@ -436,7 +440,7 @@ class Spec64EvalBoundaryTest {
                 new ModelMessage.ToolCall(
                     "cmd-1",
                     "run_command",
-                    JSON.writeValueAsString(Map.of("directory", "log-diag", "command", List.of("node", "diagnose.mjs")))));
+                    JSON.writeValueAsString(Map.of("directory", "log-diag", "command", "node diagnose.mjs"))));
             case 1 -> {
                 String toolOutput = lastToolResponse(req);
                 assertThat(toolOutput)
@@ -450,7 +454,7 @@ class Spec64EvalBoundaryTest {
                         "cmd-2",
                         "run_command",
                         JSON.writeValueAsString(
-                            Map.of("directory", "log-diag", "command", List.of("rg", "ROOT-CAUSE", logPath)))));
+                            Map.of("directory", "log-diag", "command", "rg ROOT-CAUSE " + logPath))));
             }
             case 2 -> {
                 assertThat(lastToolResponse(req))
