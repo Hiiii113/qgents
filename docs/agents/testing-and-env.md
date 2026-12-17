@@ -16,7 +16,7 @@
 ## MySQL 隔离测试
 
 - MySQL 测试通过 `IsolatedMysql` 按 `src/main/resources/db/qgents_schema.sql` 与 `eval_schema.sql` 自动创建临时库并在结束后清理，默认连接 `127.0.0.1:13306`（用户 `root`）。
-- 隔离测试只加载最新建表脚本，不会自动执行历史升级脚本；如需验证已有库升级，先在独立旧结构测试库上按 README「数据库升级」执行 `src/main/resources/db/migrate_workspaces_to_conversation.sql`，并同步核对默认工作区目录重命名。
+- 隔离测试只加载最新建表脚本，不会自动执行历史升级脚本；如需验证已有库升级，先在独立旧结构测试库上按 README「数据库升级」执行 `src/main/resources/db/migrate_workspaces_to_conversation.sql`，并同步核对默认工作区目录重命名及 `git worktree repair` 后 `git worktree list --porcelain` 无 `prunable`。
 - 触发环境变量：
   - 业务 Mapper / Service 集成测试：`QGENTS_TEST_MYSQL_PASSWORD`（可选 `QGENTS_TEST_MYSQL_HOST` / `QGENTS_TEST_MYSQL_PORT` / `QGENTS_TEST_MYSQL_USER`）
   - 评测隔离测试 `EvalIsolatedMysqlTest`：`EVAL_TEST_MYSQL_PASSWORD`（回退 `MYSQL_ROOT_PASSWORD`）

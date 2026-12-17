@@ -341,7 +341,16 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 1. 在旧库执行 `SELECT project_id, id AS workspace_id FROM workspaces WHERE is_default = 1 ORDER BY project_id;` 取得每个项目的历史默认工作区 ID。
 2. 按映射将 `<项目数据目录>/<project_id>/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/workspaces/<workspace_id>`，并将 `<项目数据目录>/<project_id>/.git/qgents/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/.git/qgents/workspaces/<workspace_id>`；其他已按工作区 ID 命名的目录保持不变。项目数据目录以实际挂载的 `PROJECT_DATA_ROOT` 为准；源目录不存在时跳过，目标已存在时停止核对，禁止覆盖。
-3. 执行 [`src/main/resources/db/migrate_workspaces_to_conversation.sql`](src/main/resources/db/migrate_workspaces_to_conversation.sql)，删除 `is_default`、`default_slot` 与 `uk_workspace_default`，新增 `topic_id`、`uk_workspace_topic` 与 `fk_workspace_topic`。
+3. 在项目根挂载为 `/qgents/project` 的沙箱镜像中，对重命名后的历史工作区逐个执行 `git worktree repair`，把共享 bare 仓中的反向指针从 `workspaces/default/...` 改为新路径：
+   ```powershell
+   docker run --rm --entrypoint sh -v "<宿主机项目数据目录>/<project_id>:/qgents/project" qgents/sandbox-dev-tools:0.2.0 -c 'for repo in /qgents/project/workspaces/<workspace_id>/*/.git; do [ -f "$repo" ] || continue; git -C "${repo%/.git}" worktree repair || exit 1; done'
+   ```
+   Linux 和 macOS 将 `-v` 的宿主机路径换成实际路径；若文件属主不同于镜像默认 UID/GID `10001`，追加 `--user <uid:gid>`（与 `SANDBOX_CONTAINER_USER` 一致）。只处理直属仓库的 linked worktree，没有工作树时自动跳过。
+4. 使用相同挂载验证每个相关工作树的 `git worktree list --porcelain` 均不包含 `prunable`：
+   ```powershell
+   docker run --rm --entrypoint sh -v "<宿主机项目数据目录>/<project_id>:/qgents/project" qgents/sandbox-dev-tools:0.2.0 -c 'for repo in /qgents/project/workspaces/<workspace_id>/*/.git; do [ -f "$repo" ] || continue; output=$(git -C "${repo%/.git}" worktree list --porcelain) || exit 1; if printf "%s\n" "$output" | grep -q "^prunable"; then exit 1; fi; done'
+   ```
+5. 待所有映射工作区都完成第 2–4 步后，执行 [`src/main/resources/db/migrate_workspaces_to_conversation.sql`](src/main/resources/db/migrate_workspaces_to_conversation.sql)，删除 `is_default`、`default_slot` 与 `uk_workspace_default`，新增 `topic_id`、`uk_workspace_topic` 与 `fk_workspace_topic`。
 
 历史默认工作区保留原 ID 与全部文件，升级后成为 `topic_id` 为空的额外隔离工作区，不会自动归属任何 Topic 或私聊；新会话会在首次需要代码环境时懒创建各自的工作区。脚本只适用于旧结构，不可重复执行；DDL 自动提交，任一步失败时用数据库和目录备份整体恢复后再重试，迁移完成前不要启动应用。
 
