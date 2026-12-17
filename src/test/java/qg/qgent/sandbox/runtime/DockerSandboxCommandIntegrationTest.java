@@ -397,6 +397,11 @@ class DockerSandboxCommandIntegrationTest {
                 }
 
                 @Override
+                public Long readableWorkspaceId() {
+                    return workspaceId;
+                }
+
+                @Override
                 public Long ensure() {
                     return ensure(workspaceId);
                 }
@@ -404,6 +409,12 @@ class DockerSandboxCommandIntegrationTest {
                 @Override
                 public Long ensure(Long id) {
                     return sessions.acquire(1L, projectId, id).workspaceId();
+                }
+
+                @Override
+                public Long ensureLease() {
+                    sessions.acquireLease(1L, projectId, workspaceId);
+                    return workspaceId;
                 }
 
                 @Override

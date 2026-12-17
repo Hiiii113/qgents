@@ -2,15 +2,19 @@ package qg.qgent.harness.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,8 +29,11 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -64,9 +71,9 @@ import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
-import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
@@ -279,7 +286,7 @@ class WorkspaceEnvironmentFlowTest {
     }
 
     @Test
-    void conversationCreatesItsOwnWorkspaceOnFirstCodeUseAndReusesItAcrossRuns()
+    void conversationCreatesItsOwnWorkspaceOnFirstWriteAndReusesLeaseAcrossRuns()
             throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
@@ -290,22 +297,14 @@ class WorkspaceEnvironmentFlowTest {
                             ModelClient.Request request = invocation.getArgument(0);
                             requests.add(request);
                             return rounds.incrementAndGet() % 2 == 1
-                                    ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                    ? toolCall(
+                                            "c-write",
+                                            "write_file",
+                                            "{\"path\":\"README.md\",\"content\":\"note\"}")
                                     : reply("Done.");
                         });
-        when(fx.sessions.acquire(anyLong(), anyLong(), anyLong()))
-                .thenAnswer(
-                        invocation -> {
-                            Long runId = invocation.getArgument(0);
-                            Long workspaceId = invocation.getArgument(2);
-                            return new SandboxSession(
-                                    runId,
-                                    workspaceId,
-                                    java.util.UUID.randomUUID(),
-                                    fx.projectId + "/workspaces/" + workspaceId);
-                        });
-        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
-                .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+        when(fx.codeAccess.writeFile(anyLong(), anyString(), anyString()))
+                .thenReturn(ToolOutput.ok("Wrote README.md."));
 
         AgentChatService.Outcome first = fx.service.runTask(fx.task(), "检查代码");
         AgentChatService.Outcome second = fx.service.runTask(fx.task(), "继续检查代码");
@@ -315,8 +314,11 @@ class WorkspaceEnvironmentFlowTest {
         assertThat(fx.storedWorkspaces).hasSize(1);
         WorkspaceEntity workspace = fx.storedWorkspaces.getFirst();
         assertThat(workspace.getTopicId()).isEqualTo(fx.topicId);
-        verify(fx.sessions, org.mockito.Mockito.times(2))
-                .acquire(anyLong(), org.mockito.ArgumentMatchers.eq(fx.projectId), org.mockito.ArgumentMatchers.eq(workspace.getId()));
+        verify(fx.sessions, times(2))
+                .acquireLease(anyLong(), eq(fx.projectId), eq(workspace.getId()));
+        verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
+        verify(fx.codeAccess, times(2))
+                .writeFile(eq(workspace.getId()), eq("README.md"), eq("note"));
         assertThat(userMessage(requests.getFirst()).text())
                 .contains("Workspace: none (not created yet)");
         assertThat(userMessage(requests.get(2)).text())
@@ -324,25 +326,20 @@ class WorkspaceEnvironmentFlowTest {
     }
 
     @Test
-    void directChatCreatesItsOwnWorkspaceOnlyWhenCodeEnvironmentIsNeeded() throws IOException {
+    void directChatCreatesItsOwnWorkspaceOnlyWhenCodeWriteIsUsed() throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
         AtomicInteger rounds = new AtomicInteger();
         when(fx.model.stream(any(), any()))
                 .thenAnswer(
                         invocation ->
                                 rounds.incrementAndGet() == 1
-                                        ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                        ? toolCall(
+                                                "c-write",
+                                                "write_file",
+                                                "{\"path\":\"README.md\",\"content\":\"note\"}")
                                         : reply("Done."));
-        when(fx.sessions.acquire(anyLong(), anyLong(), anyLong()))
-                .thenAnswer(
-                        invocation ->
-                                new SandboxSession(
-                                        invocation.getArgument(0),
-                                        invocation.getArgument(2),
-                                        java.util.UUID.randomUUID(),
-                                        "direct-" + invocation.getArgument(2)));
-        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
-                .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+        when(fx.codeAccess.writeFile(anyLong(), anyString(), anyString()))
+                .thenReturn(ToolOutput.ok("Wrote README.md."));
 
         AgentChatService.Outcome outcome =
                 fx.service.runTask(
@@ -354,6 +351,9 @@ class WorkspaceEnvironmentFlowTest {
         assertThat(fx.storedWorkspaces)
                 .singleElement()
                 .satisfies(workspace -> assertThat(workspace.getTopicId()).isEqualTo(fx.topicId));
+        WorkspaceEntity workspace = fx.storedWorkspaces.getFirst();
+        verify(fx.sessions).acquireLease(anyLong(), eq(fx.projectId), eq(workspace.getId()));
+        verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
     }
 
     @Test
@@ -362,21 +362,24 @@ class WorkspaceEnvironmentFlowTest {
         Long secondTopicId = TestIds.next();
         fx.registerTopic(secondTopicId, "第二个 Topic");
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
-        List<Long> workspacesRead = new CopyOnWriteArrayList<>();
+        List<Long> workspacesWritten = new CopyOnWriteArrayList<>();
         AtomicInteger rounds = new AtomicInteger();
         when(fx.model.stream(any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
                             return rounds.incrementAndGet() % 2 == 1
-                                    ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                    ? toolCall(
+                                            "c-write",
+                                            "write_file",
+                                            "{\"path\":\"README.md\",\"content\":\"note\"}")
                                     : reply("Done.");
                         });
-        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
+        when(fx.codeAccess.writeFile(anyLong(), anyString(), anyString()))
                 .thenAnswer(
                         invocation -> {
-                            workspacesRead.add(invocation.getArgument(0));
-                            return ToolOutput.error("TOOL_PATH_INVALID", "File not found");
+                            workspacesWritten.add(invocation.getArgument(0));
+                            return ToolOutput.ok("Wrote README.md.");
                         });
 
         AgentChatService.Outcome first = fx.service.runTask(fx.task(), "检查第一个 Topic");
@@ -392,15 +395,156 @@ class WorkspaceEnvironmentFlowTest {
         assertThat(fx.storedWorkspaces)
                 .extracting(WorkspaceEntity::getTopicId)
                 .containsExactlyInAnyOrder(fx.topicId, secondTopicId);
-        assertThat(workspacesRead)
+        assertThat(workspacesWritten)
                 .hasSize(2)
                 .doesNotHaveDuplicates()
                 .containsExactlyElementsOf(
                         fx.storedWorkspaces.stream().map(WorkspaceEntity::getId).toList());
+        for (WorkspaceEntity workspace : fx.storedWorkspaces) {
+            verify(fx.sessions)
+                    .acquireLease(anyLong(), eq(fx.projectId), eq(workspace.getId()));
+        }
+        verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
         assertThat(userMessage(requests.get(0)).text())
                 .contains("Workspace: none (not created yet)");
         assertThat(userMessage(requests.get(2)).text())
                 .contains("Workspace: none (not created yet)");
+    }
+
+    @Test
+    void readOnlyToolsWithoutWorkspaceDoNotCreateRowsDirectoriesOrLeases() {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            if (rounds.incrementAndGet() == 1) {
+                                return Mono.just(
+                                        new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "c-read",
+                                                                        "read_file",
+                                                                        "{\"path\":\"README.md\"}"),
+                                                                new ModelMessage.ToolCall(
+                                                                        "c-find",
+                                                                        "find_files",
+                                                                        "{\"glob\":\"**/*.java\"}"),
+                                                                new ModelMessage.ToolCall(
+                                                                        "c-grep",
+                                                                        "grep_search",
+                                                                        "{\"pattern\":\"needle\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(100, 20, 0, 0)));
+                            }
+                            return reply("Done.");
+                        });
+
+        AgentChatService.Outcome outcome = fx.service.runTask(fx.task(), "只读检查");
+
+        assertThat(outcome.status()).as(outcome.text()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(fx.storedWorkspaces).isEmpty();
+        assertThat(tempDir.resolve(fx.projectId.toString())).doesNotExist();
+        verifyNoInteractions(fx.codeAccess);
+        verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
+        verify(fx.sessions, never()).acquireLease(anyLong(), anyLong(), anyLong());
+        verify(fx.sessions, never()).release(anyLong(), anyLong());
+        List<ModelMessage.ToolResponse> responses =
+                requests.getLast().messages().stream()
+                        .filter(ModelMessage.ToolResponseMessage.class::isInstance)
+                        .map(ModelMessage.ToolResponseMessage.class::cast)
+                        .flatMap(message -> message.responses().stream())
+                        .toList();
+        assertThat(responses).hasSize(3);
+        assertThat(responses.get(0).responseData()).contains("File not found");
+        assertThat(responses.get(1).responseData()).isEqualTo("No files found.");
+        assertThat(responses.get(2).responseData()).isEqualTo("No matches found.");
+    }
+
+    @Test
+    void readOnlyToolsRunInParallelWithoutTakingWorkspaceLease() throws Exception {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        fx.registerWorkspace(11L, fx.topicId);
+        CountDownLatch entered = new CountDownLatch(3);
+        CountDownLatch release = new CountDownLatch(1);
+        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenAnswer(
+                        invocation -> {
+                            entered.countDown();
+                            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                            return ToolOutput.ok("class App {}\n");
+                        });
+        when(fx.codeAccess.findFiles(anyLong(), anyString(), anyString(), anyInt()))
+                .thenAnswer(
+                        invocation -> {
+                            entered.countDown();
+                            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                            return ToolOutput.ok("src/App.java");
+                        });
+        when(fx.codeAccess.grepSearch(
+                        anyLong(),
+                        anyString(),
+                        anyBoolean(),
+                        anyString(),
+                        any(),
+                        anyBoolean(),
+                        any(FileSearchTool.GrepMode.class),
+                        anyInt()))
+                .thenAnswer(
+                        invocation -> {
+                            entered.countDown();
+                            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                            return ToolOutput.ok("src/App.java:1:class App {}");
+                        });
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                rounds.incrementAndGet() == 1
+                                        ? Mono.just(
+                                                new ModelClient.Reply(
+                                                        new ModelMessage.AssistantMessage(
+                                                                "",
+                                                                List.of(
+                                                                        new ModelMessage.ToolCall(
+                                                                                "c-read",
+                                                                                "read_file",
+                                                                                "{\"path\":\"App.java\"}"),
+                                                                        new ModelMessage.ToolCall(
+                                                                                "c-find",
+                                                                                "find_files",
+                                                                                "{\"glob\":\"**/*.java\"}"),
+                                                                        new ModelMessage.ToolCall(
+                                                                                "c-grep",
+                                                                                "grep_search",
+                                                                                "{\"pattern\":\"class\"}")),
+                                                                null),
+                                                        "tool_calls",
+                                                        new ModelClient.Usage(100, 20, 0, 0)))
+                                        : reply("Done."));
+
+        try (var runner = Executors.newSingleThreadExecutor()) {
+            Future<AgentChatService.Outcome> future =
+                    runner.submit(() -> fx.service.runTask(fx.task(), "并行只读"));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(future.isDone()).isFalse();
+            } finally {
+                release.countDown();
+            }
+            assertThat(future.get(5, TimeUnit.SECONDS).status())
+                    .isEqualTo(RunStatus.SUCCEEDED);
+        }
+
+        verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
+        verify(fx.sessions, never()).acquireLease(anyLong(), anyLong(), anyLong());
+        verify(fx.sessions, never()).release(anyLong(), anyLong());
+        verify(fx.workspaceMapper, never()).insert(any(WorkspaceEntity.class));
     }
 
     private static String systemPrompt(ModelClient.Request request) {

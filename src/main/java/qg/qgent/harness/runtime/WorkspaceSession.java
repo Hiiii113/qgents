@@ -9,7 +9,7 @@ import qg.qgent.workspace.service.WorkspaceService;
 import java.util.function.Consumer;
 
 /**
- * 一次 Agent 对话的工作区会话：当前选择由单个对话独占，沙箱会话由根运行持有、跨子 Agent 复用。
+ * 一次 Agent 对话的工作区会话：当前选择由单个对话独占，写租约与沙箱由根运行持有、跨子 Agent 复用。
  * <p>
  * 新运行自动沿用会话已有的工作区，首次需要代码环境时才创建；运行取消时不再新建环境。
  */
@@ -52,16 +52,43 @@ final class WorkspaceSession implements WorkSession {
 
     @Override
     public synchronized Long workspaceId() {
+        if (workspaceId == null) {
+            workspaceId =
+                workspaces
+                    .findByTopic(work.projectId, work.topicId)
+                    .map(WorkspaceEntity::getId)
+                    .orElse(null);
+        }
         return workspaceId;
     }
 
     @Override
+    public Long readableWorkspaceId() {
+        Long current = workspaceId();
+        if (current == null) {
+            return null;
+        }
+        WorkspaceEntity workspace = workspaces.require(work.projectId, current);
+        onWorkspaceChanged.accept(workspace);
+        return current;
+    }
+
+    @Override
     public Long ensure() {
-        return ensure(null);
+        return prepare(null, true);
     }
 
     @Override
     public Long ensure(Long requestedWorkspaceId) {
+        return prepare(requestedWorkspaceId, true);
+    }
+
+    @Override
+    public Long ensureLease() {
+        return prepare(null, false);
+    }
+
+    private Long prepare(Long requestedWorkspaceId, boolean withSandbox) {
         synchronized (work.environmentLock) {
             if (work.isCancelled() || execution.isStopRequested()) {
                 throw new IllegalStateException("Agent 运行已取消");
@@ -80,11 +107,25 @@ final class WorkspaceSession implements WorkSession {
                 execution.run.setWorkspaceId(effectiveWorkspaceId);
                 runs.save(execution.run);
             }
-            if (work.openedWorkspaces.add(effectiveWorkspaceId)) {
+            Long targetWorkspaceId = effectiveWorkspaceId;
+            if (withSandbox) {
+                if (!work.openedWorkspaces.contains(targetWorkspaceId)) {
+                    sessions.acquire(work.rootRunId, work.projectId, targetWorkspaceId);
+                    work.openedWorkspaces.add(targetWorkspaceId);
+                    work.openedSandboxes.add(targetWorkspaceId);
+                } else if (work.openedSandboxes.add(targetWorkspaceId)) {
+                    try {
+                        sessions.acquire(work.rootRunId, work.projectId, targetWorkspaceId);
+                    } catch (RuntimeException exception) {
+                        work.openedSandboxes.remove(targetWorkspaceId);
+                        throw exception;
+                    }
+                }
+            } else if (work.openedWorkspaces.add(targetWorkspaceId)) {
                 try {
-                    sessions.acquire(work.rootRunId, work.projectId, effectiveWorkspaceId);
+                    sessions.acquireLease(work.rootRunId, work.projectId, targetWorkspaceId);
                 } catch (RuntimeException exception) {
-                    work.openedWorkspaces.remove(effectiveWorkspaceId);
+                    work.openedWorkspaces.remove(targetWorkspaceId);
                     throw exception;
                 }
             }

@@ -23,6 +23,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +75,7 @@ import qg.qgent.sandbox.execution.entity.ExecutionStatus;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.execution.output.CommandOutput;
@@ -93,6 +95,7 @@ import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.support.TestPlans;
 import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
 import qg.qgent.workspace.service.WorkspaceService;
 
@@ -794,9 +797,18 @@ class Spec64EvalBoundaryTest {
 
             WorkspacePathResolver pathResolver = mock(WorkspacePathResolver.class);
             Map<Long, Path> roots = workspaceRoots == null ? Map.of() : workspaceRoots;
+            Map<Long, WorkspaceEntity> workspaceEntities = new HashMap<>();
+            WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
             if (!roots.isEmpty()) {
                 Long conversationWsId = roots.keySet().stream().sorted(Comparator.naturalOrder()).findFirst().orElseThrow();
                 WorkspaceEntity conversationWs = workspaceEntity(conversationWsId, projectId, topicId);
+                for (Long id : roots.keySet()) {
+                    workspaceEntities.put(
+                        id,
+                        workspaceEntity(id, projectId, id.equals(conversationWsId) ? topicId : null));
+                }
+                when(workspaceMapper.selectById(anyLong()))
+                    .thenAnswer(inv -> workspaceEntities.get(inv.getArgument(0, Long.class)));
                 when(workspaces.findByTopic(projectId, topicId)).thenReturn(Optional.of(conversationWs));
                 when(workspaces.ensureForTopic(projectId, topicId)).thenReturn(conversationWs);
                 when(workspaces.list(projectId)).thenReturn(List.of(conversationWs));
@@ -813,22 +825,31 @@ class Spec64EvalBoundaryTest {
                         return new SandboxSession(runId, wsId, UUID.nameUUIDFromBytes(("sb-" + wsId).getBytes(StandardCharsets.UTF_8)), "key-" + wsId);
                     });
                 when(pathResolver.resolveLocal(any()))
-                    .thenAnswer(inv -> {
-                        String key = inv.getArgument(0);
-                        long wsId = Long.parseLong(key.substring("key-".length()));
-                        return roots.get(wsId);
-                    });
+                    .thenAnswer(
+                        inv ->
+                            roots.get(
+                                Long.parseLong(
+                                    inv.<String>getArgument(0)
+                                        .substring(inv.<String>getArgument(0).lastIndexOf('/') + 1))));
+                when(pathResolver.resolveLocalPath(any()))
+                    .thenAnswer(
+                        inv ->
+                            roots.get(
+                                Long.parseLong(
+                                    inv.<String>getArgument(0)
+                                        .substring(inv.<String>getArgument(0).lastIndexOf('/') + 1))));
             }
 
             RepositoryFileResolver fileResolver = new RepositoryFileResolver();
             SandboxProperties props = new SandboxProperties();
             SandboxFiles sandboxFiles =
                 new SandboxFiles(
-                    sessions,
                     pathResolver,
+                    workspaceMapper,
                     new FileReadTool(fileResolver),
                     new FileWriteTool(fileResolver, props),
-                    new FileEditTool(fileResolver, props));
+                    new FileEditTool(fileResolver, props),
+                    new FileSearchTool(fileResolver));
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {

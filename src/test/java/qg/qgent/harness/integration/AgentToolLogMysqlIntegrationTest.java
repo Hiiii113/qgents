@@ -96,6 +96,7 @@ import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
@@ -327,11 +328,12 @@ class AgentToolLogMysqlIntegrationTest {
         RepositoryFileResolver fileResolver = new RepositoryFileResolver();
         SandboxFiles sandboxFiles =
                 new SandboxFiles(
-                        sessions,
                         paths,
+                        workspaceMapper,
                         new FileReadTool(fileResolver),
                         new FileWriteTool(fileResolver, sandboxProps),
-                        new FileEditTool(fileResolver, sandboxProps));
+                        new FileEditTool(fileResolver, sandboxProps),
+                        new FileSearchTool(fileResolver));
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
         when(workspaces.findByTopic(projectId, topicId)).thenReturn(java.util.Optional.of(ws));

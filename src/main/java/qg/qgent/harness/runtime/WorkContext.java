@@ -23,6 +23,7 @@ final class WorkContext {
     final boolean projectAdmin;
     final Object environmentLock = new Object();
     final Set<Long> openedWorkspaces = ConcurrentHashMap.newKeySet();
+    final Set<Long> openedSandboxes = ConcurrentHashMap.newKeySet();
     final Map<Long, Object> toolsets = new ConcurrentHashMap<>();
     // 子 Agent 状态机需要根运行的取消标记，因此在两者都创建后挂上。
     ChildRuns children;

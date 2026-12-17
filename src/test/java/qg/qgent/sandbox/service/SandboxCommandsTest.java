@@ -78,9 +78,14 @@ class SandboxCommandsTest {
         commands = new SandboxCommands(sessions, executions);
         WorkSession context = new WorkSession() {
             public Long workspaceId() { return 11L; }
+            public Long readableWorkspaceId() { return 11L; }
             public String directory() { return "."; }
             public Long ensure() { return ensure(11L); }
             public Long ensure(Long id) { return sessions.acquire(1L, 2L, id).workspaceId(); }
+            public Long ensureLease() {
+                sessions.acquireLease(1L, 2L, 11L);
+                return 11L;
+            }
             public void select(Long id) { throw new UnsupportedOperationException(); }
         };
         context.ensure();

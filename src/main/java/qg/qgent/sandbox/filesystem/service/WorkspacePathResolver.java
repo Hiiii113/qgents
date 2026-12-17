@@ -34,6 +34,14 @@ public class WorkspacePathResolver {
     }
 
     /**
+     * 当前 Workspace 目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path resolveLocalPath(String storageKey) {
+        Match match = parse(storageKey);
+        return projects.workspacePath(match.projectId(), match.directory());
+    }
+
+    /**
      * 项目共享 Git 数据目录。
      */
     public Path resolveLocalGit(String storageKey) {
