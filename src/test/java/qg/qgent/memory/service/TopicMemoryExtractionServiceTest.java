@@ -7,8 +7,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -69,6 +71,7 @@ class TopicMemoryExtractionServiceTest {
     private final Executor executor = Runnable::run;
     private final MemoryDocument document = new MemoryDocument(12000);
     private final Map<Long, Long> latestSequences = new HashMap<>();
+    private final TopicMemoryMetaStore metaStore = spy(new TopicMemoryMetaStore());
     private TopicMemoryService memories;
     private TopicMemoryExtractionService service;
 
@@ -81,7 +84,7 @@ class TopicMemoryExtractionServiceTest {
                         mock(TopicService.class),
                         new ProjectDirectoryService(root.toString(), root.toString()),
                         document,
-                        new TopicMemoryMetaStore());
+                        metaStore);
         when(chatMessages.selectLatestSequencesByTopicIds(anyList()))
                 .thenAnswer(
                         invocation -> {
@@ -256,6 +259,34 @@ class TopicMemoryExtractionServiceTest {
 
         verify(chatMessages, times(2))
                 .selectLatestSequencesByTopicIds(List.of(firstTopic, secondTopic));
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void reclaimsVanishedTopicsAndReloadsMetadataWhenTheyAppearAgain() {
+        Long projectId = TestIds.next();
+        Long keptTopic = TestIds.next();
+        Long vanishedTopic = TestIds.next();
+        memories.writeIfRevisionMatches(projectId, keptTopic, 0, "# 保留", 2);
+        memories.writeIfRevisionMatches(projectId, vanishedTopic, 0, "# 已删除", 2);
+        latestSequences.put(keptTopic, 2L);
+        latestSequences.put(vanishedTopic, 2L);
+        TopicEntity kept = group(projectId, keptTopic, minutesAgo(60));
+        TopicEntity vanished = group(projectId, vanishedTopic, minutesAgo(60));
+        when(groups.selectList(any()))
+                .thenReturn(List.of(kept, vanished))
+                .thenReturn(List.of(kept))
+                .thenReturn(List.of(kept, vanished));
+        clearInvocations(metaStore);
+
+        service.scan();
+        verify(metaStore, times(2)).read(any(Path.class));
+
+        service.scan();
+        verify(metaStore, times(2)).read(any(Path.class));
+
+        service.scan();
+        verify(metaStore, times(3)).read(any(Path.class));
         verifyNoInteractions(model);
     }
 

@@ -23,6 +23,7 @@ import qg.qgent.memory.config.TopicMemoryProperties;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -120,6 +121,7 @@ public class TopicMemoryExtractionService {
     public void scan() {
         LocalDateTime now = MemorySupport.now();
         Long afterTopicId = null;
+        Set<Long> scannedTopicIds = new HashSet<>();
         while (true) {
             List<TopicEntity> page =
                 groups.selectList(
@@ -130,11 +132,13 @@ public class TopicMemoryExtractionService {
                         .last("LIMIT " + properties.getScanPageSize()));
             Map<Long, Long> latestByTopic = latestSequences(page);
             for (TopicEntity group : page) {
+                scannedTopicIds.add(group.getId());
                 if (due(group, now, latestByTopic.getOrDefault(group.getId(), 0L))) {
                     submit(group.getProjectId(), group.getId());
                 }
             }
             if (page.size() < properties.getScanPageSize()) {
+                pruneVanishedTopics(scannedTopicIds);
                 return;
             }
             // 按Topic ID 游标翻页：安静的群不会占住窗口，后面的群每轮都能轮到。
@@ -258,6 +262,12 @@ public class TopicMemoryExtractionService {
         long loaded = memories.meta(projectId, topicId).lastProcessedSequence();
         Long existing = processedSequences.putIfAbsent(topicId, loaded);
         return existing == null ? loaded : existing;
+    }
+
+    private void pruneVanishedTopics(Set<Long> scannedTopicIds) {
+        // 完整扫描成功后才回收，避免删除后的缓存项随进程长期滞留。
+        processedSequences.keySet().removeIf(topicId -> !scannedTopicIds.contains(topicId));
+        failures.keySet().removeIf(topicId -> !scannedTopicIds.contains(topicId));
     }
 
     /**
