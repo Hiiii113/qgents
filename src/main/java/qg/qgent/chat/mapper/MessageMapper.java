@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import qg.qgent.chat.entity.MessageEntity;
+import qg.qgent.chat.mapper.view.TopicLatestSequenceRow;
 import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
 import qg.qgent.chat.mapper.view.TopicUnreadRow;
 
@@ -26,12 +27,10 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
     Long nextSequence(@Param("topicId") Long topicId);
 
     /**
-     * Topic 内最新消息序号；空群为 0。后台提炼用它计算自上次提炼以来的新消息数。
-     *
-     * @param topicId 项目Topic ID
-     * @return 最新序号（没有任何消息时为 0）
+     * 批量查询指定 Topic 的最新消息序号；topicIds 非空，没有消息的 Topic 不返回。
      */
-    long selectLatestSequence(@Param("topicId") Long topicId);
+    List<TopicLatestSequenceRow> selectLatestSequencesByTopicIds(
+        @Param("topicIds") List<Long> topicIds);
 
     /**
      * 按Topic 内消息序号拉取增量消息，返回严格升序结果。

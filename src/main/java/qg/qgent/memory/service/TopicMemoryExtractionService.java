@@ -15,13 +15,16 @@ import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
+import qg.qgent.chat.mapper.view.TopicLatestSequenceRow;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.memory.config.TopicMemoryProperties;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -59,6 +62,8 @@ public class TopicMemoryExtractionService {
     private final Set<Long> inProgress = ConcurrentHashMap.newKeySet();
     // 失败退避：达到上限后等新消息再试，不依赖数据库锁列。
     private final ConcurrentHashMap<Long, Retry> failures = new ConcurrentHashMap<>();
+    // 已知的已处理水位；只确认磁盘值或提炼写回成功后更新。
+    private final ConcurrentHashMap<Long, Long> processedSequences = new ConcurrentHashMap<>();
 
     public TopicMemoryExtractionService(
         TopicMapper groups,
@@ -123,8 +128,9 @@ public class TopicMemoryExtractionService {
                         .gt(afterTopicId != null, TopicEntity::getId, afterTopicId)
                         .orderByAsc(TopicEntity::getId)
                         .last("LIMIT " + properties.getScanPageSize()));
+            Map<Long, Long> latestByTopic = latestSequences(page);
             for (TopicEntity group : page) {
-                if (due(group, now)) {
+                if (due(group, now, latestByTopic.getOrDefault(group.getId(), 0L))) {
                     submit(group.getProjectId(), group.getId());
                 }
             }
@@ -158,6 +164,7 @@ public class TopicMemoryExtractionService {
             return;
         }
         long through = memories.meta(projectId, topicId).lastProcessedSequence();
+        processedSequences.merge(topicId, through, Math::max);
         long startNanos = System.nanoTime();
         try {
             List<MessageEntity> batch =
@@ -178,6 +185,7 @@ public class TopicMemoryExtractionService {
                     topicId);
                 return;
             }
+            processedSequences.merge(topicId, through, Math::max);
             failures.remove(topicId);
             recordExtraction("succeeded", System.nanoTime() - startNanos);
             log.info(
@@ -213,13 +221,12 @@ public class TopicMemoryExtractionService {
      * 三条触发规则（新消息数自上次提炼成功算起，静默时长自Topic 内最后一条消息算起）：
      * 常规触发、长闲置下限兜底、活跃上限兜底；满足任一即提炼。
      */
-    private boolean due(TopicEntity group, LocalDateTime now) {
+    private boolean due(TopicEntity group, LocalDateTime now, long latest) {
         Long topicId = group.getId();
-        if (inProgress.contains(topicId)) {
+        if (inProgress.contains(topicId) || latest <= 0) {
             return false;
         }
-        long processed = memories.meta(group.getProjectId(), topicId).lastProcessedSequence();
-        long latest = latestSequence(topicId);
+        long processed = processedSequence(group.getProjectId(), topicId);
         long newMessages = latest - processed;
         if (newMessages <= 0 || backingOff(topicId, latest, now)) {
             return false;
@@ -229,6 +236,28 @@ public class TopicMemoryExtractionService {
             || (newMessages >= properties.getStaleMinMessages()
                 && idle >= properties.getStaleIdleMinutes())
             || newMessages >= properties.getForceMessages();
+    }
+
+    private Map<Long, Long> latestSequences(List<TopicEntity> page) {
+        Map<Long, Long> latest = new HashMap<>();
+        if (page.isEmpty()) {
+            return latest;
+        }
+        List<Long> topicIds = page.stream().map(TopicEntity::getId).toList();
+        for (TopicLatestSequenceRow row : chatMessages.selectLatestSequencesByTopicIds(topicIds)) {
+            latest.put(row.getTopicId(), row.getLatestSequence());
+        }
+        return latest;
+    }
+
+    private long processedSequence(Long projectId, Long topicId) {
+        Long known = processedSequences.get(topicId);
+        if (known != null) {
+            return known;
+        }
+        long loaded = memories.meta(projectId, topicId).lastProcessedSequence();
+        Long existing = processedSequences.putIfAbsent(topicId, loaded);
+        return existing == null ? loaded : existing;
     }
 
     /**
@@ -262,10 +291,6 @@ public class TopicMemoryExtractionService {
             updated.attempts(),
             retryAt,
             exception.toString());
-    }
-
-    private long latestSequence(Long topicId) {
-        return chatMessages.selectLatestSequence(topicId);
     }
 
     /**

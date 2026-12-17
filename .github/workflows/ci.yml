@@ -50,6 +50,7 @@ jobs:
         shell: pwsh
         run: |
           $required = @(
+            'chat.mapper.MessageLatestSequenceMysqlIntegrationTest'
             'eval.EvalIsolatedMysqlTest'
             'harness.integration.AgentToolLogMysqlIntegrationTest'
             'harness.mapper.AgentPlanMapperTest'
