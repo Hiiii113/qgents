@@ -369,7 +369,6 @@ CREATE TABLE IF NOT EXISTS agent_plans (
     CONSTRAINT fk_agent_plan_agent FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话内每个 Agent 维护的当前计划（可替换或清空）';
 
--- 已有旧 workspaces 表的库需按 README「数据库升级」迁移历史 default 目录并执行 db/migrate_workspaces_to_conversation.sql。
 CREATE TABLE IF NOT EXISTS workspaces (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL,
     topic_id BIGINT NULL COMMENT '所属会话ID（Topic或私聊，等于topics.id）；额外隔离工作区为空',
@@ -413,8 +412,6 @@ CREATE TABLE IF NOT EXISTS
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Topic 成员已读游标（未读数=最新sequence-游标，排除本人）';
 
 -- 已存在的库不会重建表（README 第 2 步：数据卷初始化过的库不会重跑本脚本）；从上一个版本升级时手工执行：
--- 聊天 CODE 消息类型已移除且不做存量数据自动迁移兼容，升级已有库前先执行 remove_chat_code_type.sql：
--- 先删除旧 CODE 消息或将其转为 TEXT 并把 content.code 移入 content.text，否则约束会失败。
 -- 1. 先执行本文件中新增的建表语句（CREATE TABLE IF NOT EXISTS，已存在则跳过）：
 --    agents、topic_agents、agent_run_tools。
 -- 2. 再补已有表上新增的列、索引与约束；重复执行会报 Duplicate column/key，跳过即可：

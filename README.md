@@ -226,7 +226,7 @@ flowchart LR
 
 ### 隔离沙箱与代码工作区
 
-- **不把用户命令跑在宿主机。** 命令通过 Docker 在独立容器中执行，使用非 root 的 UID/GID、CPU、内存、PID 与进程资源限制；后端进程与容器按相同 UID/GID 运行，直接共享工作区目录权限，不做启动期递归改属主。
+- **不把用户命令跑在宿主机。** 命令通过 Docker 在独立容器中执行，使用非 root 的 UID/GID、CPU、内存、PID 与进程资源限制。
 - **默认有资源边界。** 每个沙箱默认 2 核 / 4 GiB，空闲 30 分钟回收，最长空闲 2 小时；单条命令默认 15 分钟超时，上限 1 小时。这些值均可在配置中调整。
 - **为编码准备的工具镜像。** `sandbox-images/dev-tools/` 提供 JDK 21、Node 22、Maven、Gradle 等常用工具，见[沙箱镜像说明](sandbox-images/dev-tools/README.md)。
 - **Git 工作区。** 项目仓库克隆到项目数据目录，按任务生成 worktree。写租约、会话互斥与状态恢复用于约束多个 Agent 对同一仓库的并发修改。
@@ -335,28 +335,7 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 数据库表只在 MySQL 数据卷第一次初始化时创建。此后 `qgents_schema.sql` 增加了表，需要手动把变更应用进已有数据库，或者在接受数据丢失的前提下用 `docker compose down -v` 重建。
 
-聊天消息的 `CODE` 类型已移除，代码内容统一放入 `TEXT`。MVP 不提供历史 `CODE` 消息的自动迁移兼容：升级已有数据库时，请先停止应用并备份，自行删除 `messages` 中 `message_type = 'CODE'` 的行（也可以重建数据库），或将这些行的 `message_type` 改为 `TEXT` 并把 `content.code` 移入 `content.text`（只改类型会让旧代码正文无法解析和检索），再执行 [`src/main/resources/db/remove_chat_code_type.sql`](src/main/resources/db/remove_chat_code_type.sql) 添加 `chk_message_type` 约束。该约束与现有的 `chk_message_sender` 并存；若仍存在 `CODE` 行，脚本会失败。
-
 从旧版 MCP 表升级时，先停止应用并执行 [`src/main/resources/db/remove_personal_mcp.sql`](src/main/resources/db/remove_personal_mcp.sql)。脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
-
-从旧版聊天消息表升级时，先停止应用与后台任务并备份数据库，再执行 [`src/main/resources/db/add_message_search.sql`](src/main/resources/db/add_message_search.sql)。脚本为已有消息回填可检索正文与附件文件名生成列，并建立 MySQL `ngram` 全文索引和会话时间范围索引；需要 MySQL 8.4。
-
-从旧版“项目默认工作区”结构升级时，先停止应用和所有沙箱任务，备份数据库与项目数据目录，再按以下顺序执行一次：
-
-1. 在旧库执行 `SELECT project_id, id AS workspace_id FROM workspaces WHERE is_default = 1 ORDER BY project_id;` 取得每个项目的历史默认工作区 ID。
-2. 按映射将 `<项目数据目录>/<project_id>/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/workspaces/<workspace_id>`，并将 `<项目数据目录>/<project_id>/.git/qgents/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/.git/qgents/workspaces/<workspace_id>`；其他已按工作区 ID 命名的目录保持不变。项目数据目录以实际挂载的 `PROJECT_DATA_ROOT` 为准；源目录不存在时跳过，目标已存在时停止核对，禁止覆盖。
-3. 在项目根挂载为 `/qgents/project` 的沙箱镜像中，对重命名后的历史工作区逐个执行 `git worktree repair`，把共享 bare 仓中的反向指针从 `workspaces/default/...` 改为新路径：
-   ```powershell
-   docker run --rm --entrypoint sh -v "<宿主机项目数据目录>/<project_id>:/qgents/project" qgents/sandbox-dev-tools:0.2.0 -c 'for repo in /qgents/project/workspaces/<workspace_id>/*/.git; do [ -f "$repo" ] || continue; git -C "${repo%/.git}" worktree repair || exit 1; done'
-   ```
-   Linux 和 macOS 将 `-v` 的宿主机路径换成实际路径；若文件属主不同于镜像默认 UID/GID `10001`，追加 `--user <uid:gid>`（与 `SANDBOX_CONTAINER_USER` 一致）。只处理直属仓库的 linked worktree，没有工作树时自动跳过。
-4. 使用相同挂载验证每个相关工作树的 `git worktree list --porcelain` 均不包含 `prunable`：
-   ```powershell
-   docker run --rm --entrypoint sh -v "<宿主机项目数据目录>/<project_id>:/qgents/project" qgents/sandbox-dev-tools:0.2.0 -c 'for repo in /qgents/project/workspaces/<workspace_id>/*/.git; do [ -f "$repo" ] || continue; output=$(git -C "${repo%/.git}" worktree list --porcelain) || exit 1; if printf "%s\n" "$output" | grep -q "^prunable"; then exit 1; fi; done'
-   ```
-5. 待所有映射工作区都完成第 2–4 步后，执行 [`src/main/resources/db/migrate_workspaces_to_conversation.sql`](src/main/resources/db/migrate_workspaces_to_conversation.sql)，删除 `is_default`、`default_slot` 与 `uk_workspace_default`，新增 `topic_id`、`uk_workspace_topic` 与 `fk_workspace_topic`。
-
-历史默认工作区保留原 ID 与全部文件，升级后成为 `topic_id` 为空的额外隔离工作区，不会自动归属任何 Topic 或私聊；新会话会在首次需要代码环境时懒创建各自的工作区。脚本只适用于旧结构，不可重复执行；DDL 自动提交，任一步失败时用数据库和目录备份整体恢复后再重试，迁移完成前不要启动应用。
 
 ## 配置 GitHub App
 
@@ -437,7 +416,7 @@ docker compose --profile production up -d --build
 
 部署前准备：
 
-- `QGENTS_DATA_ROOT`：宿主机上的绝对数据目录，默认 `/srv/qgents`，提前创建 `projects`、`workspace-metadata`、`github-app` 并允许 UID/GID `10001` 写入；后端进程与沙箱容器都使用 `10001:10001`。
+- `QGENTS_DATA_ROOT`：宿主机上的绝对数据目录，默认 `/srv/qgents`，提前创建 `projects`、`workspace-metadata`、`github-app` 并允许 UID/GID `10001` 写入。
 - `DOCKER_GID`：`stat -c '%g' /var/run/docker.sock` 得到的 Docker 组 ID。
 - `RSA_PRIVATE_KEY_FILE`：宿主机上已有的登录私钥文件。
 - `FRONTEND_DIRECTORY`：前端仓库目录。
