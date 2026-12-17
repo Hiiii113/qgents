@@ -21,6 +21,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +62,12 @@ import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentRunService;
+import qg.qgent.mcp.entity.McpServer;
+import qg.qgent.mcp.entity.McpServer.AuthMode;
+import qg.qgent.mcp.service.McpOperations;
+import qg.qgent.mcp.service.McpOperations.Catalog;
+import qg.qgent.mcp.service.McpOperations.CredentialVersion;
+import qg.qgent.mcp.service.McpOperations.RunActor;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
@@ -2440,6 +2448,95 @@ class AgentChatServiceTest {
                                                 .equals(request.getContent().get("text"))));
     }
 
+    @Test
+    void refreshesMcpToolsInNextRoundAfterMissingToolInvalidatesCatalog() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next(),
+                message = TestIds.next();
+        ModelClient model = model();
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        when(model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request request = invocation.getArgument(0);
+                            requests.add(request);
+                            if (calls.incrementAndGet() == 1) {
+                                ModelClient.ToolDefinition removed =
+                                        request.tools().stream()
+                                                .filter(
+                                                        tool ->
+                                                                tool.description()
+                                                                        .contains("docs.gone"))
+                                                .findFirst()
+                                                .orElseThrow();
+                                return toolCalls(
+                                        new ModelMessage.ToolCall(
+                                                "call-gone", removed.name(), "{}"));
+                            }
+                            return reply("Tool catalog refreshed");
+                        });
+
+        McpOperations operations = mock(McpOperations.class);
+        McpToolCallbacks mcp = new McpToolCallbacks(operations, new ObjectMapper());
+        Fixture fixture =
+                fixture(model, actor, project, topic, message, childExecutor, 4, mcp);
+        RunActor runActor = new RunActor(project, fixture.agentId(), actor);
+        McpServer server =
+                new McpServer(
+                        TestIds.next(),
+                        project,
+                        "Docs",
+                        "https://docs.example.com/mcp",
+                        AuthMode.BEARER,
+                        true,
+                        null);
+        CredentialVersion version = new CredentialVersion(TestIds.next(), 1);
+        AtomicLong epoch = new AtomicLong();
+        when(operations.catalogEpoch()).thenAnswer(invocation -> epoch.get());
+        when(operations.assigned(runActor)).thenReturn(List.of(server));
+        when(operations.discover(runActor, server.id()))
+                .thenReturn(
+                        new Catalog(version, List.of(mcpTool("docs.gone"))),
+                        new Catalog(version, List.of(mcpTool("docs.fresh"))));
+        when(operations.call(runActor, server.id(), version, "docs.gone", Map.of()))
+                .thenAnswer(
+                        invocation -> {
+                            epoch.set(1);
+                            throw new ApiException(
+                                    HttpStatus.BAD_GATEWAY,
+                                    "MCP_REMOTE_ERROR",
+                                    "MCP 服务请求失败");
+                        });
+
+        AgentChatService.Outcome outcome =
+                fixture.service()
+                        .runTask(
+                                AgentChatService.TaskRun.forTask(
+                                        fixture.agentId(), project, topic, actor, false),
+                                "检查 MCP 工具");
+
+        assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(requests).hasSize(2);
+        ModelClient.ToolDefinition removed =
+                requests.get(0).tools().stream()
+                        .filter(tool -> tool.description().contains("docs.gone"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(requests.get(0).tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .contains("read_file", "run_command", removed.name());
+        assertThat(requests.get(1).tools())
+                .extracting(ModelClient.ToolDefinition::name)
+                .contains("read_file", "run_command")
+                .doesNotContain(removed.name());
+        assertThat(requests.get(1).tools())
+                .extracting(ModelClient.ToolDefinition::description)
+                .anySatisfy(description -> assertThat(description).contains("docs.fresh"))
+                .noneSatisfy(description -> assertThat(description).contains("docs.gone"));
+    }
+
     private Fixture fixture(
             ModelClient model,
             Long actor,
@@ -2458,6 +2555,26 @@ class AgentChatServiceTest {
             Long message,
             ExecutorService childExecutor,
             int maxSubagents) {
+        return fixture(
+                model,
+                actor,
+                project,
+                group,
+                message,
+                childExecutor,
+                maxSubagents,
+                mock(McpToolCallbacks.class));
+    }
+
+    private Fixture fixture(
+            ModelClient model,
+            Long actor,
+            Long project,
+            Long group,
+            Long message,
+            ExecutorService childExecutor,
+            int maxSubagents,
+            McpToolCallbacks mcpCallbacks) {
         AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 12, 4, Duration.ofMinutes(5));
         AgentRunService runs = mock(AgentRunService.class);
         AgentStreamService streams = mock(AgentStreamService.class);
@@ -2593,7 +2710,7 @@ class AgentChatServiceTest {
                         agents,
                         agentApplications,
                         access,
-                        mock(McpToolCallbacks.class),
+                        mcpCallbacks,
                         childExecutor,
                         maxSubagents,
                         qg.qgent.harness.metrics.HarnessMetrics.noop(),
@@ -3029,6 +3146,12 @@ class AgentChatServiceTest {
         return Mono.just(
                 new ModelClient.Reply(
                         new ModelMessage.AssistantMessage("", List.of(calls), null), null));
+    }
+
+    private McpSchema.Tool mcpTool(String name) {
+        return McpSchema.Tool.builder(name, Map.of("type", "object"))
+                .annotations(McpSchema.ToolAnnotations.builder().readOnlyHint(true).build())
+                .build();
     }
 
     private static String text(ModelMessage message) {

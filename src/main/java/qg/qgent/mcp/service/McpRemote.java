@@ -21,11 +21,24 @@ import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 @Component
 class McpRemote {
     static final String UNAUTHORIZED = "MCP_REMOTE_UNAUTHORIZED";
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
+    private static final String TOOL_NAME =
+        "(?:'[^'\\r\\n]{1,128}'|\"[^\"\\r\\n]{1,128}\"|`[^`\\r\\n]{1,128}`|[A-Za-z0-9_.:/-]{1,128})";
+    // 只匹配明确的“工具不存在”措辞，避免把资源或参数错误误判为目录失效。
+    private static final Pattern TOOL_NOT_FOUND =
+        Pattern.compile(
+            "(?i)(?:\\bunknown\\s+tool\\b|\\bno\\s+such\\s+tool\\b|\\bunrecognized\\s+tool\\b"
+                + "|\\btool(?:\\s+name)?\\s+(?:not\\s+found|does\\s+not\\s+exist|not\\s+registered"
+                + "|is\\s+not\\s+registered)\\b"
+                + "|\\btool\\s+"
+                + TOOL_NAME
+                + "\\s+(?:(?:was|is)\\s+)?(?:not\\s+found|not\\s+available|does\\s+not\\s+exist"
+                + "|not\\s+registered)\\b)");
     private final Consumer<URI> checkHost;
 
     McpRemote() {
@@ -56,6 +69,19 @@ class McpRemote {
 
     McpSchema.CallToolResult call(URI endpoint, String token, String tool, Map<String, Object> arguments) {
         return request(endpoint, token, client -> client.callTool(new McpSchema.CallToolRequest(tool, arguments)));
+    }
+
+    static boolean indicatesToolNotFound(McpSchema.CallToolResult result) {
+        if (!Boolean.TRUE.equals(result.isError()) || result.content() == null) {
+            return false;
+        }
+        StringBuilder message = new StringBuilder();
+        for (McpSchema.Content block : result.content()) {
+            if (block instanceof McpSchema.TextContent text && text.text() != null) {
+                message.append(text.text()).append('\n');
+            }
+        }
+        return TOOL_NOT_FOUND.matcher(message).find();
     }
 
     private <T> T request(URI endpoint, String token, Function<McpSyncClient, T> action) {
@@ -90,10 +116,35 @@ class McpRemote {
             if (cause instanceof TimeoutException) {
                 return new ApiException(HttpStatus.GATEWAY_TIMEOUT, "MCP_REMOTE_TIMEOUT", "MCP 服务响应超时");
             }
+            if (cause instanceof McpError mcpError && isMissingTool(mcpError)) {
+                return new ToolNotFoundException();
+            }
         }
-        if (error instanceof McpError || error instanceof McpTransportException) {
-            return new ApiException(HttpStatus.BAD_GATEWAY, "MCP_REMOTE_ERROR", "MCP 服务请求失败");
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof McpError || cause instanceof McpTransportException) {
+                return remoteFailure();
+            }
         }
         return error;
+    }
+
+    private boolean isMissingTool(McpError error) {
+        var rpcError = error.getJsonRpcError();
+        if (rpcError == null) {
+            return false;
+        }
+        return TOOL_NOT_FOUND.matcher(rpcError.message() == null ? "" : rpcError.message()).find()
+            || rpcError.data() instanceof CharSequence data
+                && TOOL_NOT_FOUND.matcher(data).find();
+    }
+
+    private ApiException remoteFailure() {
+        return new ApiException(HttpStatus.BAD_GATEWAY, "MCP_REMOTE_ERROR", "MCP 服务请求失败");
+    }
+
+    static final class ToolNotFoundException extends ApiException {
+        ToolNotFoundException() {
+            super(HttpStatus.BAD_GATEWAY, "MCP_REMOTE_ERROR", "MCP 服务请求失败");
+        }
     }
 }

@@ -67,6 +67,10 @@ app:
   mcp:
     encryption-key: ${MCP_TOKEN_ENCRYPTION_KEY:}
     public-base-url: ${MCP_PUBLIC_BASE_URL:}
+    # 成功工具目录的本地缓存；TTL 与容量共同限制目录陈旧时间和内存占用。
+    catalog-cache:
+      ttl: ${MCP_CATALOG_CACHE_TTL:3m}
+      max-size: ${MCP_CATALOG_CACHE_MAX_SIZE:256}
   # 所有 Agent 共用工具循环；普通文本回复结束，不强制工具调用。
   agent:
     # 每次 Agent loop 的最大轮次，防止工具调用无限继续。

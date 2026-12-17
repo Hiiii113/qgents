@@ -723,7 +723,9 @@ public class AgentChatService {
         private final CodingTools codingTools;
         private final WorkspaceTools workspaceTools;
         private final WorkSession session;
-        private final List<ToolCallback> availableTools;
+        private final List<ToolCallback> baseTools;
+        private List<ToolCallback> availableTools;
+        private long mcpEpoch;
 
         private ConversationTools(
             WorkContext work, ChildRuns.Execution execution, boolean canDelegate) {
@@ -823,11 +825,21 @@ public class AgentChatService {
                     callback -> ADMIN_APPLICATION_TOOLS.contains(callback.name()));
             if (!canDelegate)
                 available.removeIf(callback -> CHILD_CONTROL_TOOLS.contains(callback.name()));
-            available.addAll(mcp.forRun(work.projectId, work.agentId, work.actorId));
-            this.availableTools = List.copyOf(available);
+            this.baseTools = List.copyOf(available);
+            this.mcpEpoch = mcp.catalogEpoch();
+            List<ToolCallback> initial = new ArrayList<>(baseTools);
+            initial.addAll(mcp.forRun(work.projectId, work.agentId, work.actorId));
+            this.availableTools = List.copyOf(initial);
         }
 
-        private List<ToolCallback> callbacks() {
+        private synchronized List<ToolCallback> callbacks() {
+            long epoch = mcp.catalogEpoch();
+            if (epoch != mcpEpoch) {
+                List<ToolCallback> refreshed = new ArrayList<>(baseTools);
+                refreshed.addAll(mcp.forRun(work.projectId, work.agentId, work.actorId));
+                availableTools = List.copyOf(refreshed);
+                mcpEpoch = epoch;
+            }
             return availableTools;
         }
 

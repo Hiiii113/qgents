@@ -64,6 +64,29 @@ class McpRemoteTest {
         assertThat(requests).hasSize(1);
     }
 
+    @Test
+    void recognizesExplicitUnknownToolJsonRpcErrorWithoutLeakingProtocolDetails() {
+        assertThatThrownBy(() -> remote.call(endpoint, "user-token", "gone.tool", Map.of()))
+            .isInstanceOfSatisfying(
+                McpRemote.ToolNotFoundException.class,
+                e -> {
+                    assertThat(e.code()).isEqualTo("MCP_REMOTE_ERROR");
+                    assertThat(e.getMessage()).isEqualTo("MCP 服务请求失败");
+                });
+    }
+
+    @Test
+    void ordinaryResourceNotFoundErrorDoesNotClassifyAsMissingTool() {
+        assertThatThrownBy(() -> remote.call(endpoint, "user-token", "broken.tool", Map.of()))
+            .isInstanceOfSatisfying(
+                ApiException.class,
+                e -> {
+                    assertThat(e).isNotInstanceOf(McpRemote.ToolNotFoundException.class);
+                    assertThat(e.code()).isEqualTo("MCP_REMOTE_ERROR");
+                    assertThat(e.getMessage()).isEqualTo("MCP 服务请求失败");
+                });
+    }
+
     private void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
             JsonNode body = exchange.getRequestMethod().equals("DELETE")
@@ -82,15 +105,44 @@ class McpRemoteTest {
                 return;
             }
             if (method.equals("initialize")) exchange.getResponseHeaders().set("Mcp-Session-Id", "test-session");
-            Object result = switch (method) {
-                case "initialize" -> Map.of("protocolVersion", body.path("params").path("protocolVersion").asText(),
-                    "capabilities", Map.of("tools", Map.of()), "serverInfo", Map.of("name", "Fixture", "version", "1"));
-                case "tools/list" -> toolPage(body.path("params").path("cursor").asText());
-                case "tools/call" -> Map.of("isError", false, "content", List.of(Map.of("type", "text", "text", "found")),
-                    "structuredContent", body.path("params").path("arguments"));
-                default -> throw new IllegalArgumentException(method);
-            };
-            String response = json.writeValueAsString(Map.of("id", body.get("id"), "jsonrpc", "2.0", "result", result));
+            String toolName = body.path("params").path("name").asText();
+            Object payload;
+            if (method.equals("tools/call")
+                && (toolName.equals("gone.tool") || toolName.equals("broken.tool"))) {
+                Object error =
+                    toolName.equals("gone.tool")
+                        ? Map.of("code", -32602, "message", "Unknown tool: gone.tool")
+                        : Map.of(
+                            "code",
+                            -32000,
+                            "message",
+                            "Tool broken.tool failed: resource not found");
+                payload = Map.of("id", body.get("id"), "jsonrpc", "2.0", "error", error);
+            } else {
+                Object result =
+                    switch (method) {
+                        case "initialize" ->
+                            Map.of(
+                                "protocolVersion",
+                                body.path("params").path("protocolVersion").asText(),
+                                "capabilities",
+                                Map.of("tools", Map.of()),
+                                "serverInfo",
+                                Map.of("name", "Fixture", "version", "1"));
+                        case "tools/list" -> toolPage(body.path("params").path("cursor").asText());
+                        case "tools/call" ->
+                            Map.of(
+                                "isError",
+                                false,
+                                "content",
+                                List.of(Map.of("type", "text", "text", "found")),
+                                "structuredContent",
+                                body.path("params").path("arguments"));
+                        default -> throw new IllegalArgumentException(method);
+                    };
+                payload = Map.of("id", body.get("id"), "jsonrpc", "2.0", "result", result);
+            }
+            String response = json.writeValueAsString(payload);
             boolean sse = method.equals("tools/list");
             exchange.getResponseHeaders().set("Content-Type", sse ? "text/event-stream" : "application/json");
             byte[] bytes = (sse ? "event: message\ndata: " + response + "\n\n" : response).getBytes(StandardCharsets.UTF_8);

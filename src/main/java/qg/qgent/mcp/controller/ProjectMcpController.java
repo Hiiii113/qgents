@@ -95,6 +95,12 @@ public class ProjectMcpController {
         return ok(new TestResult(operations.test(projectId, actor, id)), request);
     }
 
+    @PostMapping("/{id}/refresh")
+    public ApiResponse<TestResult> refresh(@PathVariable Long projectId, @PathVariable Long id,
+                                           @AuthenticationPrincipal Long actor, HttpServletRequest request) {
+        return ok(new TestResult(operations.refresh(projectId, actor, id)), request);
+    }
+
     private static <T> ApiResponse<T> ok(T value, HttpServletRequest request) {
         return ApiResponse.ok(value, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
     }
