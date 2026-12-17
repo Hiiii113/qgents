@@ -193,7 +193,7 @@ class SandboxSessionManagerTest {
     }
 
     @Test
-    void cleanupForgetsDestroyedSandboxSoWorkspaceCanBeReacquired() {
+    void cleanupForgetsDestroyedSandboxAndLeaseSoAnotherRunCanAcquire() {
         workspace();
         SandboxAllocation first = allocation();
         SandboxAllocation second = allocation();
@@ -205,8 +205,50 @@ class SandboxSessionManagerTest {
 
         assertThatThrownBy(() -> sessions.require(workspaceId))
             .isInstanceOf(IllegalStateException.class);
+        assertThat(sessions.hasWriteLease(workspaceId)).isFalse();
+        Long otherRunId = TestIds.next();
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+        assertThat(sessions.hasWriteLease(workspaceId)).isTrue();
+        sessions.release(workspaceId, otherRunId);
         assertThat(sessions.acquire(runId, projectId, workspaceId).sandboxId())
             .isEqualTo(second.getId());
+    }
+
+    @Test
+    void releaseWaitsForConcurrentAcquisitionInsteadOfLeakingLease() throws Exception {
+        workspace();
+        sessions.acquireLease(runId, projectId, workspaceId);
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch finishCreating = new CountDownLatch(1);
+        SandboxAllocation sandbox = allocation();
+        when(sandboxes.create(any(), any(), anyString(), anyString()))
+            .thenAnswer(
+                invocation -> {
+                    creating.countDown();
+                    assertThat(finishCreating.await(5, TimeUnit.SECONDS)).isTrue();
+                    return sandbox;
+                });
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var acquiring = executor.submit(() -> sessions.acquire(runId, projectId, workspaceId));
+            assertThat(creating.await(5, TimeUnit.SECONDS)).isTrue();
+            var releasing = executor.submit(() -> sessions.release(workspaceId, runId));
+            assertThatThrownBy(() -> releasing.get(100, TimeUnit.MILLISECONDS))
+                .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            finishCreating.countDown();
+            assertThat(acquiring.get(5, TimeUnit.SECONDS).sandboxId())
+                .isEqualTo(sandbox.getId());
+            releasing.get(5, TimeUnit.SECONDS);
+        } finally {
+            finishCreating.countDown();
+        }
+
+        assertThat(sessions.hasWriteLease(workspaceId)).isFalse();
+        assertThatThrownBy(() -> sessions.require(workspaceId))
+            .isInstanceOf(IllegalStateException.class);
+        Long otherRunId = TestIds.next();
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+        assertThat(sessions.hasWriteLease(workspaceId)).isTrue();
     }
 
     @Test

@@ -37,6 +37,7 @@ import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.service.SandboxService;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.support.TestIds;
@@ -86,6 +87,7 @@ class TeamDisbandServiceTest {
     private final AttachmentMapper attachmentMapper = mock(AttachmentMapper.class);
     private final TeamMapper teamMapper = mock(TeamMapper.class);
     private final SandboxService sandboxes = mock(SandboxService.class);
+    private final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
 
     @TempDir Path projectDataRoot;
 
@@ -110,6 +112,7 @@ class TeamDisbandServiceTest {
                         new ProjectDirectoryService(
                                 projectDataRoot.toString(), projectDataRoot.toString()),
                         sandboxes,
+                        sessions,
                         mock(qg.qgent.attachment.storage.AvatarStorageService.class));
     }
 
@@ -131,6 +134,28 @@ class TeamDisbandServiceTest {
         assertThatThrownBy(() -> service.deleteTeam(teamId, null))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class)
                 .hasMessageContaining("沙箱");
+        verify(teamMapper, never()).deleteById(teamId);
+    }
+
+    @Test
+    void deleteTeamRefusesWhileWorkspaceHasWriteLeaseWithoutContainer() {
+        Long teamId = TestIds.next();
+        Long projectId = TestIds.next();
+        ProjectEntity project = new ProjectEntity();
+        project.setId(projectId);
+        when(projectMapper.selectList(any())).thenReturn(List.of(project));
+        WorkspaceEntity workspace = new WorkspaceEntity();
+        workspace.setId(TestIds.next());
+        workspace.setProjectId(projectId);
+        when(workspaceMapper.selectList(any())).thenReturn(List.of(workspace));
+        when(sessions.hasWriteLease(workspace.getId())).thenReturn(true);
+        when(sandboxes.isWorkspaceInUse(
+                        qg.qgent.workspace.service.WorkspaceService.storageKey(workspace)))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> service.deleteTeam(teamId, null))
+                .isInstanceOf(qg.qgent.common.web.ApiException.class)
+                .hasMessageContaining("正在写入");
         verify(teamMapper, never()).deleteById(teamId);
     }
 

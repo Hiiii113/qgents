@@ -15,6 +15,7 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceService;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -189,11 +190,9 @@ public class SandboxSessionManager {
             return;
         }
         ReentrantLock acquireLock = lock(workspaceId);
-        // acquire() 失败后编排器仍会进入 finally；释放路径不能再次阻塞在同一把卡死的锁上。
-        // 持锁者完成后会负责自己的会话清理，当前 AgentRun 没有可安全移除的会话时直接返回。
-        if (!acquireLock.tryLock()) {
-            return;
-        }
+        // 不能 tryLock 失败就返回：抢不到锁意味着另一个线程正在竞争同一工作区，
+        // 直接返回会让本运行的租约永久残留；等待持锁者结束后再按 owner 条件释放。
+        acquireLock.lock();
         try {
             Long leaseOwner = leases.get(workspaceId);
             if (leaseOwner == null || !agentRunId.equals(leaseOwner)) {
@@ -223,20 +222,52 @@ public class SandboxSessionManager {
     }
 
     /**
-     * 清理任务销毁过期 Sandbox 后同步移除对应会话缓存，避免残留会话继续占用 Workspace。
+     * 返回指定工作区当前是否存在写租约。
+     */
+    public boolean hasWriteLease(Long workspaceId) {
+        return workspaceId != null && leases.containsKey(workspaceId);
+    }
+
+    /**
+     * 返回指定工作区的写租约是否仍由该 AgentRun 持有。
+     */
+    public boolean holdsWriteLease(Long workspaceId, Long agentRunId) {
+        return workspaceId != null
+            && agentRunId != null
+            && agentRunId.equals(leases.get(workspaceId));
+    }
+
+    /**
+     * 清理任务销毁过期 Sandbox 后同步移除对应会话缓存与写租约，避免残留状态继续占用 Workspace。
      */
     public void forgetSandbox(UUID sandboxId) {
         if (sandboxId == null) {
             return;
         }
-        sessions.forEach((workspaceId, session) -> {
-            if (sandboxId.equals(session.sandboxId()) && sessions.remove(workspaceId, session)) {
-                log.info(
-                    "sandbox session forgotten workspaceId={} sandboxId={}",
-                    workspaceId,
-                    sandboxId);
+        List<Long> workspaces =
+            sessions.entrySet().stream()
+                .filter(entry -> sandboxId.equals(entry.getValue().sandboxId()))
+                .map(Map.Entry::getKey)
+                .toList();
+        for (Long workspaceId : workspaces) {
+            ReentrantLock acquireLock = lock(workspaceId);
+            acquireLock.lock();
+            try {
+                SandboxSession session = sessions.get(workspaceId);
+                if (session == null || !sandboxId.equals(session.sandboxId())) {
+                    continue;
+                }
+                if (sessions.remove(workspaceId, session)) {
+                    leases.remove(workspaceId, session.agentRunId());
+                    log.info(
+                        "sandbox session forgotten workspaceId={} sandboxId={}",
+                        workspaceId,
+                        sandboxId);
+                }
+            } finally {
+                acquireLock.unlock();
             }
-        });
+        }
     }
 
     /**

@@ -23,6 +23,7 @@ import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.service.SandboxService;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.team.mapper.TeamMapper;
@@ -53,6 +54,7 @@ public class TeamDisbandService {
     private final TeamMapper teamMapper;
     private final ProjectDirectoryService projectDirectories;
     private final SandboxService sandboxes;
+    private final SandboxSessionManager sessions;
     private final AvatarStorageService avatarStorage;
 
     /**
@@ -64,17 +66,18 @@ public class TeamDisbandService {
             projectMapper.selectList(
                 Wrappers.<ProjectEntity>lambdaQuery().eq(ProjectEntity::getTeamId, teamId));
         List<Long> projectIds = projects.stream().map(ProjectEntity::getId).toList();
-        // 仍有活动沙箱时明确失败，不能一边删目录一边让命令继续写
+        // 仍有运行中的沙箱或无容器写租约时明确失败，不能一边删目录一边让写入继续
         for (Long projectId : projectIds) {
             for (WorkspaceEntity workspace :
                 workspaceMapper.selectList(
                     Wrappers.<WorkspaceEntity>lambdaQuery()
                         .eq(WorkspaceEntity::getProjectId, projectId))) {
-                if (sandboxes.isWorkspaceInUse(WorkspaceService.storageKey(workspace))) {
+                if (sessions.hasWriteLease(workspace.getId())
+                    || sandboxes.isWorkspaceInUse(WorkspaceService.storageKey(workspace))) {
                     throw new qg.qgent.common.web.ApiException(
                         org.springframework.http.HttpStatus.CONFLICT,
                         "WORKSPACE_IN_USE",
-                        "项目仍有运行中的沙箱，请先停止后重试");
+                        "项目仍有运行中的沙箱或正在写入的工作区，请先停止后重试");
                 }
             }
         }

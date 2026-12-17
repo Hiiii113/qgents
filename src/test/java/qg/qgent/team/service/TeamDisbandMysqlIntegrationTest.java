@@ -28,6 +28,7 @@ import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.service.SandboxService;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.support.IsolatedMysql;
 import qg.qgent.team.entity.TeamEntity;
@@ -157,6 +158,7 @@ class TeamDisbandMysqlIntegrationTest {
                         new ProjectDirectoryService(
                                 projectDataRoot.toString(), projectDataRoot.toString()),
                         mock(SandboxService.class),
+                        mock(SandboxSessionManager.class),
                         mock(AvatarStorageService.class));
 
         TransactionSynchronizationManager.initSynchronization();
