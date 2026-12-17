@@ -253,7 +253,7 @@ class DockerContainerRuntimeTest {
     void createDoesNotChangeExistingWorkspaceOwnership() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         Path workspace = Files.createDirectories(localRoot.resolve(storageKey));
         Path file = workspace.resolve("owned.txt");
         Files.writeString(file, "content", StandardCharsets.UTF_8);
