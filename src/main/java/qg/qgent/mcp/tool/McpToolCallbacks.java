@@ -107,7 +107,9 @@ public class McpToolCallbacks {
             ? tool.name() : tool.description().strip();
         String description = label(server) + ": " + detail;
         String inputSchema = encode(tool.inputSchema());
-        return callback(name, description, inputSchema, arguments -> {
+        boolean parallel =
+            tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
+        return callback(name, description, inputSchema, parallel, arguments -> {
             long startNanos = System.nanoTime();
             try {
                 var result = operations.call(run, server.id(), version, tool.name(), arguments);
@@ -142,6 +144,7 @@ public class McpToolCallbacks {
             name,
             description,
             inputSchema,
+            false,
             ignored -> ToolOutput.error(error.code(), ToolErrors.englishMessage(error)));
     }
 
@@ -149,8 +152,9 @@ public class McpToolCallbacks {
         String name,
         String description,
         String inputSchema,
+        boolean parallel,
         Function<Map<String, Object>, ToolOutput> call) {
-        return ToolCallback.of(name, description, inputSchema, false, input -> {
+        return ToolCallback.of(name, description, inputSchema, parallel, input -> {
             Map<String, Object> arguments;
             try {
                 arguments = json.readValue(input, new TypeReference<>() {});

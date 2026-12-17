@@ -85,6 +85,12 @@ class McpOperationsTest {
             .when(access).requireProjectAdmin(PROJECT, BOB);
         RunActor bob = new RunActor(PROJECT, AGENT, BOB);
         var version = operations.discover(bob, SERVICE).version();
+        when(remote.call(ENDPOINT, "shared-token", "docs.search", Map.of()))
+            .thenReturn(
+                McpSchema.CallToolResult.builder()
+                    .content(List.of(new McpSchema.TextContent("found")))
+                    .isError(false)
+                    .build());
         operations.call(bob, SERVICE, version, "docs.search", Map.of());
         assertThatThrownBy(() -> connections.saveBearer(PROJECT, BOB, SERVICE, "replaced"))
             .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.status())
@@ -236,6 +242,71 @@ class McpOperationsTest {
         assertThat(operations.discover(alice, SERVICE).tools()).hasSize(1);
 
         verify(remote, times(6)).list(ENDPOINT, "shared-token");
+    }
+
+    @Test
+    void missingToolJsonRpcErrorInvalidatesCatalogForNextDiscovery() {
+        setServer(true);
+        setCredential(3L, "shared-token");
+        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
+        var version = operations.discover(alice, SERVICE).version();
+        when(remote.call(ENDPOINT, "shared-token", "docs.gone", Map.of()))
+            .thenThrow(new McpRemote.ToolNotFoundException());
+
+        assertThatThrownBy(() -> operations.call(alice, SERVICE, version, "docs.gone", Map.of()))
+            .isInstanceOfSatisfying(
+                ApiException.class,
+                error -> {
+                    assertThat(error.code()).isEqualTo("MCP_REMOTE_ERROR");
+                    assertThat(error.getMessage()).isEqualTo("MCP 服务请求失败");
+                });
+
+        operations.discover(alice, SERVICE);
+        verify(remote, times(2)).list(ENDPOINT, "shared-token");
+    }
+
+    @Test
+    void explicitMissingToolResultInvalidatesCatalogAndPreservesRawContent() {
+        setServer(true);
+        setCredential(3L, "shared-token");
+        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
+        var version = operations.discover(alice, SERVICE).version();
+        when(remote.call(ENDPOINT, "shared-token", "docs.gone", Map.of()))
+            .thenReturn(
+                McpSchema.CallToolResult.builder()
+                    .content(List.of(new McpSchema.TextContent("Tool 'docs.gone' was not found")))
+                    .isError(true)
+                    .build());
+
+        var result = operations.call(alice, SERVICE, version, "docs.gone", Map.of());
+
+        assertThat(result.isError()).isTrue();
+        assertThat(((McpSchema.TextContent) result.content().getFirst()).text())
+            .isEqualTo("Tool 'docs.gone' was not found");
+        operations.discover(alice, SERVICE);
+        verify(remote, times(2)).list(ENDPOINT, "shared-token");
+    }
+
+    @Test
+    void ordinaryToolResultErrorDoesNotInvalidateCatalog() {
+        setServer(true);
+        setCredential(3L, "shared-token");
+        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
+        var version = operations.discover(alice, SERVICE).version();
+        when(remote.call(ENDPOINT, "shared-token", "docs.read", Map.of()))
+            .thenReturn(
+                McpSchema.CallToolResult.builder()
+                    .content(
+                        List.of(
+                            new McpSchema.TextContent(
+                                "Tool docs.read failed: document not found")))
+                    .isError(true)
+                    .build());
+
+        operations.call(alice, SERVICE, version, "docs.read", Map.of());
+        operations.discover(alice, SERVICE);
+
+        verify(remote, times(1)).list(ENDPOINT, "shared-token");
     }
 
     @Test

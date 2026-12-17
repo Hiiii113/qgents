@@ -55,7 +55,20 @@ public class McpOperations {
         Supplier<Authorized> authorize = authorization(actor, serverId);
         Authorized connection = authorize.get();
         requireSame(version, connection);
-        return execute(connection, authorize, (endpoint, token) -> remote.call(endpoint, token, tool, arguments));
+        try {
+            McpSchema.CallToolResult result =
+                execute(
+                    connection,
+                    authorize,
+                    (endpoint, token) -> remote.call(endpoint, token, tool, arguments));
+            if (McpRemote.indicatesToolNotFound(result)) {
+                catalogCache.invalidate(serverId);
+            }
+            return result;
+        } catch (McpRemote.ToolNotFoundException error) {
+            catalogCache.invalidate(serverId);
+            throw error;
+        }
     }
 
     private Supplier<Authorized> authorization(RunActor actor, long serverId) {

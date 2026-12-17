@@ -221,6 +221,7 @@ class McpToolCallbacksTest {
         ToolCallback statusTool = list.get(1);
         assertThat(statusTool.name()).endsWith("_status");
         assertThat(statusTool.description()).contains("Broken").doesNotContain("项目共享连接");
+        assertThat(statusTool.parallel("{}")).isFalse();
         ToolOutput statusOut = statusTool.execute("{}");
         assertThat(statusOut.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(statusOut.errorCode()).isEqualTo("MCP_UNAUTHORIZED");
@@ -267,6 +268,33 @@ class McpToolCallbacksTest {
     }
 
     @Test
+    void onlyExplicitReadOnlyHintMarksToolCallbackParallel() {
+        RunActor actor = new RunActor(PROJECT, AGENT, ALICE);
+        when(operations.assigned(actor)).thenReturn(List.of(SERVER));
+        when(operations.discover(actor, SERVER.id()))
+            .thenReturn(
+                new Catalog(
+                    VERSION,
+                    List.of(
+                        tool(
+                            "docs.read",
+                            McpSchema.ToolAnnotations.builder().readOnlyHint(true).build()),
+                        tool(
+                            "docs.write",
+                            McpSchema.ToolAnnotations.builder().readOnlyHint(false).build()),
+                        tool("docs.delete", null),
+                        tool(
+                            "docs.search",
+                            McpSchema.ToolAnnotations.builder().title("Search docs").build()))));
+
+        List<ToolCallback> tools = callbacks.forRun(PROJECT, AGENT, ALICE);
+
+        assertThat(tools)
+            .extracting(callback -> callback.parallel("{}"))
+            .containsExactly(true, false, false, false);
+    }
+
+    @Test
     void enforcesAdr0005ProjectSharedConnectionAcrossMembersAndBlocksUnassignedAgent() {
         RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
         RunActor bob = new RunActor(PROJECT, AGENT, BOB);
@@ -298,5 +326,14 @@ class McpToolCallbacksTest {
         assertThat(unassignedTools).isEmpty();
         assertThat(aliceTools.getFirst().execute("{\"q\":\"adr\"}").text()).isEqualTo("ADR-0005 result");
         assertThat(bobTools.getFirst().execute("{\"q\":\"adr\"}").text()).isEqualTo("ADR-0005 result");
+    }
+
+    private McpSchema.Tool tool(String name, McpSchema.ToolAnnotations annotations) {
+        var builder =
+            McpSchema.Tool.builder(name, Map.of("type", "object")).description(name);
+        if (annotations != null) {
+            builder.annotations(annotations);
+        }
+        return builder.build();
     }
 }
