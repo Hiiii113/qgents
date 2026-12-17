@@ -17,6 +17,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -319,6 +320,8 @@ class DockerSandboxCommandIntegrationTest {
         properties.setImageProfile("dev-tools");
         properties.setPersistentCaches(false);
         properties.setNetworkPolicy("none");
+        String hostUser = hostContainerUser();
+        if (hostUser != null) properties.setContainerUser(hostUser);
 
         DockerContainerRuntime runtime =
             tmpMountOverride == null
@@ -436,6 +439,13 @@ class DockerSandboxCommandIntegrationTest {
                 .responseTimeout(Duration.ofSeconds(60))
                 .build();
         return DockerClientImpl.getInstance(config, transport);
+    }
+
+    private String hostContainerUser() throws IOException {
+        if (Files.getFileAttributeView(root, PosixFileAttributeView.class) == null) return null;
+        Object uid = Files.getAttribute(root, "unix:uid");
+        Object gid = Files.getAttribute(root, "unix:gid");
+        return uid + ":" + gid;
     }
 
     private static ToolExecutionMapper executionMapper(Map<Long, ToolExecutionEntity> rows) {

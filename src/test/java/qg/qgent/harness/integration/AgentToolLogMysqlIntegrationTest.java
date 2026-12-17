@@ -330,8 +330,8 @@ class AgentToolLogMysqlIntegrationTest {
                         sessions,
                         paths,
                         new FileReadTool(fileResolver),
-                        new FileWriteTool(fileResolver, sandboxProps),
-                        new FileEditTool(fileResolver, sandboxProps));
+                        new FileWriteTool(fileResolver),
+                        new FileEditTool(fileResolver));
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
         when(workspaces.defaultWorkspace(projectId)).thenReturn(ws);

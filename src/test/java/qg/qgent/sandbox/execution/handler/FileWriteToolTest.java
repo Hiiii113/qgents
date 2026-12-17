@@ -9,12 +9,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolOutput;
-import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 class FileWriteToolTest {
@@ -103,53 +103,40 @@ class FileWriteToolTest {
     }
 
     @Test
-    void assignsSandboxOwnershipAfterAtomicReplacementWhenRunningAsRoot() throws Exception {
-        assumeTrue(
-            Files.getFileAttributeView(
-                    repository, java.nio.file.attribute.PosixFileAttributeView.class)
-                != null);
-        assumeTrue(((Number) Files.getAttribute(repository, "unix:uid")).longValue() == 0);
-
+    void atomicReplacementPreservesOwnershipAndPermissions() throws Exception {
+        assumeTrue(Files.getFileAttributeView(repository, PosixFileAttributeView.class) != null);
         Path file = repository.resolve("example.txt");
         Files.writeString(file, "old", StandardCharsets.UTF_8);
         Files.setPosixFilePermissions(
             file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-        FileWriteTool tool = tool();
+        Object uidBefore = Files.getAttribute(file, "unix:uid");
+        Object gidBefore = Files.getAttribute(file, "unix:gid");
 
-        tool.write(repository, "example.txt", "new");
+        tool().write(repository, "example.txt", "new");
 
-        assertEquals(10001L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
-        assertEquals(10001L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());
+        assertEquals(uidBefore, Files.getAttribute(file, "unix:uid"));
+        assertEquals(gidBefore, Files.getAttribute(file, "unix:gid"));
         assertEquals(
             Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
             Files.getPosixFilePermissions(file));
     }
 
     @Test
-    void keepsFileOwnershipWhenContainerRunsAsRoot() throws Exception {
-        assumeTrue(
-            Files.getFileAttributeView(
-                    repository, java.nio.file.attribute.PosixFileAttributeView.class)
-                != null);
-        assumeTrue(((Number) Files.getAttribute(repository, "unix:uid")).longValue() == 0);
+    void newFilesReceiveReadableDefaultPermissions() throws Exception {
+        assumeTrue(Files.getFileAttributeView(repository, PosixFileAttributeView.class) != null);
 
-        Path file = repository.resolve("example.txt");
-        Files.writeString(file, "old", StandardCharsets.UTF_8);
-        SandboxProperties properties = new SandboxProperties();
-        properties.setContainerUser("0:0");
-        FileWriteTool tool = tool(properties);
+        tool().write(repository, "new.txt", "content");
 
-        tool.write(repository, "example.txt", "new");
-
-        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:uid")).longValue());
-        assertEquals(0L, ((Number) Files.getAttribute(file, "unix:gid")).longValue());
+        assertEquals(
+            Set.of(
+                PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.GROUP_READ,
+                PosixFilePermission.OTHERS_READ),
+            Files.getPosixFilePermissions(repository.resolve("new.txt")));
     }
 
     private FileWriteTool tool() {
-        return tool(new SandboxProperties());
-    }
-
-    private FileWriteTool tool(SandboxProperties properties) {
-        return new FileWriteTool(new RepositoryFileResolver(), properties);
+        return new FileWriteTool(new RepositoryFileResolver());
     }
 }

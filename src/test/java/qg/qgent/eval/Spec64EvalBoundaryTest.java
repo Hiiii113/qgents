@@ -69,7 +69,6 @@ import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.project.service.ProjectAccessService;
-import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.entity.ExecutionStatus;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
@@ -822,14 +821,13 @@ class Spec64EvalBoundaryTest {
             }
 
             RepositoryFileResolver fileResolver = new RepositoryFileResolver();
-            SandboxProperties props = new SandboxProperties();
             SandboxFiles sandboxFiles =
                 new SandboxFiles(
                     sessions,
                     pathResolver,
                     new FileReadTool(fileResolver),
-                    new FileWriteTool(fileResolver, props),
-                    new FileEditTool(fileResolver, props));
+                    new FileWriteTool(fileResolver),
+                    new FileEditTool(fileResolver));
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {

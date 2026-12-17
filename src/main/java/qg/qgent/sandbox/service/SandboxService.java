@@ -147,10 +147,20 @@ public class SandboxService {
     }
 
     /**
-     * 销毁 Sandbox 容器，不删除 Workspace。
+     * 按工作区串行化销毁 Sandbox 容器，不删除 Workspace。
      */
     public void destroy(UUID sandboxId) {
-        runtime.destroy(sandboxId);
+        SandboxAllocation allocation = runtime.find(sandboxId).orElse(null);
+        if (allocation == null) {
+            runtime.destroy(sandboxId);
+        } else {
+            workspaceLock.execute(
+                allocation.getWorkspaceStorageKey(),
+                () -> {
+                    runtime.destroy(sandboxId);
+                    return null;
+                });
+        }
         log.info("sandbox destroyed sandboxId={}", sandboxId);
     }
 

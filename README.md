@@ -226,7 +226,7 @@ flowchart LR
 
 ### 隔离沙箱与代码工作区
 
-- **不把用户命令跑在宿主机。** 命令通过 Docker 在独立容器中执行，使用非 root 的 UID/GID、CPU、内存、PID 与进程资源限制。
+- **不把用户命令跑在宿主机。** 命令通过 Docker 在独立容器中执行，使用非 root 的 UID/GID、CPU、内存、PID 与进程资源限制；后端进程与容器按相同 UID/GID 运行，直接共享工作区目录权限，不做启动期递归改属主。
 - **默认有资源边界。** 每个沙箱默认 2 核 / 4 GiB，空闲 30 分钟回收，最长空闲 2 小时；单条命令默认 15 分钟超时，上限 1 小时。这些值均可在配置中调整。
 - **为编码准备的工具镜像。** `sandbox-images/dev-tools/` 提供 JDK 21、Node 22、Maven、Gradle 等常用工具，见[沙箱镜像说明](sandbox-images/dev-tools/README.md)。
 - **Git 工作区。** 项目仓库克隆到项目数据目录，按任务生成 worktree。写租约、会话互斥与状态恢复用于约束多个 Agent 对同一仓库的并发修改。
@@ -416,7 +416,7 @@ docker compose --profile production up -d --build
 
 部署前准备：
 
-- `QGENTS_DATA_ROOT`：宿主机上的绝对数据目录，默认 `/srv/qgents`，提前创建 `projects`、`workspace-metadata`、`github-app` 并允许 UID/GID `10001` 写入。
+- `QGENTS_DATA_ROOT`：宿主机上的绝对数据目录，默认 `/srv/qgents`，提前创建 `projects`、`workspace-metadata`、`github-app` 并允许 UID/GID `10001` 写入；后端进程与沙箱容器都使用 `10001:10001`。
 - `DOCKER_GID`：`stat -c '%g' /var/run/docker.sock` 得到的 Docker 组 ID。
 - `RSA_PRIVATE_KEY_FILE`：宿主机上已有的登录私钥文件。
 - `FRONTEND_DIRECTORY`：前端仓库目录。
