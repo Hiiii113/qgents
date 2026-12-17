@@ -228,6 +228,9 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT fk_msg_user FOREIGN KEY (author_user_id) REFERENCES users (id),
         CONSTRAINT fk_msg_agent FOREIGN KEY (sender_agent_id) REFERENCES agents (id),
         CONSTRAINT fk_msg_reply FOREIGN KEY (reply_to_message_id) REFERENCES messages (id),
+        CONSTRAINT chk_message_type CHECK (
+            message_type IN ('TEXT', 'IMAGE', 'FILE', 'SYSTEM')
+        ),
         CONSTRAINT chk_message_sender CHECK (
             (
                 message_type = 'SYSTEM'
@@ -402,7 +405,8 @@ CREATE TABLE IF NOT EXISTS
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Topic 成员已读游标（未读数=最新sequence-游标，排除本人）';
 
 -- 已存在的库不会重建表（README 第 2 步：数据卷初始化过的库不会重跑本脚本）；从上一个版本升级时手工执行：
--- 聊天 CODE 消息类型已移除且不做存量数据迁移兼容；旧 CODE 消息需自行转换为 TEXT 或重建数据库。
+-- 聊天 CODE 消息类型已移除且不做存量数据自动迁移兼容，升级已有库前先执行 remove_chat_code_type.sql：
+-- 将旧 CODE 消息自行转换为 TEXT 或删除，否则添加 chk_message_type 约束会失败。
 -- 1. 先执行本文件中新增的建表语句（CREATE TABLE IF NOT EXISTS，已存在则跳过）：
 --    agents、topic_agents、agent_run_tools。
 -- 2. 再补已有表上新增的列、索引与约束；重复执行会报 Duplicate column/key，跳过即可：
