@@ -11,6 +11,7 @@ import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
 import qg.qgent.mcp.mapper.McpMapper;
+import qg.qgent.mcp.service.McpOperations.Catalog;
 import qg.qgent.mcp.service.McpOperations.RunActor;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.project.service.ProjectAccessService;
@@ -22,6 +23,12 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -242,6 +249,44 @@ class McpOperationsTest {
         assertThat(operations.discover(alice, SERVICE).tools()).hasSize(1);
 
         verify(remote, times(6)).list(ENDPOINT, "shared-token");
+    }
+
+    @Test
+    void invalidationDuringDiscoveryPreventsOldCatalogFromBackfilling() throws Exception {
+        setServer(true);
+        setCredential(3L, "shared-token");
+        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger listCalls = new AtomicInteger();
+        when(remote.list(ENDPOINT, "shared-token"))
+            .thenAnswer(
+                ignored -> {
+                    if (listCalls.incrementAndGet() == 1) {
+                        started.countDown();
+                        assertThat(release.await(3, TimeUnit.SECONDS)).isTrue();
+                        return List.of(tool("docs.old"));
+                    }
+                    return List.of(tool("docs.new"));
+                });
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<Catalog> inFlight = executor.submit(() -> operations.discover(alice, SERVICE));
+            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+            long epochBefore = operations.catalogEpoch();
+
+            connections.update(PROJECT, ALICE, SERVICE, "Renamed", true);
+            release.countDown();
+
+            assertThat(inFlight.get(5, TimeUnit.SECONDS).tools())
+                .extracting(McpSchema.Tool::name)
+                .containsExactly("docs.old");
+            assertThat(operations.catalogEpoch()).isGreaterThan(epochBefore);
+            assertThat(operations.discover(alice, SERVICE).tools())
+                .extracting(McpSchema.Tool::name)
+                .containsExactly("docs.new");
+        }
+        verify(remote, times(2)).list(ENDPOINT, "shared-token");
     }
 
     @Test

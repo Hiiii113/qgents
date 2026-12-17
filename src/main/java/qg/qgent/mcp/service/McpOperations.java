@@ -41,6 +41,10 @@ public class McpOperations {
         return connections.assigned(actor.projectId(), actor.agentId(), actor.userId());
     }
 
+    public long catalogEpoch() {
+        return catalogCache.invalidationEpoch();
+    }
+
     public Catalog discover(RunActor actor, long serverId) {
         Supplier<Authorized> authorize = authorization(actor, serverId);
         long generation = catalogCache.generation(serverId);

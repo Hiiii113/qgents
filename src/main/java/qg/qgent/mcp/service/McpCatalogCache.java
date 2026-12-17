@@ -13,11 +13,10 @@ import qg.qgent.mcp.service.McpOperations.Catalog;
 import qg.qgent.mcp.service.McpOperations.CredentialVersion;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -27,8 +26,12 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 @Component
 public class McpCatalogCache {
+    private static final int LOCK_COUNT = 64;
     private final Cache<CatalogKey, List<McpSchema.Tool>> entries;
-    private final ConcurrentMap<Long, AtomicLong> generations = new ConcurrentHashMap<>();
+    private final Cache<Long, Long> generations;
+    private final Object[] locks = new Object[LOCK_COUNT];
+    private final AtomicLong nextGeneration = new AtomicLong();
+    private final AtomicLong invalidationEpoch = new AtomicLong();
 
     @Autowired
     public McpCatalogCache(
@@ -45,7 +48,14 @@ public class McpCatalogCache {
         if (maxSize < 1) {
             throw new IllegalArgumentException("MCP catalog cache size must be positive");
         }
+        Arrays.setAll(locks, ignored -> new Object());
         entries =
+            Caffeine.newBuilder()
+                .expireAfterWrite(ttl)
+                .maximumSize(maxSize)
+                .ticker(ticker)
+                .build();
+        generations =
             Caffeine.newBuilder()
                 .expireAfterWrite(ttl)
                 .maximumSize(maxSize)
@@ -54,26 +64,43 @@ public class McpCatalogCache {
     }
 
     long generation(long serverId) {
-        return generationCounter(serverId).get();
+        synchronized (lockFor(serverId)) {
+            Long current = generations.getIfPresent(serverId);
+            if (current == null) {
+                current = nextGeneration.incrementAndGet();
+                generations.put(serverId, current);
+            }
+            return current;
+        }
     }
 
     Optional<Catalog> get(long serverId, CredentialVersion version, long generation) {
-        List<McpSchema.Tool> tools =
-            entries.getIfPresent(key(serverId, version, generation));
-        if (tools == null) {
-            return Optional.empty();
+        synchronized (lockFor(serverId)) {
+            Long current = generations.getIfPresent(serverId);
+            if (current == null || current != generation) {
+                return Optional.empty();
+            }
+            List<McpSchema.Tool> tools =
+                entries.getIfPresent(key(serverId, version, generation));
+            if (tools == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new Catalog(version, tools));
         }
-        if (generation != generation(serverId)) {
-            return Optional.empty();
-        }
-        return Optional.of(new Catalog(version, tools));
     }
 
     void put(long serverId, CredentialVersion version, long generation, List<McpSchema.Tool> tools) {
-        if (generation != generation(serverId)) {
-            return;
+        synchronized (lockFor(serverId)) {
+            Long current = generations.getIfPresent(serverId);
+            if (current == null || current != generation) {
+                return;
+            }
+            entries.put(key(serverId, version, generation), List.copyOf(tools));
         }
-        entries.put(key(serverId, version, generation), List.copyOf(tools));
+    }
+
+    long invalidationEpoch() {
+        return invalidationEpoch.get();
     }
 
     void invalidateAfterMutation(long serverId) {
@@ -90,16 +117,19 @@ public class McpCatalogCache {
     }
 
     void invalidate(long serverId) {
-        generationCounter(serverId).incrementAndGet();
-        entries.asMap().keySet().removeIf(key -> key.serverId() == serverId);
+        synchronized (lockFor(serverId)) {
+            generations.put(serverId, nextGeneration.incrementAndGet());
+            entries.asMap().keySet().removeIf(key -> key.serverId() == serverId);
+            invalidationEpoch.incrementAndGet();
+        }
     }
 
     private CatalogKey key(long serverId, CredentialVersion version, long generation) {
         return new CatalogKey(serverId, version.id(), version.revision(), generation);
     }
 
-    private AtomicLong generationCounter(long serverId) {
-        return generations.computeIfAbsent(serverId, ignored -> new AtomicLong());
+    private Object lockFor(long serverId) {
+        return locks[(Long.hashCode(serverId) & Integer.MAX_VALUE) % locks.length];
     }
 
     private record CatalogKey(long serverId, long credentialId, long revision, long generation) {}

@@ -71,6 +71,10 @@ public class McpToolCallbacks {
         }
     }
 
+    public long catalogEpoch() {
+        return operations.catalogEpoch();
+    }
+
     private List<ToolCallback> discover(RunActor run, McpServer server) {
         List<ToolCallback> callbacks = new ArrayList<>();
         try {
