@@ -369,6 +369,7 @@ CREATE TABLE IF NOT EXISTS agent_plans (
     CONSTRAINT fk_agent_plan_agent FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话内每个 Agent 维护的当前计划（可替换或清空）';
 
+-- 已有旧 workspaces 表的库需按 README「数据库升级」迁移历史 default 目录并执行 db/migrate_workspaces_to_conversation.sql。
 CREATE TABLE IF NOT EXISTS workspaces (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL,
     topic_id BIGINT NULL COMMENT '所属会话ID（Topic或私聊，等于topics.id）；额外隔离工作区为空',
