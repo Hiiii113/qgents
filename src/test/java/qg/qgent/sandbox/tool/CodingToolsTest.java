@@ -56,7 +56,7 @@ class CodingToolsTest {
     }
 
     private Path workspace(Long id) {
-        String key = id + "/workspaces/default";
+        String key = id + "/workspaces/11";
         when(sessions.require(id)).thenReturn(new SandboxSession(2L, id, sandboxId, key));
         return paths.resolveLocal(key);
     }

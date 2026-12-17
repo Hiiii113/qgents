@@ -11,7 +11,7 @@ import java.util.function.Consumer;
 /**
  * 一次 Agent 对话的工作区会话：当前选择由单个对话独占，沙箱会话由根运行持有、跨子 Agent 复用。
  * <p>
- * 首次调用代码工具时才建立目录与沙箱；运行取消时不再新建环境。
+ * 新运行自动沿用会话已有的工作区，首次需要代码环境时才创建；运行取消时不再新建环境。
  */
 final class WorkspaceSession implements WorkSession {
     private final WorkContext work;
@@ -44,7 +44,10 @@ final class WorkspaceSession implements WorkSession {
         this.sessions = sessions;
         this.runs = runs;
         this.onWorkspaceChanged = onWorkspaceChanged;
-        this.workspaceId = execution.initialWorkspaceId;
+        this.workspaceId =
+            execution.initialWorkspaceId != null
+                ? execution.initialWorkspaceId
+                : workspaces.findByTopic(work.projectId, work.topicId).map(WorkspaceEntity::getId).orElse(null);
     }
 
     @Override
@@ -58,37 +61,35 @@ final class WorkspaceSession implements WorkSession {
     }
 
     @Override
-    public Long ensure(Long workspaceId) {
+    public Long ensure(Long requestedWorkspaceId) {
         synchronized (work.environmentLock) {
             if (work.isCancelled() || execution.isStopRequested()) {
                 throw new IllegalStateException("Agent 运行已取消");
             }
-            if (workspaceId == null) {
-                workspaceId = workspaceId();
+            Long effectiveWorkspaceId = requestedWorkspaceId;
+            if (effectiveWorkspaceId == null) {
+                effectiveWorkspaceId = workspaceId();
             }
-            if (workspaceId == null) {
-                if (work.defaultWorkspaceId == null) {
-                    work.defaultWorkspaceId =
-                        workspaces.defaultWorkspace(work.projectId).getId();
-                }
-                workspaceId = work.defaultWorkspaceId;
-                bindDefault(workspaceId);
+            if (effectiveWorkspaceId == null) {
+                effectiveWorkspaceId =
+                    workspaces.ensureForTopic(work.projectId, work.topicId).getId();
+                bindConversation(effectiveWorkspaceId);
             }
-            WorkspaceEntity workspace = workspaces.require(work.projectId, workspaceId);
-            if (!workspaceId.equals(execution.run.getWorkspaceId())) {
-                execution.run.setWorkspaceId(workspaceId);
+            WorkspaceEntity workspace = workspaces.require(work.projectId, effectiveWorkspaceId);
+            if (!effectiveWorkspaceId.equals(execution.run.getWorkspaceId())) {
+                execution.run.setWorkspaceId(effectiveWorkspaceId);
                 runs.save(execution.run);
             }
-            if (work.openedWorkspaces.add(workspaceId)) {
+            if (work.openedWorkspaces.add(effectiveWorkspaceId)) {
                 try {
-                    sessions.acquire(work.rootRunId, work.projectId, workspaceId);
+                    sessions.acquire(work.rootRunId, work.projectId, effectiveWorkspaceId);
                 } catch (RuntimeException exception) {
-                    work.openedWorkspaces.remove(workspaceId);
+                    work.openedWorkspaces.remove(effectiveWorkspaceId);
                     throw exception;
                 }
             }
             onWorkspaceChanged.accept(workspace);
-            return workspaceId;
+            return effectiveWorkspaceId;
         }
     }
 
@@ -103,7 +104,7 @@ final class WorkspaceSession implements WorkSession {
         onWorkspaceChanged.accept(workspace);
     }
 
-    private synchronized void bindDefault(Long workspaceId) {
+    private synchronized void bindConversation(Long workspaceId) {
         if (this.workspaceId == null) {
             this.workspaceId = workspaceId;
         }

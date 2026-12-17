@@ -26,7 +26,6 @@ final class WorkContext {
     final Map<Long, Object> toolsets = new ConcurrentHashMap<>();
     // 子 Agent 状态机需要根运行的取消标记，因此在两者都创建后挂上。
     ChildRuns children;
-    volatile Long defaultWorkspaceId;
 
     private volatile boolean cancelled;
 

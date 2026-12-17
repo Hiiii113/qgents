@@ -16,7 +16,7 @@ public interface WorkSession {
     Long workspaceId();
 
     /**
-     * 用当前选择准备代码环境；未选择时使用项目默认 Workspace。
+     * 用当前选择准备代码环境；未选择时沿用或懒创建当前会话自己的 Workspace。
      */
     Long ensure();
 

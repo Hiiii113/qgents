@@ -106,7 +106,7 @@ class WorkspaceRepositoryServiceTest {
     }
 
     @Test
-    void defaultWorkspaceUsesSameGeneratedBranchPattern() {
+    void conversationWorkspaceUsesGeneratedBranchPattern() {
         WorkspaceEntity workspace = workspace(11L, true);
         when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
         when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
@@ -117,23 +117,23 @@ class WorkspaceRepositoryServiceTest {
 
         assertThat(result.state()).isEqualTo("READY");
         assertThat(result.branch()).isEqualTo("qgents/ws-11-repo-42");
-        assertThat(directories().worktree(projectId, "default", repositoryId)).exists();
+        assertThat(directories().worktree(projectId, "11", repositoryId)).exists();
     }
 
     @Test
-    void omittedBaseUsesRemoteDefaultBranchInsteadOfDefaultWorkspaceHead() throws IOException {
-        WorkspaceEntity defaultWorkspace = workspace(10L, true);
+    void omittedBaseUsesRemoteDefaultBranchInsteadOfAnotherWorkspaceHead() throws IOException {
+        WorkspaceEntity advancedWorkspace = workspace(10L, true);
         WorkspaceEntity otherWorkspace = workspace(11L, false);
         when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
         when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
                 .thenReturn("token");
         fakeGit();
-        service().prepare(actor, projectId, defaultWorkspace, repositoryId, null, null);
-        Path defaultRef =
+        service().prepare(actor, projectId, advancedWorkspace, repositoryId, null, null);
+        Path advancedRef =
                 directories()
                         .repositoryGit(projectId, repositoryId)
                         .resolve("refs/heads/qgents/ws-10-repo-42");
-        Files.writeString(defaultRef, sha("advanced") + "\n");
+        Files.writeString(advancedRef, sha("advanced") + "\n");
 
         var result =
                 service().prepare(actor, projectId, otherWorkspace, repositoryId, null, null);
@@ -463,11 +463,11 @@ class WorkspaceRepositoryServiceTest {
         return new ProjectDirectoryService(root.toString(), root.toString());
     }
 
-    private WorkspaceEntity workspace(Long id, boolean isDefault) {
+    private WorkspaceEntity workspace(Long id, boolean conversationOwned) {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(id);
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(isDefault);
+        workspace.setTopicId(conversationOwned ? id : null);
         return workspace;
     }
 

@@ -57,15 +57,15 @@ class SandboxCommandsTest {
     void setup() {
         var directories = new ProjectDirectoryService(root.toString(), root.toString());
         var paths = new WorkspacePathResolver(directories);
-        workspace = paths.resolveLocal("2/workspaces/default");
+        workspace = paths.resolveLocal("2/workspaces/11");
         var properties = new SandboxProperties();
         Instant now = Instant.now();
-        var allocation = new SandboxAllocation(UUID.randomUUID(), 1L, "2/workspaces/default", "test", "READY",
+        var allocation = new SandboxAllocation(UUID.randomUUID(), 1L, "2/workspaces/11", "test", "READY",
             "TEST", now, now, now.plusSeconds(600), now.plusSeconds(3600), Duration.ofSeconds(600), null);
         // 持久化与容器是外部边界；执行管理、会话、路径、文件输出与 Tool 均用真实实现。
         var sandboxes = mock(SandboxService.class);
         when(sandboxes.findAllocation(allocation.getId())).thenReturn(allocation);
-        when(sandboxes.create(any(), eq(1L), eq("2/workspaces/default"), any())).thenReturn(allocation);
+        when(sandboxes.create(any(), eq(1L), eq("2/workspaces/11"), any())).thenReturn(allocation);
         executions = new CommandExecutionService(sandboxes, paths, new CommandRunTool(container),
             persistence(), mock(ToolExecutionLogMapper.class), new ObjectMapper().findAndRegisterModules(),
             properties, workers, Clock.systemUTC());
@@ -73,7 +73,6 @@ class SandboxCommandsTest {
         var entity = new WorkspaceEntity();
         entity.setId(11L);
         entity.setProjectId(2L);
-        entity.setIsDefault(true);
         when(workspaceMapper.selectById(11L)).thenReturn(entity);
         var sessions = new SandboxSessionManager(sandboxes, directories, executions, properties, workspaceMapper);
         commands = new SandboxCommands(sessions, executions);
@@ -85,7 +84,7 @@ class SandboxCommandsTest {
             public void select(Long id) { throw new UnsupportedOperationException(); }
         };
         context.ensure();
-        tools = new WorkspaceTools(1L, 2L, null, null, commands, context);
+        tools = new WorkspaceTools(1L, 2L, 9L, null, null, commands, context);
     }
 
     @AfterEach

@@ -113,7 +113,7 @@ public class ProjectDirectoryService {
     }
 
     /**
-     * 单个 Workspace 的目录，不存在时创建；directoryName 为 default 或 Workspace ID。
+     * 单个 Workspace 的目录，不存在时创建；directoryName 为 Workspace ID。
      */
     public Path workspace(Long projectId, String directoryName) {
         return create(workspacePath(projectId, directoryName));

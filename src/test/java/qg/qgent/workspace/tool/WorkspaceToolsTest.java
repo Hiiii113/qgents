@@ -17,8 +17,9 @@ class WorkspaceToolsTest {
     private final WorkspaceService workspaces = mock(WorkspaceService.class);
     private final WorkspaceRepositoryService repositories = mock(WorkspaceRepositoryService.class);
     private final WorkSession session = mock(WorkSession.class);
+    private final Long topicId = 9L;
     private final WorkspaceTools tools =
-            new WorkspaceTools(1L, 7L, workspaces, repositories, null, session);
+            new WorkspaceTools(1L, 7L, topicId, workspaces, repositories, null, session);
 
     @BeforeEach
     void setUp() {
@@ -27,9 +28,9 @@ class WorkspaceToolsTest {
     }
 
     @Test
-    void listIncludesDefaultSelectedStateAndRepositoriesWithoutStartingSandbox() {
-        var first = workspace(11L, true);
-        var second = workspace(12L, false);
+    void listIncludesConversationSelectedStateAndRepositoriesWithoutStartingSandbox() {
+        var first = workspace(11L, topicId);
+        var second = workspace(12L, null);
         var repository =
                 new WorkspaceRepositoryService.RepositoryView(
                         "42",
@@ -49,7 +50,7 @@ class WorkspaceToolsTest {
         assertThat(result.text())
                 .contains(
                         "Current workspace: 11",
-                        "Workspace 11 (default, selected)",
+                        "Workspace 11 (conversation, selected)",
                         "path=42 (repoId=42, owner/repo), branch=qgents/ws-11-repo-42, head=abcdef1, state=READY",
                         "Workspace 12",
                         "repositories: none")
@@ -61,8 +62,10 @@ class WorkspaceToolsTest {
         ToolOutput unselected = tools.listWorkspaces();
         assertThat(unselected.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(unselected.text())
-                .contains("Current workspace: none", "Workspace 11 (default)")
-                .doesNotContain("Workspace 11 (default, selected)");
+                .contains(
+                        "Current workspace: none (will be created for this conversation on demand)",
+                        "Workspace 11 (conversation)")
+                .doesNotContain("Workspace 11 (conversation, selected)");
     }
 
     @Test
@@ -122,7 +125,7 @@ class WorkspaceToolsTest {
 
     @Test
     void prepareWorkspaceBindsNestedRepositoryArgumentsThroughTheRegistry() {
-        var current = workspace(11L, true);
+        var current = workspace(11L, topicId);
         when(workspaces.require(7L, 11L)).thenReturn(current);
         when(repositories.prepare(1L, 7L, current, 42L, "main", "task"))
                 .thenReturn(prepared("42", "READY", null));
@@ -147,7 +150,7 @@ class WorkspaceToolsTest {
 
     @Test
     void createsIsolatedWorkspaceAndReportsPartialFailure() {
-        var created = workspace(21L, false);
+        var created = workspace(21L, null);
         when(workspaces.create(7L)).thenReturn(created);
         when(repositories.prepare(1L, 7L, created, 42L, null, null))
                 .thenReturn(prepared("42", "READY", null));
@@ -180,9 +183,9 @@ class WorkspaceToolsTest {
 
     @Test
     void preparesCurrentSpecifiedOrDefaultWorkspaceWithoutCreatingOrSelecting() {
-        var current = workspace(11L, true);
+        var current = workspace(11L, topicId);
         when(workspaces.require(7L, 11L)).thenReturn(current);
-        when(workspaces.defaultWorkspace(7L)).thenReturn(current);
+        when(workspaces.ensureForTopic(7L, topicId)).thenReturn(current);
         when(repositories.prepare(1L, 7L, current, 42L, "main", "task"))
                 .thenReturn(
                         new WorkspaceRepositoryService.Preparation(
@@ -223,7 +226,7 @@ class WorkspaceToolsTest {
 
     @Test
     void sandboxFailureReportsNotStartedRepositoriesAndDoesNotSelect() {
-        var created = workspace(21L, false);
+        var created = workspace(21L, null);
         when(workspaces.create(7L)).thenReturn(created);
         when(session.ensure(21L)).thenThrow(new IllegalStateException("无法启动沙箱"));
 
@@ -245,7 +248,7 @@ class WorkspaceToolsTest {
 
     @Test
     void unexpectedErrorKeepsCompletedItemsAndStopsRemainingWork() {
-        var created = workspace(21L, false);
+        var created = workspace(21L, null);
         when(workspaces.create(7L)).thenReturn(created);
         when(repositories.prepare(1L, 7L, created, 42L, null, null))
                 .thenReturn(prepared("42", "READY", null));
@@ -270,7 +273,7 @@ class WorkspaceToolsTest {
 
     @Test
     void useWorkspaceSelectsAndReturnsPreparedRepositoriesWithoutStartingSandbox() {
-        var target = workspace(12L, false);
+        var target = workspace(12L, null);
         when(workspaces.require(7L, 12L)).thenReturn(target);
         when(repositories.list(7L, target))
                 .thenReturn(
@@ -308,13 +311,13 @@ class WorkspaceToolsTest {
         verify(session, never()).ensure();
         verify(session, never()).ensure(anyLong());
 
-        var emptyTarget = workspace(13L, true);
+        var emptyTarget = workspace(13L, topicId);
         when(workspaces.require(7L, 13L)).thenReturn(emptyTarget);
         when(repositories.list(7L, emptyTarget)).thenReturn(List.of());
         ToolOutput emptyResult = tools.useWorkspace("13");
         assertThat(emptyResult.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(emptyResult.text())
-                .contains("Selected workspace 13 (default).", "Prepared repositories: none");
+                .contains("Selected workspace 13 (conversation).", "Prepared repositories: none");
     }
 
     @Test
@@ -328,7 +331,7 @@ class WorkspaceToolsTest {
                     assertThat(api.getMessage()).isEqualTo("Workspace does not exist");
                 });
 
-        var current = workspace(11L, true);
+        var current = workspace(11L, topicId);
         when(workspaces.require(7L, 11L)).thenReturn(current);
         when(session.ensure(11L)).thenThrow(new IllegalStateException("沙箱初始化失败"));
         ToolOutput failed = tools.prepareWorkspace("11", false, null, specs(repository("42")));
@@ -357,11 +360,11 @@ class WorkspaceToolsTest {
                 id, "owner/repo", id, "base", "abc", "branch", state, error, null);
     }
 
-    private WorkspaceEntity workspace(Long id, boolean isDefault) {
+    private WorkspaceEntity workspace(Long id, Long workspaceTopicId) {
         var workspace = new WorkspaceEntity();
         workspace.setId(id);
         workspace.setProjectId(7L);
-        workspace.setIsDefault(isDefault);
+        workspace.setTopicId(workspaceTopicId);
         return workspace;
     }
 }

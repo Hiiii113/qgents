@@ -83,7 +83,7 @@ class BriefingServiceTest {
                 .contains("评审助手", "负责代码评审", "你只评审 Pull Request")
                 .contains("user's language", "minimal", "verify", "same turn")
                 .contains("<@USER:ID>", "<@AGENT:ID>")
-                .contains("default workspace", "commit, push, or create a PR")
+                .contains("conversation's workspace", "commit, push, or create a PR")
                 .contains("send_topic_message", "update_plan")
                 .doesNotContain("send_direct_message", "github_request", "WORKSPACE_WRITE_LEASE_HELD");
 
@@ -419,14 +419,14 @@ class BriefingServiceTest {
     }
 
     @Test
-    void environmentSnapshotReportsUncreatedDefaultWithoutCreatingWorkspaceOrListingRepos() {
+    void environmentSnapshotReportsUncreatedConversationWorkspaceWithoutCreatingIt() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
                 topicId = TestIds.next(),
                 agentId = TestIds.next();
         givenContext(actor, projectId, topicId, agentId);
         when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
-        when(workspaces.findDefault(projectId)).thenReturn(Optional.empty());
+        when(workspaces.findByTopic(projectId, topicId)).thenReturn(Optional.empty());
 
         String message =
                 service.userMessage(
@@ -448,14 +448,14 @@ class BriefingServiceTest {
                         "<environment>",
                         "OS: Linux (Docker sandbox)",
                         "Sandbox working directory: /workspace",
-                        "Workspace: none (default workspace not yet created)",
+                        "Workspace: none (not created yet)",
                         "Prepared repositories: none");
-        verify(workspaces, never()).defaultWorkspace(any());
+        verify(workspaces, never()).ensureForTopic(any(), any());
         verify(workspaces, never()).create(any());
     }
 
     @Test
-    void environmentSnapshotDistinguishesDefaultNotSelectedAndSelectedMultiRepoWorkspaces() {
+    void environmentSnapshotDistinguishesConversationAndSelectedMultiRepoWorkspaces() {
         Long actor = TestIds.next(),
                 projectId = TestIds.next(),
                 topicId = TestIds.next(),
@@ -463,9 +463,9 @@ class BriefingServiceTest {
         givenContext(actor, projectId, topicId, agentId);
         when(history.recentMessages(actor, projectId, topicId, 30)).thenReturn(List.of());
 
-        WorkspaceEntity defaultWs = workspace(11L, projectId, true);
-        when(workspaces.findDefault(projectId)).thenReturn(Optional.of(defaultWs));
-        when(repositories.list(projectId, defaultWs))
+        WorkspaceEntity conversationWs = workspace(11L, projectId, topicId);
+        when(workspaces.findByTopic(projectId, topicId)).thenReturn(Optional.of(conversationWs));
+        when(repositories.list(projectId, conversationWs))
                 .thenReturn(
                         List.of(
                                 new RepositoryView(
@@ -515,12 +515,12 @@ class BriefingServiceTest {
                 .contains(
                         "OS: Linux (Docker sandbox)",
                         "Sandbox working directory: /workspace",
-                        "Workspace: 11 (default, not yet selected)",
+                        "Workspace: 11 (conversation)",
                         "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
                         "path=43 (owner/frontend), branch=(detached), head=9876543")
                 .doesNotContain("abcdef1234567890", "owner/gone");
 
-        WorkspaceEntity selectedWs = workspace(21L, projectId, false);
+        WorkspaceEntity selectedWs = workspace(21L, projectId, null);
         when(workspaces.find(projectId, 21L)).thenReturn(Optional.of(selectedWs));
         when(repositories.list(projectId, selectedWs)).thenReturn(List.of());
 
@@ -543,14 +543,14 @@ class BriefingServiceTest {
                 .contains(
                         "Workspace: 21 (selected)",
                         "Prepared repositories: none")
-                .doesNotContain("default, not yet selected");
+                .doesNotContain("conversation, selected");
     }
 
-    private WorkspaceEntity workspace(Long id, Long projectId, boolean isDefault) {
+    private WorkspaceEntity workspace(Long id, Long projectId, Long topicId) {
         WorkspaceEntity ws = new WorkspaceEntity();
         ws.setId(id);
         ws.setProjectId(projectId);
-        ws.setIsDefault(isDefault);
+        ws.setTopicId(topicId);
         return ws;
     }
 

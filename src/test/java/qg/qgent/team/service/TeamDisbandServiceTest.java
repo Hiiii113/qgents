@@ -123,9 +123,10 @@ class TeamDisbandServiceTest {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(TestIds.next());
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
         when(workspaceMapper.selectList(any())).thenReturn(List.of(workspace));
-        when(sandboxes.isWorkspaceInUse(projectId + "/workspaces/default")).thenReturn(true);
+        when(sandboxes.isWorkspaceInUse(
+                        qg.qgent.workspace.service.WorkspaceService.storageKey(workspace)))
+                .thenReturn(true);
 
         assertThatThrownBy(() -> service.deleteTeam(teamId, null))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class)

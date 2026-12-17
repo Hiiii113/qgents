@@ -22,9 +22,9 @@ class WorkspacePathResolverTest {
                         new ProjectDirectoryService(local.toString(), host.toString()));
 
         assertEquals(
-                local.resolve("7/workspaces/default"),
-                resolver.resolveLocal("7/workspaces/default"));
-        assertEquals(local.resolve("7/.git"), resolver.resolveLocalGit("7/workspaces/default"));
+                local.resolve("7/workspaces/11"),
+                resolver.resolveLocal("7/workspaces/11"));
+        assertEquals(local.resolve("7/.git"), resolver.resolveLocalGit("7/workspaces/11"));
         assertEquals(
                 host.resolve("7/workspaces/12"), resolver.resolveDockerHost("7/workspaces/12"));
         assertEquals(host.resolve("7/.git"), resolver.resolveDockerHostGit("7/workspaces/12"));
@@ -39,7 +39,8 @@ class WorkspacePathResolverTest {
                                 temporaryDirectory.toString(), temporaryDirectory.toString()));
 
         assertThrows(SandboxException.class, () -> resolver.resolveLocal("7/../outside"));
-        assertThrows(SandboxException.class, () -> resolver.resolveLocal("workspaces/default"));
+        assertThrows(SandboxException.class, () -> resolver.resolveLocal("workspaces/11"));
+        assertThrows(SandboxException.class, () -> resolver.resolveLocal("7/workspaces/default"));
         assertThrows(SandboxException.class, () -> resolver.resolveLocal("7/workspaces/../12"));
         assertThrows(SandboxException.class, () -> resolver.resolveLocal(null));
     }

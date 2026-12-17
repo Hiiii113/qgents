@@ -796,6 +796,7 @@ public class AgentChatService {
                 new WorkspaceTools(
                     work.actorId,
                     work.projectId,
+                    work.topicId,
                     workspaces,
                     repositories,
                     workspaceCommands,

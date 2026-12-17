@@ -22,14 +22,17 @@ public class WorkspaceService {
     private final WorkspaceMapper workspaceMapper;
 
     /**
-     * 只读查找项目默认 Workspace；不存在时不自动创建记录。
+     * 只读查找会话自己的 Workspace；不存在时不自动创建记录。
      */
-    public Optional<WorkspaceEntity> findDefault(Long projectId) {
+    public Optional<WorkspaceEntity> findByTopic(Long projectId, Long topicId) {
+        if (topicId == null) {
+            return Optional.empty();
+        }
         return Optional.ofNullable(
             workspaceMapper.selectOne(
                 Wrappers.<WorkspaceEntity>lambdaQuery()
                     .eq(WorkspaceEntity::getProjectId, projectId)
-                    .eq(WorkspaceEntity::getIsDefault, true)));
+                    .eq(WorkspaceEntity::getTopicId, topicId)));
     }
 
     /**
@@ -47,18 +50,19 @@ public class WorkspaceService {
     }
 
     /**
-     * 项目默认 Workspace：每个项目唯一，跨运行复用。
+     * 会话自有 Workspace：每个会话唯一，首次需要代码环境时创建，跨运行复用。
      * 并发首次调用时只有一个插入成功，其余读取已存在记录。
      */
-    public WorkspaceEntity defaultWorkspace(Long projectId) {
-        WorkspaceEntity existing = findDefault(projectId).orElse(null);
+    public WorkspaceEntity ensureForTopic(Long projectId, Long topicId) {
+        WorkspaceEntity existing = findByTopic(projectId, topicId).orElse(null);
         if (existing != null) {
             return existing;
         }
         try {
-            return insert(projectId, true);
+            return insert(projectId, topicId);
         } catch (DuplicateKeyException exception) {
-            return findDefault(projectId).orElse(null);
+            return findByTopic(projectId, topicId)
+                .orElseThrow(() -> new IllegalStateException("会话工作区并发创建后无法读取"));
         }
     }
 
@@ -66,14 +70,13 @@ public class WorkspaceService {
      * 用户明确要求隔离时创建的额外 Workspace。
      */
     public WorkspaceEntity create(Long projectId) {
-        return insert(projectId, false);
+        return insert(projectId, null);
     }
 
     public List<WorkspaceEntity> list(Long projectId) {
         return workspaceMapper.selectList(
             Wrappers.<WorkspaceEntity>lambdaQuery()
                 .eq(WorkspaceEntity::getProjectId, projectId)
-                .orderByDesc(WorkspaceEntity::getIsDefault)
                 .orderByAsc(WorkspaceEntity::getId));
     }
 
@@ -83,25 +86,23 @@ public class WorkspaceService {
     }
 
     /**
-     * 沙箱与目录层使用的存储标识：<projectId>/workspaces/<default|workspaceId>。
+     * 沙箱与目录层使用的存储标识：<projectId>/workspaces/<workspaceId>。
      */
     public static String storageKey(WorkspaceEntity workspace) {
         return workspace.getProjectId() + "/workspaces/" + directoryName(workspace);
     }
 
     /**
-     * Workspace 目录名：默认 Workspace 固定为 default，其余使用 Workspace ID。
+     * Workspace 目录名统一使用 Workspace ID。
      */
     public static String directoryName(WorkspaceEntity workspace) {
-        return Boolean.TRUE.equals(workspace.getIsDefault())
-            ? "default"
-            : workspace.getId().toString();
+        return workspace.getId().toString();
     }
 
-    private WorkspaceEntity insert(Long projectId, boolean isDefault) {
+    private WorkspaceEntity insert(Long projectId, Long topicId) {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(isDefault);
+        workspace.setTopicId(topicId);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         workspace.setCreatedAt(now);
         workspace.setUpdatedAt(now);

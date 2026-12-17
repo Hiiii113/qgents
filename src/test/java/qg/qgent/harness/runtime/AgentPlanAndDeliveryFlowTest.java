@@ -407,7 +407,12 @@ class AgentPlanAndDeliveryFlowTest {
         assertThat(fx.frames).anySatisfy(frame -> {
             assertThat(frame.type()).isEqualTo("agent-run.updated");
             assertThat(frame.payload().get("workspace"))
-                .isEqualTo(Map.of("workspaceId", fx.defaultWorkspaceId.toString(), "name", "默认工作区", "isDefault", true));
+                .isEqualTo(
+                        Map.of(
+                                "workspaceId",
+                                fx.defaultWorkspaceId.toString(),
+                                "name",
+                                "工作区 #" + fx.defaultWorkspaceId));
         });
     }
 
@@ -568,12 +573,14 @@ class AgentPlanAndDeliveryFlowTest {
             WorkspaceEntity defaultWs = new WorkspaceEntity();
             defaultWs.setId(defaultWorkspaceId);
             defaultWs.setProjectId(projectId);
-            defaultWs.setIsDefault(true);
+            defaultWs.setTopicId(topicId);
             WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
             when(workspaceMapper.selectById(defaultWorkspaceId)).thenReturn(defaultWs);
             when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of(defaultWs));
             WorkspaceService workspaceService = mock(WorkspaceService.class);
-            when(workspaceService.defaultWorkspace(projectId)).thenReturn(defaultWs);
+            when(workspaceService.findByTopic(projectId, topicId))
+                .thenReturn(java.util.Optional.of(defaultWs));
+            when(workspaceService.ensureForTopic(projectId, topicId)).thenReturn(defaultWs);
             when(workspaceService.require(projectId, defaultWorkspaceId)).thenReturn(defaultWs);
 
             ProjectAccessService access = mock(ProjectAccessService.class);

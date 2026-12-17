@@ -1610,7 +1610,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void rootAndConcurrentChildrenShareOneLazyDefaultWorkspace() throws Exception {
+    void rootAndConcurrentChildrenShareOneLazyConversationWorkspace() throws Exception {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -1639,13 +1639,9 @@ class AgentChatServiceTest {
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity workspace = workspace(project);
-        AtomicInteger createCount = new AtomicInteger();
-        when(fixture.workspaces().defaultWorkspace(project))
-                .thenAnswer(ignored -> {
-                    createCount.incrementAndGet();
-                    return workspace;
-                });
+        WorkspaceEntity workspace = workspace(project, group);
+        when(fixture.workspaces().findByTopic(project, group)).thenReturn(java.util.Optional.empty());
+        when(fixture.workspaces().ensureForTopic(project, group)).thenReturn(workspace);
         when(fixture.workspaces().require(project, workspace.getId())).thenReturn(workspace);
         when(fixture.sessions().acquire(any(), eq(project), eq(workspace.getId())))
                 .thenAnswer(invocation ->
@@ -1671,7 +1667,6 @@ class AgentChatServiceTest {
             assertTrue(
                     codeCalls.await(5, TimeUnit.SECONDS),
                     "root and both children should reach the first code tool");
-            assertThat(createCount.get()).isEqualTo(1);
             assertThat(workspacesByRun)
                     .hasSize(3)
                     .allSatisfy((runId, workspaceId) ->
@@ -1681,7 +1676,6 @@ class AgentChatServiceTest {
         }
         future.get(5, TimeUnit.SECONDS);
 
-        assertThat(createCount.get()).isEqualTo(1);
         verify(fixture.sessions()).acquire(fixture.root().getId(), project, workspace.getId());
         verify(fixture.sessions()).release(workspace.getId(), fixture.root().getId());
     }
@@ -1718,9 +1712,9 @@ class AgentChatServiceTest {
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity rootWorkspace = workspace(project);
+        WorkspaceEntity rootWorkspace = workspace(project, group);
         rootWorkspace.setId(rootWorkspaceId);
-        WorkspaceEntity childWorkspace = workspace(project);
+        WorkspaceEntity childWorkspace = workspace(project, null);
         childWorkspace.setId(childWorkspaceId);
         when(fixture.workspaces().require(project, rootWorkspaceId)).thenReturn(rootWorkspace);
         when(fixture.workspaces().require(project, childWorkspaceId)).thenReturn(childWorkspace);
@@ -1759,7 +1753,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         WorkspaceRun run =
-                rootRunWaitingForChildThatUsesDefaultWorkspace(actor, project, group, message);
+                rootRunWaitingForChildThatUsesConversationWorkspace(actor, project, group, message);
 
         assertThat(run.childCalls().get()).isEqualTo(2);
         verify(run.fixture().sessions())
@@ -1775,7 +1769,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         WorkspaceRun run =
-                rootRunWaitingForChildThatUsesDefaultWorkspace(actor, project, group, message);
+                rootRunWaitingForChildThatUsesConversationWorkspace(actor, project, group, message);
 
         assertThat(run.fixture().root().getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         verify(run.fixture().sessions())
@@ -2221,8 +2215,8 @@ class AgentChatServiceTest {
                 .requestChildCancellation(fixture.root().getId(), childRunId.get());
     }
 
-    /** 根运行派发一个使用默认 Workspace 的子运行，等它结束再回复；两者都不失败。 */
-    private WorkspaceRun rootRunWaitingForChildThatUsesDefaultWorkspace(
+    /** 根运行派发一个使用会话 Workspace 的子运行，等它结束再回复；两者都不失败。 */
+    private WorkspaceRun rootRunWaitingForChildThatUsesConversationWorkspace(
             Long actor, Long project, Long group, Long message) throws Exception {
         ModelClient model = model();
         AtomicInteger rootCalls = new AtomicInteger(), childCalls = new AtomicInteger();
@@ -2248,8 +2242,9 @@ class AgentChatServiceTest {
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity workspace = workspace(project);
-        when(fixture.workspaces().defaultWorkspace(project)).thenReturn(workspace);
+        WorkspaceEntity workspace = workspace(project, group);
+        when(fixture.workspaces().findByTopic(project, group)).thenReturn(java.util.Optional.empty());
+        when(fixture.workspaces().ensureForTopic(project, group)).thenReturn(workspace);
         when(fixture.workspaces().require(project, workspace.getId())).thenReturn(workspace);
         when(fixture.sessions().acquire(any(), eq(project), eq(workspace.getId())))
                 .thenAnswer(invocation ->
@@ -3044,11 +3039,11 @@ class AgentChatServiceTest {
         };
     }
 
-    private WorkspaceEntity workspace(Long projectId) {
+    private WorkspaceEntity workspace(Long projectId, Long topicId) {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(TestIds.next());
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
+        workspace.setTopicId(topicId);
         return workspace;
     }
 

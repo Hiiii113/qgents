@@ -228,7 +228,11 @@ public class BriefingService {
             }
         }
         appendEnvironment(
-            briefing, request.projectId(), request.modelName(), request.selectedWorkspaceId());
+            briefing,
+            request.projectId(),
+            request.conversationId(),
+            request.modelName(),
+            request.selectedWorkspaceId());
         return briefing.toString();
     }
 
@@ -288,7 +292,7 @@ public class BriefingService {
 
     private String buildWorkspace() {
         return "- Plain Q&A, chat search, skills, memory, and remote queries do not require a sandbox.\n"
-            + "- Work in the project's default workspace by default; create a new isolated workspace only when explicitly requested. Prepare imported project repositories on demand.\n"
+            + "- Use the current conversation's workspace when code work is needed; it is created on demand. Create a new isolated workspace only when explicitly requested, or switch to another existing project workspace when asked. Prepare imported project repositories on demand.\n"
             + "- Only commit, push, or create a PR when explicitly requested by the user.";
     }
 
@@ -453,7 +457,11 @@ public class BriefingService {
     }
 
     private void appendEnvironment(
-        StringBuilder briefing, Long projectId, String modelName, Long selectedWorkspaceId) {
+        StringBuilder briefing,
+        Long projectId,
+        Long conversationId,
+        String modelName,
+        Long selectedWorkspaceId) {
         StringBuilder env = new StringBuilder();
         env.append("Date: ").append(LocalDate.now(clock));
         if (modelName != null && !modelName.isBlank()) {
@@ -461,20 +469,20 @@ public class BriefingService {
         }
         env.append("\nOS: Linux (Docker sandbox)");
         env.append("\nSandbox working directory: /workspace");
-        appendWorkspaceEnvironment(env, projectId, selectedWorkspaceId);
+        appendWorkspaceEnvironment(env, projectId, conversationId, selectedWorkspaceId);
         appendSection(briefing, "environment", env.toString());
     }
 
     private void appendWorkspaceEnvironment(
-        StringBuilder env, Long projectId, Long selectedWorkspaceId) {
+        StringBuilder env, Long projectId, Long conversationId, Long selectedWorkspaceId) {
         boolean selected = selectedWorkspaceId != null;
         WorkspaceEntity workspace =
             selected
                 ? workspaces.find(projectId, selectedWorkspaceId).orElse(null)
-                : workspaces.findDefault(projectId).orElse(null);
+                : workspaces.findByTopic(projectId, conversationId).orElse(null);
         if (selected) {
-            if (workspace != null && Boolean.TRUE.equals(workspace.getIsDefault())) {
-                env.append("\nWorkspace: ").append(workspace.getId()).append(" (default, selected)");
+            if (workspace != null && conversationId != null && conversationId.equals(workspace.getTopicId())) {
+                env.append("\nWorkspace: ").append(workspace.getId()).append(" (conversation, selected)");
             } else {
                 long id = workspace != null ? workspace.getId() : selectedWorkspaceId;
                 env.append("\nWorkspace: ").append(id).append(" (selected)");
@@ -482,9 +490,9 @@ public class BriefingService {
         } else if (workspace != null) {
             env.append("\nWorkspace: ")
                 .append(workspace.getId())
-                .append(" (default, not yet selected)");
+                .append(" (conversation)");
         } else {
-            env.append("\nWorkspace: none (default workspace not yet created)");
+            env.append("\nWorkspace: none (not created yet)");
             env.append("\nPrepared repositories: none");
             return;
         }

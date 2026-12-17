@@ -54,6 +54,7 @@ import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
+import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.dto.TopicMemoryResponse;
@@ -65,6 +66,7 @@ import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
+import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
@@ -118,7 +120,7 @@ class WorkspaceEnvironmentFlowTest {
                         "Model: test-model",
                         "OS: Linux (Docker sandbox)",
                         "Sandbox working directory: /workspace",
-                        "Workspace: none (default workspace not yet created)",
+                        "Workspace: none (not created yet)",
                         "Prepared repositories: none");
 
         verify(fx.workspaceMapper, never()).insert(any(WorkspaceEntity.class));
@@ -132,8 +134,8 @@ class WorkspaceEnvironmentFlowTest {
     void multiRepoSnapshotAndWorkspaceSwitchAppendToolResultWithoutRewritingPrefix()
             throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
-        WorkspaceEntity defaultWs = fx.registerWorkspace(11L, true);
-        WorkspaceEntity isoWs = fx.registerWorkspace(21L, false);
+        WorkspaceEntity conversationWs = fx.registerWorkspace(11L, fx.topicId);
+        WorkspaceEntity isoWs = fx.registerWorkspace(21L, null);
         fx.registerImportedRepo(42L, "owner/backend");
         fx.registerImportedRepo(43L, "owner/frontend");
 
@@ -142,13 +144,13 @@ class WorkspaceEnvironmentFlowTest {
         String backendIsoSha = "11223344556677889900aabbccddeeff00112233";
 
         fx.createPreparedWorktree(
-                defaultWs, 42L, "owner/backend", "qgents/ws-11-repo-42", backendDefaultSha);
+                conversationWs, 42L, "owner/backend", "qgents/ws-11-repo-42", backendDefaultSha);
         fx.createPreparedWorktree(
-                defaultWs, 43L, "owner/frontend", "qgents/ws-11-repo-43", frontendDefaultSha);
+                conversationWs, 43L, "owner/frontend", "qgents/ws-11-repo-43", frontendDefaultSha);
         fx.createPreparedWorktree(isoWs, 42L, "owner/backend", "feat/iso", backendIsoSha);
-        // Place AGENTS.md inside default repo to verify it is never auto-loaded.
+        // Place AGENTS.md inside the conversation repo to verify it is never auto-loaded.
         Files.writeString(
-                fx.directories.worktreePath(fx.projectId, "default", 42L).resolve("AGENTS.md"),
+                fx.directories.worktreePath(fx.projectId, "11", 42L).resolve("AGENTS.md"),
                 "SECRET_AGENTS_MD_MUST_NOT_LOAD");
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
@@ -178,7 +180,7 @@ class WorkspaceEnvironmentFlowTest {
         ModelMessage.UserMessage round1User = userMessage(round1);
         assertThat(round1User.text())
                 .contains(
-                        "Workspace: 11 (default, not yet selected)",
+                        "Workspace: 11 (conversation)",
                         "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
                         "path=43 (owner/frontend), branch=qgents/ws-11-repo-43, head=9876543")
                 .doesNotContain("SECRET_AGENTS_MD_MUST_NOT_LOAD", backendDefaultSha, frontendDefaultSha);
@@ -208,11 +210,11 @@ class WorkspaceEnvironmentFlowTest {
     @Test
     void subagentInheritsParentSelectedWorkspaceInStartupSnapshot() throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
-        WorkspaceEntity defaultWs = fx.registerWorkspace(11L, true);
-        WorkspaceEntity isoWs = fx.registerWorkspace(21L, false);
+        WorkspaceEntity conversationWs = fx.registerWorkspace(11L, fx.topicId);
+        WorkspaceEntity isoWs = fx.registerWorkspace(21L, null);
         fx.registerImportedRepo(42L, "owner/backend");
         fx.createPreparedWorktree(
-                defaultWs,
+                conversationWs,
                 42L,
                 "owner/backend",
                 "qgents/ws-11-repo-42",
@@ -267,13 +269,138 @@ class WorkspaceEnvironmentFlowTest {
                         "<environment>",
                         "Workspace: 21 (selected)",
                         "path=42 (owner/backend), branch=feat/subagent-branch, head=bbbbbbb")
-                .doesNotContain("default, not yet selected", "aaaaaaa");
+                .doesNotContain("not created yet", "aaaaaaa");
 
         // Parent's initial prompt prefix remained untouched across switch and delegation.
         assertThat(rootRound2.get().messages().get(0))
                 .isEqualTo(rootRound1.get().messages().get(0));
         assertThat(rootRound2.get().messages().get(1))
                 .isEqualTo(rootRound1.get().messages().get(1));
+    }
+
+    @Test
+    void conversationCreatesItsOwnWorkspaceOnFirstCodeUseAndReusesItAcrossRuns()
+            throws IOException {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request request = invocation.getArgument(0);
+                            requests.add(request);
+                            return rounds.incrementAndGet() % 2 == 1
+                                    ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                    : reply("Done.");
+                        });
+        when(fx.sessions.acquire(anyLong(), anyLong(), anyLong()))
+                .thenAnswer(
+                        invocation -> {
+                            Long runId = invocation.getArgument(0);
+                            Long workspaceId = invocation.getArgument(2);
+                            return new SandboxSession(
+                                    runId,
+                                    workspaceId,
+                                    java.util.UUID.randomUUID(),
+                                    fx.projectId + "/workspaces/" + workspaceId);
+                        });
+        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+
+        AgentChatService.Outcome first = fx.service.runTask(fx.task(), "检查代码");
+        AgentChatService.Outcome second = fx.service.runTask(fx.task(), "继续检查代码");
+
+        assertThat(first.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(second.status()).as(second.text()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(fx.storedWorkspaces).hasSize(1);
+        WorkspaceEntity workspace = fx.storedWorkspaces.getFirst();
+        assertThat(workspace.getTopicId()).isEqualTo(fx.topicId);
+        verify(fx.sessions, org.mockito.Mockito.times(2))
+                .acquire(anyLong(), org.mockito.ArgumentMatchers.eq(fx.projectId), org.mockito.ArgumentMatchers.eq(workspace.getId()));
+        assertThat(userMessage(requests.getFirst()).text())
+                .contains("Workspace: none (not created yet)");
+        assertThat(userMessage(requests.get(2)).text())
+                .contains("Workspace: " + workspace.getId() + " (conversation)");
+    }
+
+    @Test
+    void directChatCreatesItsOwnWorkspaceOnlyWhenCodeEnvironmentIsNeeded() throws IOException {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                rounds.incrementAndGet() == 1
+                                        ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                        : reply("Done."));
+        when(fx.sessions.acquire(anyLong(), anyLong(), anyLong()))
+                .thenAnswer(
+                        invocation ->
+                                new SandboxSession(
+                                        invocation.getArgument(0),
+                                        invocation.getArgument(2),
+                                        java.util.UUID.randomUUID(),
+                                        "direct-" + invocation.getArgument(2)));
+        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenReturn(ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+
+        AgentChatService.Outcome outcome =
+                fx.service.runTask(
+                        AgentChatService.TaskRun.forTask(
+                                fx.agentId, fx.projectId, fx.topicId, fx.actorId, true),
+                        "检查代码");
+
+        assertThat(outcome.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(fx.storedWorkspaces)
+                .singleElement()
+                .satisfies(workspace -> assertThat(workspace.getTopicId()).isEqualTo(fx.topicId));
+    }
+
+    @Test
+    void differentTopicsCreateAndUseSeparateConversationWorkspaces() throws IOException {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        Long secondTopicId = TestIds.next();
+        fx.registerTopic(secondTopicId, "第二个 Topic");
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        List<Long> workspacesRead = new CopyOnWriteArrayList<>();
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            requests.add(invocation.getArgument(0));
+                            return rounds.incrementAndGet() % 2 == 1
+                                    ? toolCall("c-read", "read_file", "{\"path\":\"README.md\"}")
+                                    : reply("Done.");
+                        });
+        when(fx.codeAccess.readFile(anyLong(), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenAnswer(
+                        invocation -> {
+                            workspacesRead.add(invocation.getArgument(0));
+                            return ToolOutput.error("TOOL_PATH_INVALID", "File not found");
+                        });
+
+        AgentChatService.Outcome first = fx.service.runTask(fx.task(), "检查第一个 Topic");
+        fx.lookupTopic.set(secondTopicId);
+        AgentChatService.Outcome second =
+                fx.service.runTask(
+                        AgentChatService.TaskRun.forTask(
+                                fx.agentId, fx.projectId, secondTopicId, fx.actorId, false),
+                        "检查第二个 Topic");
+
+        assertThat(first.status()).as(first.text()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(second.status()).as(second.text()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(fx.storedWorkspaces)
+                .extracting(WorkspaceEntity::getTopicId)
+                .containsExactlyInAnyOrder(fx.topicId, secondTopicId);
+        assertThat(workspacesRead)
+                .hasSize(2)
+                .doesNotHaveDuplicates()
+                .containsExactlyElementsOf(
+                        fx.storedWorkspaces.stream().map(WorkspaceEntity::getId).toList());
+        assertThat(userMessage(requests.get(0)).text())
+                .contains("Workspace: none (not created yet)");
+        assertThat(userMessage(requests.get(2)).text())
+                .contains("Workspace: none (not created yet)");
     }
 
     private static String systemPrompt(ModelClient.Request request) {
@@ -315,9 +442,13 @@ class WorkspaceEnvironmentFlowTest {
         final WorkspaceService workspaces;
         final WorkspaceRepositoryService repositories;
         final SandboxCommands sandboxCommands = mock(SandboxCommands.class);
+        final SandboxFiles codeAccess = mock(SandboxFiles.class);
         final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
         final ModelClient model = mock(ModelClient.class);
+        final TopicService topics = mock(TopicService.class);
+        final TopicMemoryService topicMemory = mock(TopicMemoryService.class);
         final AgentChatService service;
+        final AtomicReference<Long> lookupTopic;
 
         private final List<WorkspaceEntity> storedWorkspaces = new CopyOnWriteArrayList<>();
         private final List<ProjectRepositoryEntity> storedRepos = new CopyOnWriteArrayList<>();
@@ -325,13 +456,24 @@ class WorkspaceEnvironmentFlowTest {
         Fixture(Path tempDir, ExecutorService childExecutor) {
             when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
             this.directories = new ProjectDirectoryService(tempDir.toString(), tempDir.toString());
+            this.lookupTopic = new AtomicReference<>(topicId);
             when(workspaceMapper.selectOne(any()))
                     .thenAnswer(
                             inv ->
                                     storedWorkspaces.stream()
-                                            .filter(ws -> Boolean.TRUE.equals(ws.getIsDefault()))
+                                            .filter(ws -> lookupTopic.get().equals(ws.getTopicId()))
                                             .findFirst()
                                             .orElse(null));
+            when(workspaceMapper.insert(any(WorkspaceEntity.class)))
+                    .thenAnswer(
+                            inv -> {
+                                WorkspaceEntity workspace = inv.getArgument(0);
+                                if (workspace.getId() == null) {
+                                    workspace.setId(TestIds.next());
+                                }
+                                storedWorkspaces.add(workspace);
+                                return 1;
+                            });
             when(workspaceMapper.selectById(any()))
                     .thenAnswer(
                             inv -> {
@@ -356,12 +498,7 @@ class WorkspaceEnvironmentFlowTest {
                             new WorkspaceOperationLock(props),
                             json);
 
-            TopicService topics = mock(TopicService.class);
-            TopicEntity topic = new TopicEntity();
-            topic.setId(topicId);
-            topic.setProjectId(projectId);
-            topic.setName("开发讨论");
-            when(topics.requireTopic(projectId, topicId, actorId)).thenReturn(topic);
+            registerTopic(topicId, "开发讨论");
             when(topics.members(actorId, projectId, topicId)).thenReturn(List.of());
 
             ChatHistoryService history = mock(ChatHistoryService.class);
@@ -373,9 +510,6 @@ class WorkspaceEnvironmentFlowTest {
             ProjectMemoryService projectMemory = mock(ProjectMemoryService.class);
             when(projectMemory.get(actorId, projectId))
                     .thenReturn(new ProjectMemoryResponse(projectId.toString(), "", LocalDateTime.now()));
-            TopicMemoryService topicMemory = mock(TopicMemoryService.class);
-            when(topicMemory.read(projectId, topicId))
-                    .thenReturn(new TopicMemoryResponse(projectId.toString(), topicId.toString(), "", null));
             AgentMemoryService agentMemory = mock(AgentMemoryService.class);
             when(agentMemory.view(projectId, agentId)).thenReturn("");
 
@@ -472,7 +606,7 @@ class WorkspaceEnvironmentFlowTest {
                             runService,
                             streams,
                             sessions,
-                            mock(SandboxFiles.class),
+                            codeAccess,
                             mock(AttachmentService.class),
                             projectMemory,
                             topicMemory,
@@ -491,11 +625,11 @@ class WorkspaceEnvironmentFlowTest {
             return AgentChatService.TaskRun.forTask(agentId, projectId, topicId, actorId, false);
         }
 
-        WorkspaceEntity registerWorkspace(Long id, boolean isDefault) {
+        WorkspaceEntity registerWorkspace(Long id, Long topicId) {
             WorkspaceEntity ws = new WorkspaceEntity();
             ws.setId(id);
             ws.setProjectId(projectId);
-            ws.setIsDefault(isDefault);
+            ws.setTopicId(topicId);
             ws.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
             ws.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
             storedWorkspaces.add(ws);
@@ -555,6 +689,16 @@ class WorkspaceEnvironmentFlowTest {
                             branch,
                             "state",
                             "READY"));
+        }
+
+        void registerTopic(Long id, String name) {
+            TopicEntity topic = new TopicEntity();
+            topic.setId(id);
+            topic.setProjectId(projectId);
+            topic.setName(name);
+            when(topics.requireTopic(projectId, id, actorId)).thenReturn(topic);
+            when(topicMemory.read(projectId, id))
+                    .thenReturn(new TopicMemoryResponse(projectId.toString(), id.toString(), "", null));
         }
     }
 }

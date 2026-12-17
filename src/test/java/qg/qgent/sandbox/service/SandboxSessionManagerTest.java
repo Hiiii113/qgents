@@ -169,7 +169,6 @@ class SandboxSessionManagerTest {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(workspaceId);
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
         when(workspaces.selectById(workspaceId)).thenReturn(workspace);
         return workspace;
     }
@@ -179,7 +178,7 @@ class SandboxSessionManagerTest {
         return new SandboxAllocation(
             UUID.randomUUID(),
             runId,
-            projectId + "/workspaces/default",
+            projectId + "/workspaces/" + workspaceId,
             "dev-tools",
             "READY",
             "FAKE",
