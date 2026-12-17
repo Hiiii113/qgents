@@ -337,6 +337,14 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 从旧版 MCP 表升级时，先停止应用并执行 [`src/main/resources/db/remove_personal_mcp.sql`](src/main/resources/db/remove_personal_mcp.sql)。脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
 
+从旧版“项目默认工作区”结构升级时，先停止应用和所有沙箱任务，备份数据库与项目数据目录，再按以下顺序执行一次：
+
+1. 在旧库执行 `SELECT project_id, id AS workspace_id FROM workspaces WHERE is_default = 1 ORDER BY project_id;` 取得每个项目的历史默认工作区 ID。
+2. 按映射将 `<项目数据目录>/<project_id>/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/workspaces/<workspace_id>`，并将 `<项目数据目录>/<project_id>/.git/qgents/workspaces/default` 重命名为 `<项目数据目录>/<project_id>/.git/qgents/workspaces/<workspace_id>`；其他已按工作区 ID 命名的目录保持不变。项目数据目录以实际挂载的 `PROJECT_DATA_ROOT` 为准；源目录不存在时跳过，目标已存在时停止核对，禁止覆盖。
+3. 执行 [`src/main/resources/db/migrate_workspaces_to_conversation.sql`](src/main/resources/db/migrate_workspaces_to_conversation.sql)，删除 `is_default`、`default_slot` 与 `uk_workspace_default`，新增 `topic_id`、`uk_workspace_topic` 与 `fk_workspace_topic`。
+
+历史默认工作区保留原 ID 与全部文件，升级后成为 `topic_id` 为空的额外隔离工作区，不会自动归属任何 Topic 或私聊；新会话会在首次需要代码环境时懒创建各自的工作区。脚本只适用于旧结构，不可重复执行；DDL 自动提交，任一步失败时用数据库和目录备份整体恢复后再重试，迁移完成前不要启动应用。
+
 ## 配置 GitHub App
 
 不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。配置一次后，团队内安装该 App 的项目共享同一份安装授权。
