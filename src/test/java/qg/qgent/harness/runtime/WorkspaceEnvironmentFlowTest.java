@@ -215,6 +215,55 @@ class WorkspaceEnvironmentFlowTest {
     }
 
     @Test
+    void preparingOtherWorkspaceDoesNotChangeSelectionOrRunRecord() throws IOException {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        fx.registerWorkspace(11L, fx.topicId);
+        WorkspaceEntity isoWs = fx.registerWorkspace(21L, null);
+        fx.registerImportedRepo(42L, "owner/backend");
+        fx.createPreparedWorktree(
+                isoWs,
+                42L,
+                "owner/backend",
+                "feat/iso",
+                "11223344556677889900aabbccddeeff00112233");
+        List<Long> writtenWorkspaces = new CopyOnWriteArrayList<>();
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                switch (rounds.incrementAndGet()) {
+                                    case 1 ->
+                                            toolCall(
+                                                    "c-prepare",
+                                                    "prepare_workspace",
+                                                    "{\"workspaceId\":\"21\",\"repositories\":[{\"providerRepositoryId\":\"42\"}]}");
+                                    case 2 ->
+                                            toolCall(
+                                                    "c-write",
+                                                    "write_file",
+                                                    "{\"path\":\"README.md\",\"content\":\"note\"}");
+                                    default -> reply("Done.");
+                                });
+        when(fx.codeAccess.writeFile(anyLong(), anyString(), anyString()))
+                .thenAnswer(
+                        invocation -> {
+                            writtenWorkspaces.add(invocation.getArgument(0));
+                            return ToolOutput.ok("Wrote README.md.");
+                        });
+
+        AgentChatService.Outcome outcome =
+                fx.service.runTask(fx.task(), "准备另一个工作区但不切换");
+
+        assertThat(outcome.status()).as(outcome.text()).isEqualTo(RunStatus.SUCCEEDED);
+        verify(fx.sessions).acquire(anyLong(), eq(fx.projectId), eq(21L));
+        verify(fx.sessions).acquireLease(anyLong(), eq(fx.projectId), eq(11L));
+        verify(fx.streams, never()).workspaceChanged(anyLong(), eq(isoWs));
+        assertThat(writtenWorkspaces).containsExactly(11L);
+        assertThat(fx.rootRun.get()).isNotNull();
+        assertThat(fx.rootRun.get().getWorkspaceId()).isEqualTo(11L);
+    }
+
+    @Test
     void subagentInheritsParentSelectedWorkspaceInStartupSnapshot() throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
         WorkspaceEntity conversationWs = fx.registerWorkspace(11L, fx.topicId);
@@ -592,6 +641,9 @@ class WorkspaceEnvironmentFlowTest {
         final TopicService topics = mock(TopicService.class);
         final TopicMemoryService topicMemory = mock(TopicMemoryService.class);
         final AgentChatService service;
+        final AgentRunService runService;
+        final AgentStreamService streams;
+        final AtomicReference<AgentRunEntity> rootRun = new AtomicReference<>();
         final AtomicReference<Long> lookupTopic;
 
         private final List<WorkspaceEntity> storedWorkspaces = new CopyOnWriteArrayList<>();
@@ -679,7 +731,7 @@ class WorkspaceEnvironmentFlowTest {
             AgentService agents = mock(AgentService.class);
             when(agents.requireActiveProjectAgent(projectId, agentId)).thenReturn(agent);
 
-            AgentRunService runService = mock(AgentRunService.class);
+            this.runService = mock(AgentRunService.class);
             when(runService.startRoot(any(), any(), any(), any(), any(), any()))
                     .thenAnswer(
                             inv -> {
@@ -689,6 +741,7 @@ class WorkspaceEnvironmentFlowTest {
                                 run.setProjectId(inv.getArgument(1));
                                 run.setTopicId(inv.getArgument(2));
                                 run.setStatus(RunStatus.RUNNING);
+                                rootRun.set(run);
                                 return run;
                             });
             when(runService.startChild(any(), any(), any()))
@@ -726,7 +779,7 @@ class WorkspaceEnvironmentFlowTest {
                     .when(runService)
                     .finishRoot(any(), any(), any(), anyInt());
 
-            AgentStreamService streams = mock(AgentStreamService.class);
+            this.streams = mock(AgentStreamService.class);
             when(streams.sink(any())).thenReturn(RunStreamSink.NONE);
 
             when(model.modelName()).thenReturn("test-model");

@@ -93,19 +93,23 @@ final class WorkspaceSession implements WorkSession {
             if (work.isCancelled() || execution.isStopRequested()) {
                 throw new IllegalStateException("Agent 运行已取消");
             }
-            Long effectiveWorkspaceId = requestedWorkspaceId;
-            if (effectiveWorkspaceId == null) {
-                effectiveWorkspaceId = workspaceId();
-            }
+            Long selectedWorkspaceId = workspaceId();
+            boolean selectsWorkspace =
+                requestedWorkspaceId == null
+                    || requestedWorkspaceId.equals(selectedWorkspaceId);
+            Long effectiveWorkspaceId =
+                requestedWorkspaceId == null ? selectedWorkspaceId : requestedWorkspaceId;
             if (effectiveWorkspaceId == null) {
                 effectiveWorkspaceId =
                     workspaces.ensureForTopic(work.projectId, work.topicId).getId();
                 bindConversation(effectiveWorkspaceId);
             }
             WorkspaceEntity workspace = workspaces.require(work.projectId, effectiveWorkspaceId);
-            if (!effectiveWorkspaceId.equals(execution.run.getWorkspaceId())) {
-                execution.run.setWorkspaceId(effectiveWorkspaceId);
-                runs.save(execution.run);
+            if (selectsWorkspace) {
+                if (!effectiveWorkspaceId.equals(execution.run.getWorkspaceId())) {
+                    execution.run.setWorkspaceId(effectiveWorkspaceId);
+                    runs.save(execution.run);
+                }
             }
             Long targetWorkspaceId = effectiveWorkspaceId;
             if (withSandbox) {
@@ -121,15 +125,18 @@ final class WorkspaceSession implements WorkSession {
                         throw exception;
                     }
                 }
-            } else if (work.openedWorkspaces.add(targetWorkspaceId)) {
-                try {
+            } else {
+                // 清理任务可能已回收容器并清掉租约，写前确认当前运行仍持有租约，缺失时重取。
+                // 失败时不从 openedWorkspaces 移除：本运行可能仍持有原租约，收尾时仍须释放。
+                if (!work.openedWorkspaces.contains(targetWorkspaceId)
+                    || !sessions.holdsWriteLease(targetWorkspaceId, work.rootRunId)) {
                     sessions.acquireLease(work.rootRunId, work.projectId, targetWorkspaceId);
-                } catch (RuntimeException exception) {
-                    work.openedWorkspaces.remove(targetWorkspaceId);
-                    throw exception;
                 }
+                work.openedWorkspaces.add(targetWorkspaceId);
             }
-            onWorkspaceChanged.accept(workspace);
+            if (selectsWorkspace) {
+                onWorkspaceChanged.accept(workspace);
+            }
             return effectiveWorkspaceId;
         }
     }

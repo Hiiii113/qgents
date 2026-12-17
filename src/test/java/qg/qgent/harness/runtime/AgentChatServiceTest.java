@@ -1683,7 +1683,8 @@ class AgentChatServiceTest {
         }
         future.get(5, TimeUnit.SECONDS);
 
-        verify(fixture.sessions()).acquireLease(fixture.root().getId(), project, workspace.getId());
+        verify(fixture.sessions(), org.mockito.Mockito.atLeastOnce())
+                .acquireLease(fixture.root().getId(), project, workspace.getId());
         verify(fixture.sessions(), org.mockito.Mockito.never())
                 .acquire(any(), any(), any());
         verify(fixture.sessions()).release(workspace.getId(), fixture.root().getId());
@@ -1765,7 +1766,7 @@ class AgentChatServiceTest {
                 rootRunWaitingForChildThatUsesConversationWorkspace(actor, project, group, message);
 
         assertThat(run.childCalls().get()).isEqualTo(2);
-        verify(run.fixture().sessions())
+        verify(run.fixture().sessions(), org.mockito.Mockito.atLeastOnce())
                 .acquireLease(run.fixture().root().getId(), project, run.workspace().getId());
         verify(run.fixture().sessions(), org.mockito.Mockito.never())
                 .acquire(any(), any(), any());
