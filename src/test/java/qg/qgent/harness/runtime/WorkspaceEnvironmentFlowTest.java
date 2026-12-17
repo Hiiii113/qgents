@@ -264,6 +264,38 @@ class WorkspaceEnvironmentFlowTest {
     }
 
     @Test
+    void reacquiresSandboxWhenReclaimedMidRun() {
+        Fixture fx = new Fixture(tempDir, childExecutor);
+        fx.registerWorkspace(11L, fx.topicId);
+        when(fx.sessions.holdsSandbox(eq(11L), anyLong())).thenReturn(false);
+        when(fx.sandboxCommands.run(eq(11L), anyString(), anyList(), anyInt()))
+                .thenReturn(ToolOutput.ok("ok"));
+        AtomicInteger rounds = new AtomicInteger();
+        when(fx.model.stream(any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                switch (rounds.incrementAndGet()) {
+                                    case 1 ->
+                                            toolCall(
+                                                    "c-cmd-1",
+                                                    "run_command",
+                                                    "{\"command\":[\"echo\",\"first\"]}");
+                                    case 2 ->
+                                            toolCall(
+                                                    "c-cmd-2",
+                                                    "run_command",
+                                                    "{\"command\":[\"echo\",\"second\"]}");
+                                    default -> reply("Done.");
+                                });
+
+        AgentChatService.Outcome outcome =
+                fx.service.runTask(fx.task(), "连续两次执行命令");
+
+        assertThat(outcome.status()).as(outcome.text()).isEqualTo(RunStatus.SUCCEEDED);
+        verify(fx.sessions, times(2)).acquire(anyLong(), eq(fx.projectId), eq(11L));
+    }
+
+    @Test
     void subagentInheritsParentSelectedWorkspaceInStartupSnapshot() throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
         WorkspaceEntity conversationWs = fx.registerWorkspace(11L, fx.topicId);

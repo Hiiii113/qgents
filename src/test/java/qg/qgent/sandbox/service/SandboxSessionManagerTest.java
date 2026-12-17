@@ -199,16 +199,23 @@ class SandboxSessionManagerTest {
         SandboxAllocation second = allocation();
         when(sandboxes.create(any(), any(), anyString(), anyString()))
             .thenReturn(first, second);
+        sessions.acquireLease(runId, projectId, workspaceId);
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isFalse();
+
         SandboxSession session = sessions.acquire(runId, projectId, workspaceId);
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isTrue();
+        assertThat(sessions.holdsSandbox(workspaceId, TestIds.next())).isFalse();
 
         sessions.forgetSandbox(session.sandboxId());
 
         assertThatThrownBy(() -> sessions.require(workspaceId))
             .isInstanceOf(IllegalStateException.class);
         assertThat(sessions.hasWriteLease(workspaceId)).isFalse();
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isFalse();
         Long otherRunId = TestIds.next();
         sessions.acquireLease(otherRunId, projectId, workspaceId);
         assertThat(sessions.hasWriteLease(workspaceId)).isTrue();
+        assertThat(sessions.holdsSandbox(workspaceId, otherRunId)).isFalse();
         sessions.release(workspaceId, otherRunId);
         assertThat(sessions.acquire(runId, projectId, workspaceId).sandboxId())
             .isEqualTo(second.getId());

@@ -238,6 +238,19 @@ public class SandboxSessionManager {
     }
 
     /**
+     * 返回指定工作区的沙箱会话与写租约是否仍由该 AgentRun 持有。
+     */
+    public boolean holdsSandbox(Long workspaceId, Long agentRunId) {
+        if (workspaceId == null || agentRunId == null) {
+            return false;
+        }
+        SandboxSession session = sessions.get(workspaceId);
+        return session != null
+            && agentRunId.equals(session.agentRunId())
+            && agentRunId.equals(leases.get(workspaceId));
+    }
+
+    /**
      * 清理任务销毁过期 Sandbox 后同步移除对应会话缓存与写租约，避免残留状态继续占用 Workspace。
      */
     public void forgetSandbox(UUID sandboxId) {

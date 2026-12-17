@@ -113,18 +113,15 @@ final class WorkspaceSession implements WorkSession {
             }
             Long targetWorkspaceId = effectiveWorkspaceId;
             if (withSandbox) {
-                if (!work.openedWorkspaces.contains(targetWorkspaceId)) {
+                // 清理任务可能已回收容器并清掉会话与租约，执行容器操作前确认当前运行仍持有沙箱，缺失时重取。
+                // 失败时不从 openedWorkspaces 移除：本运行可能仍持有原租约，收尾时仍须释放。
+                if (!work.openedWorkspaces.contains(targetWorkspaceId)
+                    || !work.openedSandboxes.contains(targetWorkspaceId)
+                    || !sessions.holdsSandbox(targetWorkspaceId, work.rootRunId)) {
                     sessions.acquire(work.rootRunId, work.projectId, targetWorkspaceId);
-                    work.openedWorkspaces.add(targetWorkspaceId);
-                    work.openedSandboxes.add(targetWorkspaceId);
-                } else if (work.openedSandboxes.add(targetWorkspaceId)) {
-                    try {
-                        sessions.acquire(work.rootRunId, work.projectId, targetWorkspaceId);
-                    } catch (RuntimeException exception) {
-                        work.openedSandboxes.remove(targetWorkspaceId);
-                        throw exception;
-                    }
                 }
+                work.openedWorkspaces.add(targetWorkspaceId);
+                work.openedSandboxes.add(targetWorkspaceId);
             } else {
                 // 清理任务可能已回收容器并清掉租约，写前确认当前运行仍持有租约，缺失时重取。
                 // 失败时不从 openedWorkspaces 移除：本运行可能仍持有原租约，收尾时仍须释放。
