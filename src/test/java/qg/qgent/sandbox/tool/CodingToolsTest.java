@@ -657,17 +657,68 @@ class CodingToolsTest {
         var missingSession = session(missingId);
         var tools = new CodingTools(missingSession, files);
 
-        assertThat(tools.readFile("README.md", null, null, null).errorCode())
-            .isEqualTo("TOOL_PATH_INVALID");
-        assertThat(tools.findFiles("**/*.java", null, null).text())
-            .isEqualTo("No files found.");
-        assertThat(
-                tools.grepSearch("needle", null, null, null, null, null, null).text())
-            .isEqualTo("No matches found.");
+        for (ToolOutput output :
+                List.of(
+                        tools.readFile("README.md", null, null, null),
+                        tools.findFiles("**/*.java", null, null),
+                        tools.grepSearch("needle", null, null, null, null, null, null))) {
+            assertThat(output.isFailed()).isTrue();
+            assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
+            assertThat(output.text())
+                    .contains("No repository has been prepared", "prepare_workspace");
+        }
 
         assertThat(missing).doesNotExist();
         verify(missingSession, never()).ensureLease();
         verify(missingSession, never()).ensure();
+    }
+
+    @Test
+    void emptyWorkspaceDirectoryAndUncreatedWorkspaceReportWorkspaceNotReady() {
+        long emptyId = 44L;
+        registerWorkspace(emptyId);
+        Path empty = paths.resolveLocal(PROJECT_ID + "/workspaces/" + emptyId);
+        var emptyTools = new CodingTools(session(emptyId), files);
+        for (ToolOutput output :
+                List.of(
+                        emptyTools.readFile("README.md", null, null, null),
+                        emptyTools.findFiles("**/*.java", null, null),
+                        emptyTools.grepSearch("needle", null, null, null, null, null, null))) {
+            assertThat(output.isFailed()).isTrue();
+            assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
+            assertThat(output.text())
+                    .contains("No repository has been prepared", "prepare_workspace");
+        }
+        assertThat(empty).exists();
+
+        var noWorkspaceSession = mock(WorkSession.class);
+        when(noWorkspaceSession.readableWorkspaceId()).thenReturn(null);
+        var noWorkspaceTools = new CodingTools(noWorkspaceSession, files);
+        for (ToolOutput output :
+                List.of(
+                        noWorkspaceTools.readFile("README.md", null, null, null),
+                        noWorkspaceTools.findFiles("**/*.java", null, null),
+                        noWorkspaceTools.grepSearch(
+                                "needle", null, null, null, null, null, null))) {
+            assertThat(output.isFailed()).isTrue();
+            assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
+            assertThat(output.text())
+                    .contains("Workspace has not been created yet", "prepare_workspace");
+        }
+        verify(noWorkspaceSession, never()).ensureLease();
+        verify(noWorkspaceSession, never()).ensure();
+    }
+
+    @Test
+    void missingFileInPopulatedWorkspaceStillReportsNormalNotFound() throws Exception {
+        Files.writeString(workspace.resolve("present.txt"), "content\n");
+        var tools = tools();
+
+        assertThat(tools.readFile("missing.txt", null, null, null).text())
+                .contains("File not found");
+        assertThat(tools.findFiles("*.java", null, null).text()).isEqualTo("No files found.");
+        assertThat(tools.grepSearch("needle", null, null, null, null, null, null).text())
+                .isEqualTo("No matches found.");
     }
 
     @Test

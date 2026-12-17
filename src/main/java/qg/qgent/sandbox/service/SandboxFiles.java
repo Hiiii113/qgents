@@ -16,8 +16,11 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceService;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Workspace 文件操作入口：直接解析本地工作区并调用进程内文件处理器，
@@ -34,9 +37,15 @@ public class SandboxFiles {
     private final FileEditTool edit;
     private final FileSearchTool search;
 
+    private static final String WORKSPACE_NOT_READY = "WORKSPACE_NOT_READY";
+    private static final String WORKSPACE_NOT_CREATED =
+        "Workspace has not been created yet; call prepare_workspace first";
+    private static final String WORKSPACE_NOT_PREPARED =
+        "No repository has been prepared in this workspace yet; call prepare_workspace first";
+
     public ToolOutput readFile(Long id, String path, int startLine, int lineCount, int byteOffset) {
-        if (id == null) return ToolOutput.error("TOOL_PATH_INVALID", "File not found");
-        return execute(id, false, workspace ->
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        return execute(id, false, true, workspace ->
             read.read(workspace, path, startLine, lineCount, byteOffset));
     }
 
@@ -49,8 +58,8 @@ public class SandboxFiles {
     }
 
     public ToolOutput findFiles(Long id, String path, String glob, int limit) {
-        if (id == null) return ToolOutput.ok("No files found.");
-        return execute(id, false, workspace -> search.find(workspace, path, glob, limit));
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        return execute(id, false, true, workspace -> search.find(workspace, path, glob, limit));
     }
 
     public ToolOutput grepSearch(
@@ -62,10 +71,11 @@ public class SandboxFiles {
         boolean ignoreCase,
         FileSearchTool.GrepMode mode,
         int contextLines) {
-        if (id == null) return ToolOutput.ok("No matches found.");
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
         return execute(
             id,
             false,
+            true,
             workspace ->
                 search.grep(
                     workspace,
@@ -83,7 +93,7 @@ public class SandboxFiles {
      */
     private ToolOutput mutate(Long id, FileOperation operation) {
         try {
-            return execute(id, true, operation);
+            return execute(id, true, false, operation);
         } catch (RuntimeException exception) {
             return ToolOutput.error(
                 "TOOL_FAILED",
@@ -91,7 +101,8 @@ public class SandboxFiles {
         }
     }
 
-    private ToolOutput execute(Long id, boolean createDirectory, FileOperation operation) {
+    private ToolOutput execute(
+        Long id, boolean createDirectory, boolean requirePrepared, FileOperation operation) {
         try {
             WorkspaceEntity entity = workspaces.selectById(id);
             if (entity == null) {
@@ -103,6 +114,9 @@ public class SandboxFiles {
             String key = WorkspaceService.storageKey(entity);
             Path workspace =
                 createDirectory ? paths.resolveLocal(key) : paths.resolveLocalPath(key);
+            if (requirePrepared && isUnprepared(workspace)) {
+                return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_PREPARED);
+            }
             return operation.apply(workspace);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -120,6 +134,17 @@ public class SandboxFiles {
         } catch (RuntimeException exception) {
             log.error("sandbox file operation failed workspaceId={}", id, exception);
             return ToolOutput.error("TOOL_EXECUTION_FAILED", "Tool execution failed");
+        }
+    }
+
+    private boolean isUnprepared(Path workspace) {
+        if (!Files.isDirectory(workspace)) {
+            return true;
+        }
+        try (Stream<Path> entries = Files.list(workspace)) {
+            return entries.findAny().isEmpty();
+        } catch (IOException exception) {
+            return false;
         }
     }
 

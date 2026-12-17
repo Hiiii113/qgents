@@ -78,6 +78,8 @@ public final class ToolErrors {
             case "TEAM_ACCESS_DENIED" -> "Team access is denied";
 
             case "WORKSPACE_NOT_FOUND" -> "Workspace does not exist";
+            case "WORKSPACE_NOT_READY" ->
+                "Workspace is not ready; call prepare_workspace first";
             case "WORKSPACE_WRITE_LEASE_HELD" ->
                 "Workspace is currently in use by another AgentRun";
             case "WORKSPACE_PATH_INVALID" -> "Workspace storage path is invalid";

@@ -23,6 +23,9 @@ public class CodingTools {
     private static final int MAX_GLOB_LENGTH = 512;
     private static final int MAX_PATTERN_LENGTH = 1024;
     private static final int MAX_WRITE_BYTES = 256 * 1024;
+    private static final String WORKSPACE_NOT_READY = "WORKSPACE_NOT_READY";
+    private static final String WORKSPACE_NOT_CREATED =
+        "Workspace has not been created yet; call prepare_workspace first";
 
     private final WorkSession session;
     private final SandboxFiles files;
@@ -39,7 +42,8 @@ public class CodingTools {
             "Read raw UTF-8 text from a workspace file without line numbers. "
                 + "Returns at most 2000 lines or 50 KiB per call, whichever comes first. "
                 + "Use startLine and lineCount to select a range, and follow the continuation hint "
-                + "(startLine, plus byteOffset for ultra-long lines) to read further.")
+                + "(startLine, plus byteOffset for ultra-long lines) to read further. "
+                + "Call prepare_workspace first to create the workspace and prepare a repository.")
     public ToolOutput readFile(
         @ToolParam(description = "Workspace-relative file path") String path,
         @ToolParam(description = "1-based starting line number (default 1)", required = false)
@@ -56,7 +60,7 @@ public class CodingTools {
         int offset = number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset");
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
-            return ToolOutput.error("TOOL_PATH_INVALID", "File not found");
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
         }
         return files.readFile(workspaceId, path, start, count, offset);
     }
@@ -107,7 +111,8 @@ public class CodingTools {
         description =
             "Find workspace files by glob pattern. Matches workspace-relative paths and skips common "
                 + "dependency/build directories. Returns sorted paths, default 200, max 1000; "
-                + "output notes when truncated. Does not start a sandbox or create a missing workspace.")
+                + "output notes when truncated. Call prepare_workspace first; does not start a "
+                + "sandbox or create a missing workspace.")
     public ToolOutput findFiles(
         @ToolParam(description = "Glob pattern matched against workspace-relative paths, e.g. **/*.java")
         String glob,
@@ -120,7 +125,7 @@ public class CodingTools {
         int maximum = number(limit, FileSearchTool.DEFAULT_LIMIT, 1, FileSearchTool.MAX_LIMIT, "limit");
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
-            return ToolOutput.ok("No files found.");
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
         }
         return files.findFiles(workspaceId, directory, pattern, maximum);
     }
@@ -132,7 +137,8 @@ public class CodingTools {
             "Search UTF-8 text files in the workspace by regular expression or literal string. Skips common "
                 + "dependency/build directories and binary files. mode=content returns path:line:text "
                 + "(context lines use path-line-text); mode=files lists matching files. Truncates at 200 results "
-                + "or 50 KiB. Does not start a sandbox or create a missing workspace.")
+                + "or 50 KiB. Call prepare_workspace first; does not start a sandbox or create a "
+                + "missing workspace.")
     public ToolOutput grepSearch(
         @ToolParam(description = "Regular expression, or literal text when fixedStrings=true")
         String pattern,
@@ -160,7 +166,7 @@ public class CodingTools {
         FileSearchTool.GrepMode grepMode = grepMode(mode);
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
-            return ToolOutput.ok("No matches found.");
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
         }
         return files.grepSearch(
             workspaceId,

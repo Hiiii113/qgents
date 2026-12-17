@@ -510,9 +510,14 @@ class WorkspaceEnvironmentFlowTest {
                         .flatMap(message -> message.responses().stream())
                         .toList();
         assertThat(responses).hasSize(3);
-        assertThat(responses.get(0).responseData()).contains("File not found");
-        assertThat(responses.get(1).responseData()).isEqualTo("No files found.");
-        assertThat(responses.get(2).responseData()).isEqualTo("No matches found.");
+        assertThat(responses)
+                .allSatisfy(
+                        response ->
+                                assertThat(response.responseData())
+                                        .contains(
+                                                "WORKSPACE_NOT_READY",
+                                                "Workspace has not been created yet",
+                                                "prepare_workspace"));
     }
 
     @Test
