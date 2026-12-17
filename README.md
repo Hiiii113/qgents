@@ -335,6 +335,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 数据库表只在 MySQL 数据卷第一次初始化时创建。此后 `qgents_schema.sql` 增加了表，需要手动把变更应用进已有数据库，或者在接受数据丢失的前提下用 `docker compose down -v` 重建。
 
+聊天消息的 `CODE` 类型已移除，代码内容统一放入 `TEXT`；该变更不迁移历史 `CODE` 消息，升级前请自行转换或重建数据库。
+
 从旧版 MCP 表升级时，先停止应用并执行 [`src/main/resources/db/remove_personal_mcp.sql`](src/main/resources/db/remove_personal_mcp.sql)。脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
 
 ## 配置 GitHub App

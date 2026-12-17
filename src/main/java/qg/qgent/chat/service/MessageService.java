@@ -45,7 +45,7 @@ import java.util.stream.Collectors;
 @Service
 public class MessageService {
     private static final Logger log = LoggerFactory.getLogger(MessageService.class);
-    private static final Set<String> PUBLIC_TYPES = Set.of("TEXT", "CODE", "IMAGE", "FILE");
+    private static final Set<String> PUBLIC_TYPES = Set.of("TEXT", "IMAGE", "FILE");
 
     private final MessageMapper messageMapper;
     private final TopicMapper groupMapper;
@@ -591,10 +591,6 @@ public class MessageService {
         switch (type) {
             case "TEXT" -> {
                 requireField(content, "text", "文本消息缺少 text 字段");
-            }
-            case "CODE" -> {
-                requireField(content, "language", "代码消息缺少 language 字段");
-                requireField(content, "code", "代码消息缺少 code 字段");
             }
             case "IMAGE", "FILE" -> requireField(content, "attachmentId", type + " 消息缺少 attachmentId 字段");
             default -> throw new ApiException(
