@@ -20,7 +20,6 @@ import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.storage.ProjectDirectoryService;
-import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.*;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 import qg.qgent.sandbox.service.*;
@@ -46,14 +45,13 @@ class CodingToolsTest {
     void setUp() {
         paths = new WorkspacePathResolver(new ProjectDirectoryService(root.toString(), root.toString()));
         var resolver = new RepositoryFileResolver();
-        var properties = new SandboxProperties();
         files =
             new SandboxFiles(
                 paths,
                 workspaces,
                 new FileReadTool(resolver),
-                new FileWriteTool(resolver, properties),
-                new FileEditTool(resolver, properties),
+                new FileWriteTool(resolver),
+                new FileEditTool(resolver),
                 new FileSearchTool(resolver));
         workspace = workspace(1L);
         session = session(1L);

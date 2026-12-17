@@ -3,7 +3,7 @@ FROM eclipse-temurin:21-jdk-noble
 
 # 构建参数可通过 docker build 的 --build-arg 选项覆盖；它们不是后端运行时环境变量。
 ARG NODE_MAJOR=22
-# UID/GID 必须与后端 DockerContainerRuntime 中的挂载权限设置一致。
+# UID/GID 必须与后端进程一致；生产默认都为 10001:10001。
 ARG USER_ID=10001
 ARG GROUP_ID=10001
 # 镜像内的工具版本与缓存位置；后端运行沙箱时将 HOME 挂为 tmpfs，构建缓存默认按项目持久化。

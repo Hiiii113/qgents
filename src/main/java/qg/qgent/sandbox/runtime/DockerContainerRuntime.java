@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -60,13 +59,14 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private final SandboxBindFactory bindFactory;
     private final ProjectDirectoryService projects;
     private final ConcurrentMap<UUID, SandboxAllocation> allocations = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Path, Object> gitConfigLocks = new ConcurrentHashMap<>();
 
     /**
      * 创建一个非特权沙箱容器，并把 Workspace 和项目级持久缓存挂载到容器内。
-     * 相同 Sandbox 编号的重复请求会返回冲突。
+     * 外层按工作区串行化创建请求；不同工作区通过并发容器表互不阻塞。
      */
     @Override
-    public synchronized SandboxAllocation create(SandboxAllocation allocation) {
+    public SandboxAllocation create(SandboxAllocation allocation) {
         SandboxAllocation existing = allocations.get(allocation.getId());
         if (existing != null) {
             throw new SandboxException(CONFLICT, "SANDBOX_ID_CONFLICT", "沙箱编号已经存在");
@@ -77,16 +77,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
         Path projectRoot = workspace.getParent().getParent();
         Path cacheRoot = projects.cacheRoot(projectRoot);
         writeGitIdentity(cacheRoot);
-        List<Path> caches = properties.isPersistentCaches()
-            ? createCacheDirectories(projectRoot)
-            : List.of();
-        if (!properties.runsAsRoot()) {
-            // workspace 目录属主需与容器运行用户一致，非 root 沙箱才能读写 git 检出的文件。
-            grantSandboxOwnership(allocation.getId(), workspace);
-            grantSandboxOwnership(
-                allocation.getId(), paths.resolveLocalGit(allocation.getWorkspaceStorageKey()));
-            for (Path cache : caches) grantCacheOwnership(allocation.getId(), cache);
-        }
+        if (properties.isPersistentCaches()) createCacheDirectories(projectRoot);
         String image =
             Optional.ofNullable(properties.getImages().get(allocation.getImageProfile()))
                 .orElseThrow(() ->
@@ -154,29 +145,41 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private void writeGitIdentity(Path cacheRoot) {
         Path config = cacheRoot.resolve(SandboxBindFactory.GIT_CONFIG_FILE);
         String content = gitIdentityConfig();
-        try {
-            if (content.isEmpty()) {
-                Files.deleteIfExists(config);
-                return;
-            }
-            if (Files.exists(config) && Files.readString(config, StandardCharsets.UTF_8).equals(content)) return;
-            Path temporary = Files.createTempFile(cacheRoot, "gitconfig-", ".tmp");
+        Object lock =
+            gitConfigLocks.computeIfAbsent(
+                cacheRoot.toAbsolutePath().normalize(), ignored -> new Object());
+        synchronized (lock) {
             try {
-                Files.writeString(temporary, content, StandardCharsets.UTF_8);
-                try {
-                    // 后端和沙箱可能使用不同 uid，至少保证配置对所有用户可读。
-                    Files.setPosixFilePermissions(
-                        temporary, PosixFilePermissions.fromString("rw-r--r--"));
-                } catch (UnsupportedOperationException e) {
-                    // Windows 挂载不支持 POSIX 权限。
+                if (content.isEmpty()) {
+                    Files.deleteIfExists(config);
+                    return;
                 }
-                // 正在执行的 Git 命令不能读到空文件或写了一半的配置。
-                Files.move(temporary, config, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } finally {
-                Files.deleteIfExists(temporary);
+                if (Files.exists(config)
+                    && Files.readString(config, StandardCharsets.UTF_8).equals(content)) {
+                    return;
+                }
+                Path temporary = Files.createTempFile(cacheRoot, "gitconfig-", ".tmp");
+                try {
+                    Files.writeString(temporary, content, StandardCharsets.UTF_8);
+                    try {
+                        // 配置以只读方式挂载到沙箱，保留普通文件读取权限即可。
+                        Files.setPosixFilePermissions(
+                            temporary, PosixFilePermissions.fromString("rw-r--r--"));
+                    } catch (UnsupportedOperationException e) {
+                        // Windows 挂载不支持 POSIX 权限。
+                    }
+                    // 正在执行的 Git 命令不能读到空文件或写了一半的配置。
+                    Files.move(
+                        temporary,
+                        config,
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("沙箱 Git 身份配置写入失败", e);
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException("沙箱 Git 身份配置写入失败", e);
         }
     }
 
@@ -195,71 +198,6 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private List<String> environment() {
         if (!properties.hasGitIdentity()) return List.of();
         return List.of("GIT_CONFIG_SYSTEM=" + SandboxBindFactory.CONTAINER_GIT_CONFIG);
-    }
-
-    /**
-     * 将工作区及其文件属主递归改为配置的容器运行用户，保证非 root 沙箱可读写。
-     * 在宿主机原生文件系统（Linux 服务器）上 chown 真实生效；Docker Desktop 的 Windows 挂载不支持 chown，静默跳过。
-     */
-    private void grantSandboxOwnership(UUID sandboxId, Path repository) {
-        if (!Files.exists(repository, LinkOption.NOFOLLOW_LINKS)) return;
-        try (var stream = Files.walk(repository)) {
-            int failed = 0;
-            for (Path path :
-                stream.filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                try {
-                    Files.setAttribute(
-                        path, "unix:uid", properties.containerUid(), LinkOption.NOFOLLOW_LINKS);
-                    Files.setAttribute(
-                        path, "unix:gid", properties.containerGid(), LinkOption.NOFOLLOW_LINKS);
-                } catch (IOException | UnsupportedOperationException e) {
-                    failed++;
-                }
-            }
-            if (failed > 0) {
-                log.warn(
-                    "sandbox ownership partially granted sandboxId={}, {} paths skipped",
-                    sandboxId,
-                    failed);
-            }
-        } catch (IOException | UncheckedIOException | SecurityException e) {
-            log.warn(
-                "grant sandbox ownership failed sandboxId={} category={}",
-                sandboxId,
-                e.getClass().getSimpleName());
-        }
-    }
-
-    /**
-     * 只调整缓存顶层目录的属主，不对已有大缓存做递归遍历。
-     * 缓存内容由同一运行用户写入，后续容器可以直接复用；Docker Desktop 的 Windows 挂载不支持 unix 属性，直接跳过。
-     */
-    private void grantCacheOwnership(UUID sandboxId, Path cache) {
-        try {
-            if (ownedByContainerUser(cache)) return;
-            Files.setAttribute(
-                cache, "unix:uid", properties.containerUid(), LinkOption.NOFOLLOW_LINKS);
-            Files.setAttribute(
-                cache, "unix:gid", properties.containerGid(), LinkOption.NOFOLLOW_LINKS);
-        } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            log.debug(
-                "sandbox cache ownership skipped sandboxId={} category={}",
-                sandboxId,
-                e.getClass().getSimpleName());
-        }
-    }
-
-    private boolean ownedByContainerUser(Path directory) throws IOException {
-        Object uid;
-        Object gid;
-        try {
-            uid = Files.getAttribute(directory, "unix:uid", LinkOption.NOFOLLOW_LINKS);
-            gid = Files.getAttribute(directory, "unix:gid", LinkOption.NOFOLLOW_LINKS);
-        } catch (UnsupportedOperationException e) {
-            // 非 POSIX 文件系统（Docker Desktop 的 Windows 挂载）由 Docker 自行映射权限。
-            return true;
-        }
-        return uid.equals(properties.containerUid()) && gid.equals(properties.containerGid());
     }
 
     /**
@@ -326,9 +264,10 @@ public class DockerContainerRuntime implements ContainerRuntime {
 
     /**
      * 销毁 Sandbox 容器。Workspace 和项目级缓存都是独立宿主机挂载目录，不会随容器删除。
+     * 外层按工作区串行化销毁请求；不同工作区互不阻塞。
      */
     @Override
-    public synchronized void destroy(UUID sandboxId) {
+    public void destroy(UUID sandboxId) {
         SandboxAllocation allocation = allocations.remove(sandboxId);
         if (allocation == null || allocation.getRuntimeHandle() == null) {
             return;

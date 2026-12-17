@@ -27,7 +27,7 @@
 
 ## Docker 沙箱测试
 
-- 依赖本机 Docker 引擎与镜像 `qgents/sandbox-dev-tools:0.2.0`（内置 `rg`、`git`、JDK 21、Node、Maven、Python；容器用户 `developer`，工作目录 `/workspace`）。
+- 依赖本机 Docker 引擎与镜像 `qgents/sandbox-dev-tools:0.2.0`（内置 `rg`、`git`、JDK 21、Node、Maven、Python；容器用户 `developer`，工作目录 `/workspace`）。后端进程与容器使用相同 UID/GID（生产均为 `10001:10001`），工作区文件属主不由沙箱运行时调整。
 - 容器 `/tmp` 挂载为 `512m` tmpfs（`rw,noexec,nosuid`），会覆盖镜像层原有 `/tmp` 内容；临时日志随容器销毁自动清除。
 - `DockerSandboxCommandIntegrationTest` 在无 Docker 环境时自动跳过，本地验证沙箱命令与日志检索时应确认其实际执行通过。
 

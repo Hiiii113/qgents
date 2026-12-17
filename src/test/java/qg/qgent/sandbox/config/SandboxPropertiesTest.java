@@ -33,7 +33,6 @@ class SandboxPropertiesTest {
         assertThat(properties.getContainerUser()).isEqualTo("10001:10001");
         assertThat(properties.containerUid()).isEqualTo(10001);
         assertThat(properties.containerGid()).isEqualTo(10001);
-        assertThat(properties.runsAsRoot()).isFalse();
     }
 
     @Test
@@ -98,7 +97,6 @@ class SandboxPropertiesTest {
         SandboxProperties properties = bind(sources);
 
         assertThat(properties.getContainerUser()).isEqualTo("0:0");
-        assertThat(properties.runsAsRoot()).isTrue();
     }
 
     @Test
@@ -108,7 +106,6 @@ class SandboxPropertiesTest {
                     SandboxProperties properties =
                             application.getBean(SandboxProperties.class);
                     assertThat(properties.getContainerUser()).isEqualTo("0:0");
-                    assertThat(properties.runsAsRoot()).isTrue();
                 });
     }
 

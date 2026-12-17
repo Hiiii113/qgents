@@ -331,8 +331,8 @@ class AgentToolLogMysqlIntegrationTest {
                         paths,
                         workspaceMapper,
                         new FileReadTool(fileResolver),
-                        new FileWriteTool(fileResolver, sandboxProps),
-                        new FileEditTool(fileResolver, sandboxProps),
+                        new FileWriteTool(fileResolver),
+                        new FileEditTool(fileResolver),
                         new FileSearchTool(fileResolver));
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
