@@ -7,8 +7,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import qg.qgent.chat.dto.ContextMessage;
 import qg.qgent.chat.service.ChatHistoryService;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
@@ -25,19 +27,19 @@ class ChatHistorySearchToolTest {
             m.setId("10" + i);
             messages.add(m);
         }
-        when(history.searchChatHistory(1L, 2L, 3L, "登录", 50))
+        when(history.searchChatHistory(1L, 2L, 3L, "登录", null, null, 50))
             .thenReturn(new ChatHistoryService.SearchResult(messages, false));
 
-        ToolOutput full = tool.searchChatHistory("登录", 50);
+        ToolOutput full = tool.searchChatHistory("登录", null, null, 50);
         assertThat(full.isOk()).isTrue();
         assertThat(full.text())
             .contains("conversation 3", "12", "messageId=100", "seq=0", "sender=USER u", "x".repeat(200) + "...")
             .doesNotContain("\"ok\"", "truncated");
 
-        when(history.searchChatHistory(1L, 2L, 3L, "登录", 10))
+        when(history.searchChatHistory(1L, 2L, 3L, "登录", null, null, 10))
             .thenReturn(new ChatHistoryService.SearchResult(messages.subList(0, 10), true));
 
-        ToolOutput clipped = tool.searchChatHistory("登录", null);
+        ToolOutput clipped = tool.searchChatHistory("登录", null, null, null);
         assertThat(clipped.isOk()).isTrue();
         assertThat(clipped.text())
             .contains("conversation 3", "10", "truncated", "limit");
@@ -45,7 +47,7 @@ class ChatHistorySearchToolTest {
 
     @Test
     void blankQueryDoesNotQueryService() {
-        ToolOutput output = tool.searchChatHistory(" ", null);
+        ToolOutput output = tool.searchChatHistory(" ", null, null, null);
         assertThat(output.isFailed()).isTrue();
         assertThat(output.errorCode()).isEqualTo("CHAT_HISTORY_QUERY_REQUIRED");
         assertThat(output.text()).doesNotContain("\"ok\"");
@@ -54,17 +56,43 @@ class ChatHistorySearchToolTest {
 
     @Test
     void everySearchQueriesFreshHistoryAndLimitsAreBounded() {
-        when(history.searchChatHistory(1L, 2L, 3L, "key", 10))
+        when(history.searchChatHistory(1L, 2L, 3L, "key", null, null, 10))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
-        ToolOutput first = tool.searchChatHistory("key", null);
+        ToolOutput first = tool.searchChatHistory("key", null, null, null);
         assertThat(first.isOk()).isTrue();
         assertThat(first.text()).contains("No matching messages", "conversation 3");
-        assertThat(tool.searchChatHistory("key", null).isOk()).isTrue();
-        verify(history, times(2)).searchChatHistory(1L, 2L, 3L, "key", 10);
-        when(history.searchChatHistory(1L, 2L, 3L, "key", 50))
+        assertThat(tool.searchChatHistory("key", null, null, null).isOk()).isTrue();
+        verify(history, times(2)).searchChatHistory(1L, 2L, 3L, "key", null, null, 10);
+        when(history.searchChatHistory(1L, 2L, 3L, "key", null, null, 50))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
-        tool.searchChatHistory("key", 500);
-        verify(history).searchChatHistory(1L, 2L, 3L, "key", 50);
+        tool.searchChatHistory("key", null, null, 500);
+        verify(history).searchChatHistory(1L, 2L, 3L, "key", null, null, 50);
+    }
+
+    @Test
+    void timeOnlySearchIsAllowedAndInvalidTimeErrorsAreModelFacingEnglish() {
+        when(history.searchChatHistory(
+                        1L, 2L, 3L, null, "2026-01-01", "2026-01-02", 25))
+            .thenReturn(new ChatHistoryService.SearchResult(List.of(), false));
+
+        ToolOutput timeOnly =
+            tool.searchChatHistory(null, "2026-01-01", "2026-01-02", 25);
+
+        assertThat(timeOnly.isOk()).isTrue();
+        assertThat(timeOnly.text()).contains("No matching messages", "conversation 3");
+
+        when(history.searchChatHistory(1L, 2L, 3L, null, "not-a-time", null, 10))
+            .thenThrow(
+                new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "CHAT_SEARCH_TIME_INVALID",
+                    "startTime 必须是 ISO-8601 UTC 时间或 YYYY-MM-DD 日期"));
+
+        ToolOutput invalid = tool.searchChatHistory(null, "not-a-time", null, null);
+
+        assertThat(invalid.isFailed()).isTrue();
+        assertThat(invalid.errorCode()).isEqualTo("CHAT_SEARCH_TIME_INVALID");
+        assertThat(invalid.text()).contains("Invalid time").doesNotContain("必须是");
     }
 
     @Test

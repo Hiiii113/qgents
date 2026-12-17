@@ -337,6 +337,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 从旧版 MCP 表升级时，先停止应用并执行 [`src/main/resources/db/remove_personal_mcp.sql`](src/main/resources/db/remove_personal_mcp.sql)。脚本删除个人 MCP 选项、凭证及其分配，保留项目共享连接；不会把个人凭证转换为共享凭证。
 
+从旧版聊天消息表升级时，先停止应用与后台任务并备份数据库，再执行 [`src/main/resources/db/add_message_search.sql`](src/main/resources/db/add_message_search.sql)。脚本为已有消息回填可检索正文与附件文件名生成列，并建立 MySQL `ngram` 全文索引和会话时间范围索引；需要 MySQL 8.4。
+
 ## 配置 GitHub App
 
 不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。配置一次后，团队内安装该 App 的项目共享同一份安装授权。

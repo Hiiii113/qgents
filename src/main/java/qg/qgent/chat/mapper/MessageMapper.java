@@ -7,6 +7,7 @@ import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
 import qg.qgent.chat.mapper.view.TopicUnreadRow;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -51,21 +52,21 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
     List<TopicLatestMessageRow> selectLatestByTopicIds(@Param("topicIds") List<Long> topicIds);
 
     /**
-     * 按关键字检索项目内Topic 消息的文本内容。
+     * 按关键字和/或创建时间检索项目内 Topic 消息。
      * <p>
-     * 仅检索当前项目下的消息（通过 topics 归属限定，防跨项目泄露）；
-     * 仅检索调用方已完成访问校验的可见群。关键字匹配 content JSON 的 {@code $.text}，按 sequence 倒序。
-     *
-     * @param projectId 项目 ID
-     * @param topicIds  当前用户可见的Topic ID，不能为空列表
-     * @param q         关键字，不能为空
-     * @param limit     返回条数上限
-     * @return 匹配的消息实体列表，新的在前
+     * 仅检索当前项目下、调用方已完成访问校验的会话；关键字匹配生成的可检索文本，
+     * {@code fullText=false} 时用已转义的 {@code likePattern} 做精确子串匹配。
+     * 时间范围使用 UTC：{@code startAt} 闭区间；{@code endAt} 按 {@code endInclusive} 决定闭/开区间。
      */
     List<MessageEntity> searchByQuery(
         @Param("projectId") Long projectId,
         @Param("topicIds") List<Long> topicIds,
-        @Param("q") String q,
+        @Param("query") String query,
+        @Param("fullText") boolean fullText,
+        @Param("likePattern") String likePattern,
+        @Param("startAt") LocalDateTime startAt,
+        @Param("endAt") LocalDateTime endAt,
+        @Param("endInclusive") boolean endInclusive,
         @Param("limit") int limit);
 
     /**

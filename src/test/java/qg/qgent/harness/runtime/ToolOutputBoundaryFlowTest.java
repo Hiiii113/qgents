@@ -271,7 +271,8 @@ class ToolOutputBoundaryFlowTest {
         match.setReplyToId("500");
         match.setAttachmentId("901");
         match.setFileName("log.txt");
-        when(fx.history.searchChatHistory(fx.actorId, fx.projectId, fx.topicId, "登录", 10))
+        when(fx.history.searchChatHistory(
+                        fx.actorId, fx.projectId, fx.topicId, "登录", null, null, 10))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(match), true));
         when(fx.history.readChatMessage(fx.actorId, fx.projectId, fx.topicId, 501L))
             .thenReturn(match);

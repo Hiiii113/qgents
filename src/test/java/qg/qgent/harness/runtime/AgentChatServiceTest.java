@@ -254,7 +254,7 @@ class AgentChatServiceTest {
                             return reply("已按补充要求完成登录接口");
                         });
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
-        when(fixture.history().searchChatHistory(actor, project, topic, "登录", 10))
+        when(fixture.history().searchChatHistory(actor, project, topic, "登录", null, null, 10))
                 .thenAnswer(
                         invocation -> {
                             toolStarted.countDown();
@@ -1432,7 +1432,7 @@ class AgentChatServiceTest {
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
-        when(fixture.history().searchChatHistory(actor, project, group, "登录", 10))
+        when(fixture.history().searchChatHistory(actor, project, group, "登录", null, null, 10))
                 .thenReturn(
                         new ChatHistoryService.SearchResult(
                                 List.of(),
