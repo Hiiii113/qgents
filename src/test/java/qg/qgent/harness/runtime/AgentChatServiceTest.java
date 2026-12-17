@@ -71,7 +71,6 @@ import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
-import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.entity.SkillEntity;
@@ -1610,7 +1609,7 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void rootAndConcurrentChildrenShareOneLazyDefaultWorkspace() throws Exception {
+    void rootAndConcurrentChildrenShareOneLazyConversationWorkspace() throws Exception {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
                 group = TestIds.next(),
@@ -1625,7 +1624,11 @@ class AgentChatServiceTest {
                     if (childPrompt(request)) {
                         boolean hasToolResult =
                                 request.messages().getLast() instanceof ModelMessage.ToolResponseMessage;
-                        return hasToolResult ? reply("子任务完成") : toolCall("read_file", "{\"path\":\"README.md\"}");
+                        return hasToolResult
+                                ? reply("子任务完成")
+                                : toolCall(
+                                        "write_file",
+                                        "{\"path\":\"README.md\",\"content\":\"note\"}");
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 ->
@@ -1634,33 +1637,25 @@ class AgentChatServiceTest {
                                                 "{\"instruction\":\"分析一\"}"),
                                         new ModelMessage.AssistantMessage.ToolCall("call-2", "start_subagent",
                                                 "{\"instruction\":\"分析二\"}"));
-                        case 2 -> toolCall("read_file", "{\"path\":\"README.md\"}");
+                        case 2 ->
+                                toolCall(
+                                        "write_file",
+                                        "{\"path\":\"README.md\",\"content\":\"note\"}");
                         default -> reply("已汇总两个子任务");
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity workspace = workspace(project);
-        AtomicInteger createCount = new AtomicInteger();
-        when(fixture.workspaces().defaultWorkspace(project))
-                .thenAnswer(ignored -> {
-                    createCount.incrementAndGet();
-                    return workspace;
-                });
+        WorkspaceEntity workspace = workspace(project, group);
+        when(fixture.workspaces().findByTopic(project, group)).thenReturn(java.util.Optional.empty());
+        when(fixture.workspaces().ensureForTopic(project, group)).thenReturn(workspace);
         when(fixture.workspaces().require(project, workspace.getId())).thenReturn(workspace);
-        when(fixture.sessions().acquire(any(), eq(project), eq(workspace.getId())))
-                .thenAnswer(invocation ->
-                        new SandboxSession(
-                                invocation.getArgument(0),
-                                workspace.getId(),
-                                java.util.UUID.randomUUID(),
-                                WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
+        when(fixture.codeAccess().writeFile(any(), anyString(), anyString()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
                     workspacesByRun.put(runId, invocation.getArgument(0));
                     codeCalls.countDown();
                     await(releaseCodeCalls);
-                    return qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found");
+                    return qg.qgent.harness.tool.ToolOutput.ok("Wrote README.md.");
                 });
 
         var future =
@@ -1671,7 +1666,6 @@ class AgentChatServiceTest {
             assertTrue(
                     codeCalls.await(5, TimeUnit.SECONDS),
                     "root and both children should reach the first code tool");
-            assertThat(createCount.get()).isEqualTo(1);
             assertThat(workspacesByRun)
                     .hasSize(3)
                     .allSatisfy((runId, workspaceId) ->
@@ -1681,8 +1675,9 @@ class AgentChatServiceTest {
         }
         future.get(5, TimeUnit.SECONDS);
 
-        assertThat(createCount.get()).isEqualTo(1);
-        verify(fixture.sessions()).acquire(fixture.root().getId(), project, workspace.getId());
+        verify(fixture.sessions()).acquireLease(fixture.root().getId(), project, workspace.getId());
+        verify(fixture.sessions(), org.mockito.Mockito.never())
+                .acquire(any(), any(), any());
         verify(fixture.sessions()).release(workspace.getId(), fixture.root().getId());
     }
 
@@ -1701,7 +1696,9 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
                         return request.messages().size() == 2
-                            ? toolCall("read_file", "{\"path\":\"child/README.md\"}")
+                            ? toolCall(
+                                    "write_file",
+                                    "{\"path\":\"child/README.md\",\"content\":\"child\"}")
                             : reply("子工作区分析结束");
                     }
                     return switch (rootCalls.incrementAndGet()) {
@@ -1713,29 +1710,25 @@ class AgentChatServiceTest {
                                                 "{\"instruction\":\"使用独立工作区\",\"workspaceId\":\""
                                                         + childWorkspaceId
                                                         + "\"}"));
-                        case 2 -> toolCall("read_file", "{\"path\":\"parent/README.md\"}");
+                        case 2 ->
+                                toolCall(
+                                        "write_file",
+                                        "{\"path\":\"parent/README.md\",\"content\":\"parent\"}");
                         default -> reply("两个工作区已分别完成");
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity rootWorkspace = workspace(project);
+        WorkspaceEntity rootWorkspace = workspace(project, group);
         rootWorkspace.setId(rootWorkspaceId);
-        WorkspaceEntity childWorkspace = workspace(project);
+        WorkspaceEntity childWorkspace = workspace(project, null);
         childWorkspace.setId(childWorkspaceId);
         when(fixture.workspaces().require(project, rootWorkspaceId)).thenReturn(rootWorkspace);
         when(fixture.workspaces().require(project, childWorkspaceId)).thenReturn(childWorkspace);
-        when(fixture.sessions().acquire(any(), eq(project), any()))
-                .thenAnswer(invocation ->
-                        new SandboxSession(
-                                invocation.getArgument(0),
-                                invocation.getArgument(2),
-                                java.util.UUID.randomUUID(),
-                                "workspaces/" + java.util.UUID.randomUUID()));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
+        when(fixture.codeAccess().writeFile(any(), anyString(), anyString()))
                 .thenAnswer(invocation -> {
                     Long runId = SandboxExecutionContext.currentAgentRunId();
                     locations.put(runId, new CodeLocation(invocation.getArgument(0), invocation.getArgument(1)));
-                    return qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found");
+                    return qg.qgent.harness.tool.ToolOutput.ok("Wrote file.");
                 });
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "分别处理两个工作区");
@@ -1744,8 +1737,10 @@ class AgentChatServiceTest {
         assertThat(locations.get(fixture.root().getId()))
                 .isEqualTo(new CodeLocation(rootWorkspaceId, "parent/README.md"));
         verify(fixture.runs()).startChild(any(), eq("使用独立工作区"), eq(childWorkspaceId));
-        verify(fixture.sessions()).acquire(fixture.root().getId(), project, rootWorkspaceId);
-        verify(fixture.sessions()).acquire(fixture.root().getId(), project, childWorkspaceId);
+        verify(fixture.sessions()).acquireLease(fixture.root().getId(), project, rootWorkspaceId);
+        verify(fixture.sessions()).acquireLease(fixture.root().getId(), project, childWorkspaceId);
+        verify(fixture.sessions(), org.mockito.Mockito.never())
+                .acquire(any(), any(), any());
         verify(fixture.sessions()).release(rootWorkspaceId, fixture.root().getId());
         verify(fixture.sessions()).release(childWorkspaceId, fixture.root().getId());
         verify(fixture.workspaces(), never()).create(any());
@@ -1759,11 +1754,13 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         WorkspaceRun run =
-                rootRunWaitingForChildThatUsesDefaultWorkspace(actor, project, group, message);
+                rootRunWaitingForChildThatUsesConversationWorkspace(actor, project, group, message);
 
         assertThat(run.childCalls().get()).isEqualTo(2);
         verify(run.fixture().sessions())
-                .acquire(run.fixture().root().getId(), project, run.workspace().getId());
+                .acquireLease(run.fixture().root().getId(), project, run.workspace().getId());
+        verify(run.fixture().sessions(), org.mockito.Mockito.never())
+                .acquire(any(), any(), any());
         verify(run.fixture().sessions(), org.mockito.Mockito.times(1))
                 .release(run.workspace().getId(), run.fixture().root().getId());
     }
@@ -1775,7 +1772,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         WorkspaceRun run =
-                rootRunWaitingForChildThatUsesDefaultWorkspace(actor, project, group, message);
+                rootRunWaitingForChildThatUsesConversationWorkspace(actor, project, group, message);
 
         assertThat(run.fixture().root().getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         verify(run.fixture().sessions())
@@ -2221,8 +2218,8 @@ class AgentChatServiceTest {
                 .requestChildCancellation(fixture.root().getId(), childRunId.get());
     }
 
-    /** 根运行派发一个使用默认 Workspace 的子运行，等它结束再回复；两者都不失败。 */
-    private WorkspaceRun rootRunWaitingForChildThatUsesDefaultWorkspace(
+    /** 根运行派发一个使用会话 Workspace 的子运行，等它结束再回复；两者都不失败。 */
+    private WorkspaceRun rootRunWaitingForChildThatUsesConversationWorkspace(
             Long actor, Long project, Long group, Long message) throws Exception {
         ModelClient model = model();
         AtomicInteger rootCalls = new AtomicInteger(), childCalls = new AtomicInteger();
@@ -2232,12 +2229,17 @@ class AgentChatServiceTest {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
                         return childCalls.incrementAndGet() == 1
-                                ? toolCall("read_file", "{\"path\":\"README.md\"}")
+                                ? toolCall(
+                                        "write_file",
+                                        "{\"path\":\"README.md\",\"content\":\"child\"}")
                                 : reply("子任务完成");
                     }
                     return switch (rootCalls.incrementAndGet()) {
                         case 1 -> toolCall("start_subagent", "{\"instruction\":\"分析代码\"}");
-                        case 2 -> toolCall("read_file", "{\"path\":\"README.md\"}");
+                        case 2 ->
+                                toolCall(
+                                        "write_file",
+                                        "{\"path\":\"README.md\",\"content\":\"root\"}");
                         case 3 ->
                                 toolCall(
                                         "wait_subagent",
@@ -2248,18 +2250,12 @@ class AgentChatServiceTest {
                     };
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        WorkspaceEntity workspace = workspace(project);
-        when(fixture.workspaces().defaultWorkspace(project)).thenReturn(workspace);
+        WorkspaceEntity workspace = workspace(project, group);
+        when(fixture.workspaces().findByTopic(project, group)).thenReturn(java.util.Optional.empty());
+        when(fixture.workspaces().ensureForTopic(project, group)).thenReturn(workspace);
         when(fixture.workspaces().require(project, workspace.getId())).thenReturn(workspace);
-        when(fixture.sessions().acquire(any(), eq(project), eq(workspace.getId())))
-                .thenAnswer(invocation ->
-                        new SandboxSession(
-                                invocation.getArgument(0),
-                                workspace.getId(),
-                                java.util.UUID.randomUUID(),
-                                WorkspaceService.storageKey(workspace)));
-        when(fixture.codeAccess().readFile(any(), anyString(), anyInt(), anyInt(), anyInt()))
-                .thenReturn(qg.qgent.harness.tool.ToolOutput.error("TOOL_PATH_INVALID", "File not found"));
+        when(fixture.codeAccess().writeFile(any(), anyString(), anyString()))
+                .thenReturn(qg.qgent.harness.tool.ToolOutput.ok("Wrote README.md."));
         org.mockito.Mockito.doAnswer(
                         invocation -> {
                             AgentRunEntity child =
@@ -3044,11 +3040,11 @@ class AgentChatServiceTest {
         };
     }
 
-    private WorkspaceEntity workspace(Long projectId) {
+    private WorkspaceEntity workspace(Long projectId, Long topicId) {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(TestIds.next());
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
+        workspace.setTopicId(topicId);
         return workspace;
     }
 

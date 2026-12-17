@@ -691,8 +691,8 @@ class EvalIsolatedMysqlTest {
         WorkspaceService workspaceService = mock(WorkspaceService.class);
         WorkspaceEntity ws = new WorkspaceEntity();
         ws.setId(1L);
-        ws.setIsDefault(true);
-        when(workspaceService.defaultWorkspace(anyLong())).thenReturn(ws);
+        ws.setTopicId(10L);
+        when(workspaceService.ensureForTopic(anyLong(), anyLong())).thenReturn(ws);
 
         ProjectDirectoryService directoryService = mock(ProjectDirectoryService.class);
         when(directoryService.workspace(anyLong(), anyString()))

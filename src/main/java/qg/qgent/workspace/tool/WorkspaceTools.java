@@ -28,16 +28,18 @@ import java.util.List;
 public final class WorkspaceTools {
     private final Long actor;
     private final Long projectId;
+    private final Long topicId;
     private final WorkspaceService workspaces;
     private final WorkspaceRepositoryService repositories;
     private final SandboxCommands commands;
     private final WorkSession session;
 
-    public WorkspaceTools(Long actor, Long projectId, WorkspaceService workspaces,
+    public WorkspaceTools(Long actor, Long projectId, Long topicId, WorkspaceService workspaces,
                           WorkspaceRepositoryService repositories, SandboxCommands commands,
                           WorkSession session) {
         this.actor = actor;
         this.projectId = projectId;
+        this.topicId = topicId;
         this.workspaces = workspaces;
         this.repositories = repositories;
         this.commands = commands;
@@ -48,14 +50,14 @@ public final class WorkspaceTools {
     @Tool(
         name = "list_workspaces",
         description =
-            "List project workspaces with default/selected state and prepared repositories "
+            "List project workspaces with conversation/selected state and prepared repositories "
                 + "(path, branch, short HEAD, status); does not start a sandbox.")
     public ToolOutput listWorkspaces() {
         Long current = session.workspaceId();
         List<WorkspaceEntity> all = workspaces.list(projectId);
         StringBuilder out = new StringBuilder();
         out.append("Current workspace: ")
-            .append(current == null ? "none (default will be used on demand)" : current);
+            .append(current == null ? "none (will be created for this conversation on demand)" : current);
         if (all.isEmpty()) {
             out.append("\nWorkspaces: none");
             return ToolOutput.ok(out.toString());
@@ -63,7 +65,7 @@ public final class WorkspaceTools {
         for (WorkspaceEntity workspace : all) {
             out.append("\n- Workspace ").append(workspace.getId());
             List<String> flags = new ArrayList<>(2);
-            if (Boolean.TRUE.equals(workspace.getIsDefault())) flags.add("default");
+            if (topicId != null && topicId.equals(workspace.getTopicId())) flags.add("conversation");
             if (workspace.getId().equals(current)) flags.add("selected");
             if (!flags.isEmpty()) {
                 out.append(" (").append(String.join(", ", flags)).append(')');
@@ -86,13 +88,13 @@ public final class WorkspaceTools {
         description =
             "Prepare imported repository worktrees in the current or specified workspace, or pass "
                 + "create=true with instruction to create and switch to a new isolated workspace "
-                + "when explicitly requested. Omits base to use the default workspace repo HEAD or "
-                + "remote default branch. Reuses existing worktrees without resetting changes; fails "
+                + "when explicitly requested. Omits base to use the remote default branch. "
+                + "Reuses existing worktrees without resetting changes; fails "
                 + "without overwriting on branch conflict. Never commits, pushes, or creates PRs.")
     public ToolOutput prepareWorkspace(
         @ToolParam(
             description =
-                "Existing workspace ID; omit to use current or default workspace (cannot combine with create=true)",
+                "Existing workspace ID; omit to use current or conversation workspace (cannot combine with create=true)",
             required = false)
             String workspaceId,
         @ToolParam(
@@ -177,8 +179,8 @@ public final class WorkspaceTools {
             repositories.list(projectId, workspace);
         StringBuilder out = new StringBuilder();
         out.append("Selected workspace ").append(workspace.getId());
-        if (Boolean.TRUE.equals(workspace.getIsDefault())) {
-            out.append(" (default)");
+        if (topicId != null && topicId.equals(workspace.getTopicId())) {
+            out.append(" (conversation)");
         }
         out.append('.');
         List<WorkspaceRepositoryService.RepositoryView> ready =
@@ -216,7 +218,9 @@ public final class WorkspaceTools {
             return requireWorkspace(requiredResourceId(workspaceId));
         }
         Long selected = session.workspaceId();
-        return selected == null ? workspaces.defaultWorkspace(projectId) : requireWorkspace(selected);
+        return selected == null
+            ? workspaces.ensureForTopic(projectId, topicId)
+            : requireWorkspace(selected);
     }
 
     private WorkspaceEntity requireWorkspace(Long id) {
@@ -359,7 +363,7 @@ public final class WorkspaceTools {
         @ToolParam(description = "Imported repository ID as a decimal string, e.g. \"42\"")
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String providerRepositoryId,
-        @ToolParam(description = "Base commit or branch; omit to use default workspace HEAD or remote default branch", required = false)
+        @ToolParam(description = "Base commit or branch; omit to use the remote default branch", required = false)
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String base,
         @ToolParam(description = "Target branch to check out; omit to generate a workspace branch", required = false)

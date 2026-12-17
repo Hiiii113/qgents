@@ -32,8 +32,6 @@ class ProjectServiceTest {
     private final TeamMapper teams = mock(TeamMapper.class);
     private final TeamMemberMapper teamMembers = mock(TeamMemberMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
-    private final qg.qgent.workspace.service.WorkspaceService workspaces =
-            mock(qg.qgent.workspace.service.WorkspaceService.class);
     private final AvatarStorageService avatarStorage = mock(AvatarStorageService.class);
     private final AgentService agents = mock(AgentService.class);
     private final ProjectService service =
@@ -46,7 +44,6 @@ class ProjectServiceTest {
                     mock(ApplicationEventPublisher.class),
                     mock(NotificationService.class),
                     mock(EventService.class),
-                    workspaces,
                     avatarStorage,
                     agents);
 
@@ -157,7 +154,6 @@ class ProjectServiceTest {
                         events,
                         mock(NotificationService.class),
                         mock(EventService.class),
-                        mock(qg.qgent.workspace.service.WorkspaceService.class),
                         mock(AvatarStorageService.class),
                         mock(qg.qgent.agent.service.AgentService.class));
         var request = new ProjectCreateRequest();
@@ -252,7 +248,6 @@ class ProjectServiceTest {
                         mock(ApplicationEventPublisher.class),
                         mock(NotificationService.class),
                         mock(EventService.class),
-                        workspaces,
                         avatarStorage,
                         mock(qg.qgent.agent.service.AgentService.class));
 

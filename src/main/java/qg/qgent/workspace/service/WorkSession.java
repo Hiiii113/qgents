@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 单个 Agent 对话的工作区会话：记录当前 Workspace，并按需准备沙箱环境。
+ * 单个 Agent 对话的工作区会话：记录当前 Workspace，并按需取得写租约或准备沙箱环境。
  * <p>
- * 工具只通过这个接口使用工作区；沙箱懒启动、取消拦截与跨子 Agent 复用由 Harness 实现（WorkspaceSession）。
+ * 工具只通过这个接口使用工作区；写租约、沙箱懒启动、取消拦截与跨子 Agent 复用由 Harness 实现（WorkspaceSession）。
  */
 public interface WorkSession {
 
@@ -16,7 +16,13 @@ public interface WorkSession {
     Long workspaceId();
 
     /**
-     * 用当前选择准备代码环境；未选择时使用项目默认 Workspace。
+     * 解析当前可只读访问的 Workspace；不存在时返回 null，
+     * 不创建记录、目录、写租约或沙箱。
+     */
+    Long readableWorkspaceId();
+
+    /**
+     * 用当前选择准备代码环境；未选择时沿用或懒创建当前会话自己的 Workspace。
      */
     Long ensure();
 
@@ -24,6 +30,11 @@ public interface WorkSession {
      * 准备指定 Workspace 的代码环境，不改变当前选择。
      */
     Long ensure(Long workspaceId);
+
+    /**
+     * 为当前工作区取得独占写租约，但不启动沙箱容器。
+     */
+    Long ensureLease();
 
     /**
      * 切换当前选择。

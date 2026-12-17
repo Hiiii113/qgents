@@ -787,7 +787,7 @@ public class EvalRunner {
         Path codingRepoDir = null;
         String baseSha = null;
         if (state != null && state.getCodingRepo() != null) {
-            WorkspaceEntity ws = workspaceService.defaultWorkspace(projectId);
+            WorkspaceEntity ws = workspaceService.ensureForTopic(projectId, defaultTopicId);
             Path wsDir = directoryService.workspace(projectId, WorkspaceService.directoryName(ws));
             codingRepoDir = wsDir.resolve(state.getCodingRepo().getTargetDir());
             baseSha =

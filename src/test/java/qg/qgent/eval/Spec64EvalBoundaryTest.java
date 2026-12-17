@@ -23,6 +23,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +75,7 @@ import qg.qgent.sandbox.execution.entity.ExecutionStatus;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.execution.output.CommandOutput;
@@ -93,6 +95,7 @@ import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.support.TestPlans;
 import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
 import qg.qgent.workspace.service.WorkspaceService;
 
@@ -137,7 +140,7 @@ class Spec64EvalBoundaryTest {
                 List.of(
                     new ContextMessage(1L, "TEXT", "USER", "1", "之前暂定周三 20:00，负责人小李。", null, null, null, null),
                     new ContextMessage(2L, "TEXT", "USER", "1", "最新确认：本周上线窗口改到周四 22:00，负责人老王。", null, null, null, null)));
-        when(env.workspaces.findDefault(env.projectId)).thenReturn(Optional.empty());
+        when(env.workspaces.findByTopic(env.projectId, env.topicId)).thenReturn(Optional.empty());
 
         AgentChatService.Outcome outcome =
             env.service.runTask(env.evalTask(false), recallCase.getInstruction());
@@ -146,8 +149,8 @@ class Spec64EvalBoundaryTest {
         assertThat(requests).hasSize(1);
         // ADR-0004: 评测走 runTask，绝不向聊天投递任何回复。
         verifyNoInteractions(env.messages);
-        // #66: 普通问答不得创建默认工作区，也不得启动任何沙箱会话。
-        verify(env.workspaces, never()).defaultWorkspace(anyLong());
+        // #66: 普通问答不得创建会话工作区，也不得启动任何沙箱会话。
+        verify(env.workspaces, never()).ensureForTopic(anyLong(), anyLong());
         verify(env.workspaces, never()).create(anyLong());
         verifyNoInteractions(env.sessions);
 
@@ -609,10 +612,9 @@ class Spec64EvalBoundaryTest {
         });
 
         HarnessEnv env = new HarnessEnv(model, Map.of(101L, ws1Root, 202L, ws2Root), null, null);
-        WorkspaceEntity ws1 = workspaceEntity(101L, env.projectId, true);
-        WorkspaceEntity ws2 = workspaceEntity(202L, env.projectId, false);
-        when(env.workspaces.findDefault(env.projectId)).thenReturn(Optional.of(ws1));
-        when(env.workspaces.defaultWorkspace(env.projectId)).thenReturn(ws1);
+        WorkspaceEntity ws1 = workspaceEntity(101L, env.projectId, env.topicId);
+        WorkspaceEntity ws2 = workspaceEntity(202L, env.projectId, null);
+        when(env.workspaces.findByTopic(env.projectId, env.topicId)).thenReturn(Optional.of(ws1));
         when(env.workspaces.list(env.projectId)).thenReturn(List.of(ws1, ws2));
         when(env.workspaces.require(env.projectId, 101L)).thenReturn(ws1);
         when(env.workspaces.require(env.projectId, 202L)).thenReturn(ws2);
@@ -795,13 +797,22 @@ class Spec64EvalBoundaryTest {
 
             WorkspacePathResolver pathResolver = mock(WorkspacePathResolver.class);
             Map<Long, Path> roots = workspaceRoots == null ? Map.of() : workspaceRoots;
+            Map<Long, WorkspaceEntity> workspaceEntities = new HashMap<>();
+            WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
             if (!roots.isEmpty()) {
-                Long defaultWsId = roots.keySet().stream().sorted(Comparator.naturalOrder()).findFirst().orElseThrow();
-                WorkspaceEntity defaultWs = workspaceEntity(defaultWsId, projectId, true);
-                when(workspaces.findDefault(projectId)).thenReturn(Optional.of(defaultWs));
-                when(workspaces.defaultWorkspace(projectId)).thenReturn(defaultWs);
-                when(workspaces.list(projectId)).thenReturn(List.of(defaultWs));
-                when(workspaces.require(projectId, defaultWsId)).thenReturn(defaultWs);
+                Long conversationWsId = roots.keySet().stream().sorted(Comparator.naturalOrder()).findFirst().orElseThrow();
+                WorkspaceEntity conversationWs = workspaceEntity(conversationWsId, projectId, topicId);
+                for (Long id : roots.keySet()) {
+                    workspaceEntities.put(
+                        id,
+                        workspaceEntity(id, projectId, id.equals(conversationWsId) ? topicId : null));
+                }
+                when(workspaceMapper.selectById(anyLong()))
+                    .thenAnswer(inv -> workspaceEntities.get(inv.getArgument(0, Long.class)));
+                when(workspaces.findByTopic(projectId, topicId)).thenReturn(Optional.of(conversationWs));
+                when(workspaces.ensureForTopic(projectId, topicId)).thenReturn(conversationWs);
+                when(workspaces.list(projectId)).thenReturn(List.of(conversationWs));
+                when(workspaces.require(projectId, conversationWsId)).thenReturn(conversationWs);
                 when(sessions.require(anyLong()))
                     .thenAnswer(inv -> {
                         Long wsId = inv.getArgument(0);
@@ -814,22 +825,31 @@ class Spec64EvalBoundaryTest {
                         return new SandboxSession(runId, wsId, UUID.nameUUIDFromBytes(("sb-" + wsId).getBytes(StandardCharsets.UTF_8)), "key-" + wsId);
                     });
                 when(pathResolver.resolveLocal(any()))
-                    .thenAnswer(inv -> {
-                        String key = inv.getArgument(0);
-                        long wsId = Long.parseLong(key.substring("key-".length()));
-                        return roots.get(wsId);
-                    });
+                    .thenAnswer(
+                        inv ->
+                            roots.get(
+                                Long.parseLong(
+                                    inv.<String>getArgument(0)
+                                        .substring(inv.<String>getArgument(0).lastIndexOf('/') + 1))));
+                when(pathResolver.resolveLocalPath(any()))
+                    .thenAnswer(
+                        inv ->
+                            roots.get(
+                                Long.parseLong(
+                                    inv.<String>getArgument(0)
+                                        .substring(inv.<String>getArgument(0).lastIndexOf('/') + 1))));
             }
 
             RepositoryFileResolver fileResolver = new RepositoryFileResolver();
             SandboxProperties props = new SandboxProperties();
             SandboxFiles sandboxFiles =
                 new SandboxFiles(
-                    sessions,
                     pathResolver,
+                    workspaceMapper,
                     new FileReadTool(fileResolver),
                     new FileWriteTool(fileResolver, props),
-                    new FileEditTool(fileResolver, props));
+                    new FileEditTool(fileResolver, props),
+                    new FileSearchTool(fileResolver));
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {
@@ -1033,11 +1053,11 @@ class Spec64EvalBoundaryTest {
             .orElseThrow();
     }
 
-    private static WorkspaceEntity workspaceEntity(Long id, Long projectId, boolean isDefault) {
+    private static WorkspaceEntity workspaceEntity(Long id, Long projectId, Long topicId) {
         WorkspaceEntity ws = new WorkspaceEntity();
         ws.setId(id);
         ws.setProjectId(projectId);
-        ws.setIsDefault(isDefault);
+        ws.setTopicId(topicId);
         return ws;
     }
 

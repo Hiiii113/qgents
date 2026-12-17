@@ -96,6 +96,7 @@ import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
@@ -226,7 +227,7 @@ class AgentToolLogMysqlIntegrationTest {
 
         ProjectDirectoryService directories = new ProjectDirectoryService(tempRoot.toString(), tempRoot.toString());
         WorkspacePathResolver paths = new WorkspacePathResolver(directories);
-        Path workspaceDir = paths.resolveLocal(projectId + "/workspaces/default");
+        Path workspaceDir = paths.resolveLocal(projectId + "/workspaces/" + workspaceId);
         Files.createDirectories(workspaceDir);
         Files.writeString(workspaceDir.resolve("notes.txt"), "hello world\n", StandardCharsets.UTF_8);
         Files.writeString(workspaceDir.resolve("extra.txt"), "extra content\n", StandardCharsets.UTF_8);
@@ -288,7 +289,7 @@ class AgentToolLogMysqlIntegrationTest {
                 new SandboxAllocation(
                         UUID.randomUUID(),
                         workspaceId,
-                        projectId + "/workspaces/default",
+                        projectId + "/workspaces/" + workspaceId,
                         "test",
                         "READY",
                         "TEST",
@@ -299,7 +300,7 @@ class AgentToolLogMysqlIntegrationTest {
                         Duration.ofSeconds(600),
                         null);
         when(sandboxes.findAllocation(allocation.getId())).thenReturn(allocation);
-        when(sandboxes.create(any(), anyLong(), eq(projectId + "/workspaces/default"), any()))
+        when(sandboxes.create(any(), anyLong(), eq(projectId + "/workspaces/" + workspaceId), any()))
                 .thenReturn(allocation);
 
         CommandExecutionService commandExecutions =
@@ -318,7 +319,7 @@ class AgentToolLogMysqlIntegrationTest {
         WorkspaceEntity ws = new WorkspaceEntity();
         ws.setId(workspaceId);
         ws.setProjectId(projectId);
-        ws.setIsDefault(true);
+        ws.setTopicId(topicId);
         when(workspaceMapper.selectById(workspaceId)).thenReturn(ws);
 
         SandboxSessionManager sessions =
@@ -327,14 +328,16 @@ class AgentToolLogMysqlIntegrationTest {
         RepositoryFileResolver fileResolver = new RepositoryFileResolver();
         SandboxFiles sandboxFiles =
                 new SandboxFiles(
-                        sessions,
                         paths,
+                        workspaceMapper,
                         new FileReadTool(fileResolver),
                         new FileWriteTool(fileResolver, sandboxProps),
-                        new FileEditTool(fileResolver, sandboxProps));
+                        new FileEditTool(fileResolver, sandboxProps),
+                        new FileSearchTool(fileResolver));
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
-        when(workspaces.defaultWorkspace(projectId)).thenReturn(ws);
+        when(workspaces.findByTopic(projectId, topicId)).thenReturn(java.util.Optional.of(ws));
+        when(workspaces.ensureForTopic(projectId, topicId)).thenReturn(ws);
         when(workspaces.require(projectId, workspaceId)).thenReturn(ws);
 
         AgentService agents = mock(AgentService.class);

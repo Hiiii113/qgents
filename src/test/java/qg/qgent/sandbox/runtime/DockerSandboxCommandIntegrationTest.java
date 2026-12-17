@@ -306,7 +306,7 @@ class DockerSandboxCommandIntegrationTest {
     private Harness startHarness(String tmpMountOverride) throws Exception {
         Long projectId = TestIds.next();
         Long workspaceId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/" + workspaceId;
         var directories = new ProjectDirectoryService(root.toString(), root.toString());
         var paths = new WorkspacePathResolver(directories);
         Path localWorkspace = paths.resolveLocal(storageKey);
@@ -384,7 +384,6 @@ class DockerSandboxCommandIntegrationTest {
         WorkspaceEntity entity = new WorkspaceEntity();
         entity.setId(workspaceId);
         entity.setProjectId(projectId);
-        entity.setIsDefault(true);
         when(workspaceMapper.selectById(workspaceId)).thenReturn(entity);
 
         SandboxSessionManager sessions =
@@ -394,6 +393,11 @@ class DockerSandboxCommandIntegrationTest {
             new WorkSession() {
                 @Override
                 public Long workspaceId() {
+                    return workspaceId;
+                }
+
+                @Override
+                public Long readableWorkspaceId() {
                     return workspaceId;
                 }
 
@@ -408,12 +412,18 @@ class DockerSandboxCommandIntegrationTest {
                 }
 
                 @Override
+                public Long ensureLease() {
+                    sessions.acquireLease(1L, projectId, workspaceId);
+                    return workspaceId;
+                }
+
+                @Override
                 public void select(Long id) {
                     throw new UnsupportedOperationException();
                 }
             };
         session.ensure();
-        WorkspaceTools tools = new WorkspaceTools(1L, projectId, null, null, commands, session);
+        WorkspaceTools tools = new WorkspaceTools(1L, projectId, workspaceId, null, null, commands, session);
         return new Harness(workspaceId, localWorkspace, commands, tools, rows, logs);
     }
 

@@ -316,7 +316,7 @@ public class WorkspaceRepositoryService {
     }
 
     /**
-     * 基线优先级：显式指定 > 默认 Workspace 当前 HEAD > 远端默认分支。
+     * 基线优先级：显式指定 > 远端默认分支。
      */
     private String resolveBase(
         Long sandboxWorkspaceId,
@@ -337,13 +337,6 @@ public class WorkspaceRepositoryService {
             }
             if (reference == null) throw new PreparationFailure("指定的基线不存在：" + base);
             return reference;
-        }
-        Worktree defaultWorktree =
-            inspect(
-                projectId,
-                directories.worktreePath(projectId, "default", providerRepositoryId));
-        if (READY.equals(defaultWorktree.state()) && defaultWorktree.head() != null) {
-            return defaultWorktree.head();
         }
         if (remote.getDefaultBranch() == null || remote.getDefaultBranch().isBlank()) {
             throw new PreparationFailure("仓库没有默认分支信息，请明确指定基线");
@@ -521,9 +514,7 @@ public class WorkspaceRepositoryService {
     }
 
     private String generatedBranch(WorkspaceEntity workspace, Long providerRepositoryId) {
-        return Boolean.TRUE.equals(workspace.getIsDefault())
-            ? "qgents/default-repo-" + providerRepositoryId
-            : "qgents/ws-" + workspace.getId() + "-repo-" + providerRepositoryId;
+        return "qgents/ws-" + workspace.getId() + "-repo-" + providerRepositoryId;
     }
 
     private String containerGit(Long projectId, Long providerRepositoryId) {

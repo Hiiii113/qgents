@@ -24,7 +24,6 @@ import qg.qgent.team.entity.TeamMemberEntity;
 import qg.qgent.team.mapper.TeamMapper;
 import qg.qgent.team.mapper.TeamMemberMapper;
 import qg.qgent.user.dto.AvatarConfirmResponse;
-import qg.qgent.workspace.service.WorkspaceService;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,7 +40,6 @@ public class ProjectService {
     private final ApplicationEventPublisher eventPublisher;
     private final NotificationService notificationService;
     private final EventService eventService;
-    private final WorkspaceService workspaceService;
     private final AvatarStorageService avatarStorage;
     private final AgentService agentService;
 
@@ -59,8 +57,6 @@ public class ProjectService {
         project.setDescription(request.getDescription());
         project.setStatus("ACTIVE");
         projectMapper.insert(project);
-        // 默认 Workspace 与项目同一事务登记；物理目录和沙箱仍按需建立。
-        workspaceService.defaultWorkspace(project.getId());
         // 每个项目拥有自己的默认 Agent；默认 Topic在同一事务里把它加为成员。
         agentService.createDefaultAgent(project.getId());
 

@@ -203,17 +203,16 @@ class AgentStreamServiceTest {
         assertThat(initial.getPlanTotalCount()).isZero();
         assertThat(initial.getActivity()).isEqualTo("正在工作");
 
-        // 选用默认工作区后才出现工作区信息。
-        WorkspaceEntity defaultWs = new WorkspaceEntity();
-        defaultWs.setId(TestIds.next());
-        defaultWs.setProjectId(root.getProjectId());
-        defaultWs.setIsDefault(true);
-        service.workspaceChanged(root.getId(), defaultWs);
+        // 使用会话工作区后才出现工作区信息。
+        WorkspaceEntity conversationWs = new WorkspaceEntity();
+        conversationWs.setId(TestIds.next());
+        conversationWs.setProjectId(root.getProjectId());
+        conversationWs.setTopicId(root.getTopicId());
+        service.workspaceChanged(root.getId(), conversationWs);
         assertThat(recent(root, root.getCreatedBy()).getWorkspace())
             .satisfies(ws -> {
-                assertThat(ws.workspaceId()).isEqualTo(defaultWs.getId().toString());
-                assertThat(ws.name()).isEqualTo("默认工作区");
-                assertThat(ws.isDefault()).isTrue();
+                assertThat(ws.workspaceId()).isEqualTo(conversationWs.getId().toString());
+                assertThat(ws.name()).isEqualTo("工作区 #" + conversationWs.getId());
             });
 
         // 调用 update_plan 后才标记本轮采用计划并输出进度和当前步骤。
@@ -275,7 +274,6 @@ class AgentStreamServiceTest {
         WorkspaceEntity ws = new WorkspaceEntity();
         ws.setId(workspaceId);
         ws.setProjectId(root.getProjectId());
-        ws.setIsDefault(false);
         when(workspaces.selectBatchIds(any())).thenReturn(List.of(ws));
         when(runs.selectRecentRoots(root.getProjectId(), root.getTopicId(), true, 20))
             .thenReturn(List.of(root));

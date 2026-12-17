@@ -35,6 +35,8 @@ final class ToolStepSummary {
         }
         return switch (name) {
             case "read_file" -> withFileTarget("读取文件", rawInput);
+            case "find_files" -> "查找文件";
+            case "grep_search" -> "搜索代码";
             case "write_file" -> withFileTarget("写入文件", rawInput);
             case "edit_file" -> withFileTarget("编辑文件", rawInput);
             case "run_command" -> withCommandExecutable(rawInput);

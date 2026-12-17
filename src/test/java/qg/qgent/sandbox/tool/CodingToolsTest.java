@@ -10,7 +10,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -25,17 +24,20 @@ import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.*;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 import qg.qgent.sandbox.service.*;
+import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkSession;
 
 /** 从文件工具公共入口验证真实文件读写，不依赖沙箱进程。 */
 class CodingToolsTest {
     private static final Pattern CONTINUE_PATTERN =
         Pattern.compile("Continue with startLine=(\\d+)(?:, byteOffset=(\\d+))?\\.");
+    private static final long PROJECT_ID = 7L;
 
     @TempDir Path root;
-    private final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
-    private final UUID sandboxId = UUID.randomUUID();
     private final ObjectMapper json = new ObjectMapper();
+    private final WorkspaceMapper workspaces = mock(WorkspaceMapper.class);
+    private WorkSession session;
     private SandboxFiles files;
     private WorkspacePathResolver paths;
     private Path workspace;
@@ -47,23 +49,38 @@ class CodingToolsTest {
         var properties = new SandboxProperties();
         files =
             new SandboxFiles(
-                sessions,
                 paths,
+                workspaces,
                 new FileReadTool(resolver),
                 new FileWriteTool(resolver, properties),
-                new FileEditTool(resolver, properties));
+                new FileEditTool(resolver, properties),
+                new FileSearchTool(resolver));
         workspace = workspace(1L);
+        session = session(1L);
     }
 
     private Path workspace(Long id) {
-        String key = id + "/workspaces/default";
-        when(sessions.require(id)).thenReturn(new SandboxSession(2L, id, sandboxId, key));
-        return paths.resolveLocal(key);
+        registerWorkspace(id);
+        return paths.resolveLocal(PROJECT_ID + "/workspaces/" + id);
+    }
+
+    private WorkspaceEntity registerWorkspace(Long id) {
+        WorkspaceEntity entity = new WorkspaceEntity();
+        entity.setId(id);
+        entity.setProjectId(PROJECT_ID);
+        when(workspaces.selectById(id)).thenReturn(entity);
+        return entity;
+    }
+
+    private WorkSession session(Long id) {
+        var workSession = mock(WorkSession.class);
+        when(workSession.workspaceId()).thenReturn(id);
+        when(workSession.readableWorkspaceId()).thenReturn(id);
+        when(workSession.ensureLease()).thenReturn(id);
+        return workSession;
     }
 
     private CodingTools tools() {
-        var session = mock(WorkSession.class);
-        when(session.ensure()).thenReturn(1L);
         return new CodingTools(session, files);
     }
 
@@ -83,13 +100,15 @@ class CodingToolsTest {
         registry.register(tools());
         assertThat(registry.callbacks())
             .extracting(ToolCallback::name)
-            .containsExactlyInAnyOrder("read_file", "write_file", "edit_file");
+            .containsExactlyInAnyOrder(
+                "read_file", "find_files", "grep_search", "write_file", "edit_file");
+        var parallelTools = java.util.Set.of("read_file", "find_files", "grep_search");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
             assertThat(callback.description()).doesNotContainPattern("[\\u4e00-\\u9fff]");
             assertThat(callback.inputSchema())
                 .doesNotContain("expectedHash", "sha256", "replaceAll")
                 .doesNotContainPattern("[\\u4e00-\\u9fff]");
-            assertThat(callback.parallel("{}")).isEqualTo(callback.name().equals("read_file"));
+            assertThat(callback.parallel("{}")).isEqualTo(parallelTools.contains(callback.name()));
         });
         assertThat(
             registry.callbacks().stream()
@@ -126,6 +145,34 @@ class CodingToolsTest {
         assertThat(itemSchema.get("properties").has("oldText")).isTrue();
         assertThat(itemSchema.get("properties").has("newText")).isTrue();
         assertThat(itemSchema.get("properties").has("replaceAll")).isFalse();
+
+        JsonNode findSchema =
+            json.readTree(
+                registry.callbacks().stream()
+                    .filter(c -> c.name().equals("find_files"))
+                    .findFirst()
+                    .orElseThrow()
+                    .inputSchema());
+        assertThat(findSchema.get("required"))
+            .extracting(JsonNode::asText)
+            .containsExactly("glob");
+        assertThat(findSchema.get("properties").has("path")).isTrue();
+        assertThat(findSchema.get("properties").has("limit")).isTrue();
+
+        JsonNode grepSchema =
+            json.readTree(
+                registry.callbacks().stream()
+                    .filter(c -> c.name().equals("grep_search"))
+                    .findFirst()
+                    .orElseThrow()
+                    .inputSchema());
+        assertThat(grepSchema.get("required"))
+            .extracting(JsonNode::asText)
+            .containsExactly("pattern");
+        for (String parameter :
+            List.of("fixedStrings", "path", "glob", "ignoreCase", "mode", "contextLines")) {
+            assertThat(grepSchema.get("properties").has(parameter)).isTrue();
+        }
     }
 
     @Test
@@ -554,7 +601,7 @@ class CodingToolsTest {
             .hasMessageContaining("edits[0]");
 
         assertThat(Files.readString(file)).isEqualTo("old old\n");
-        verifyNoInteractions(sessions);
+        verify(session, never()).ensureLease();
     }
 
     @Test
@@ -564,7 +611,9 @@ class CodingToolsTest {
         Files.writeString(other.resolve("x"), "other");
         var selected = new AtomicReference<>(1L);
         var session = mock(WorkSession.class);
-        when(session.ensure()).thenAnswer(invocation -> selected.get());
+        when(session.workspaceId()).thenAnswer(invocation -> selected.get());
+        when(session.readableWorkspaceId()).thenAnswer(invocation -> selected.get());
+        when(session.ensureLease()).thenAnswer(invocation -> selected.get());
         var tools = new CodingTools(session, files);
 
         assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("first");
@@ -581,23 +630,62 @@ class CodingToolsTest {
     }
 
     @Test
-    void unavailableSandboxFailsMutationsAndRethrowsForReads() throws Exception {
+    void fileOperationsDoNotDependOnSandboxSession() throws Exception {
         Files.writeString(workspace.resolve("x"), "old");
+        when(session.ensure()).thenThrow(new IllegalStateException("Sandbox unavailable"));
         var tools = tools();
-        when(sessions.require(1L)).thenThrow(new IllegalStateException("Sandbox unavailable"));
 
         ToolOutput edit = tools.editFile("x", List.of(new CodingTools.EditSpec("old", "new")));
-        assertThat(edit.isFailed()).isTrue();
-        assertThat(edit.errorCode()).isEqualTo("TOOL_FAILED");
+        assertThat(edit.isOk()).isTrue();
 
         ToolOutput write = tools.writeFile("y", "new");
-        assertThat(write.isFailed()).isTrue();
-        assertThat(write.errorCode()).isEqualTo("TOOL_FAILED");
+        assertThat(write.isOk()).isTrue();
 
-        assertThatThrownBy(() -> tools.readFile("x", null, null, null))
-            .hasMessageContaining("Sandbox unavailable");
-        assertThat(workspace.resolve("x")).hasContent("old");
-        assertThat(workspace.resolve("y")).doesNotExist();
+        assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("new");
+        assertThat(tools.findFiles("*", null, null).text()).contains("x", "y");
+        assertThat(tools.grepSearch("new", null, null, null, null, null, null).text())
+            .contains("x:1:new");
+        assertThat(workspace.resolve("x")).hasContent("new");
+        assertThat(workspace.resolve("y")).hasContent("new");
+        verify(session, times(2)).ensureLease();
+        verify(session, never()).ensure();
+    }
+
+    @Test
+    void missingWorkspaceDirectoryIsNotCreatedByReadsOrSearches() {
+        long missingId = 42L;
+        registerWorkspace(missingId);
+        Path missing = paths.resolveLocalPath(PROJECT_ID + "/workspaces/" + missingId);
+        var missingSession = session(missingId);
+        var tools = new CodingTools(missingSession, files);
+
+        assertThat(tools.readFile("README.md", null, null, null).errorCode())
+            .isEqualTo("TOOL_PATH_INVALID");
+        assertThat(tools.findFiles("**/*.java", null, null).text())
+            .isEqualTo("No files found.");
+        assertThat(
+                tools.grepSearch("needle", null, null, null, null, null, null).text())
+            .isEqualTo("No matches found.");
+
+        assertThat(missing).doesNotExist();
+        verify(missingSession, never()).ensureLease();
+        verify(missingSession, never()).ensure();
+    }
+
+    @Test
+    void firstWriteCreatesMissingWorkspaceDirectoryWithoutStartingSandbox() {
+        long missingId = 43L;
+        registerWorkspace(missingId);
+        Path missing = paths.resolveLocalPath(PROJECT_ID + "/workspaces/" + missingId);
+        var writeSession = session(missingId);
+        var tools = new CodingTools(writeSession, files);
+
+        assertThat(missing).doesNotExist();
+        assertThat(tools.writeFile("src/notes.txt", "hello\n").isOk()).isTrue();
+
+        assertThat(missing.resolve("src/notes.txt")).hasContent("hello\n");
+        verify(writeSession).ensureLease();
+        verify(writeSession, never()).ensure();
     }
 
     @Test
@@ -664,7 +752,31 @@ class CodingToolsTest {
         ToolOutput tooLarge = tools.writeFile("x", "x".repeat(256 * 1024 + 1));
         assertThat(tooLarge.isFailed()).isTrue();
         assertThat(tooLarge.errorCode()).isEqualTo("TOOL_ARGUMENT_INVALID");
-        verifyNoInteractions(sessions);
+        assertThatThrownBy(() -> tools.readFile("x".repeat(1025), null, null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.findFiles("", null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.findFiles("*.java", "../outside", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.findFiles("*.java", null, 0))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.findFiles("*.java", null, 1001))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.findFiles("x".repeat(513), null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.grepSearch(" ", null, null, null, null, null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(
+                () -> tools.grepSearch("x".repeat(1025), null, null, null, null, null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(
+                () -> tools.grepSearch("x", null, null, null, null, "other", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(
+                () -> tools.grepSearch("x", null, null, null, null, null, 6))
+            .isInstanceOf(IllegalArgumentException.class);
+        verify(session, never()).ensureLease();
+        verify(session, never()).ensure();
     }
 
     private static String readAllViaContinuation(CodingTools tools, String path) {

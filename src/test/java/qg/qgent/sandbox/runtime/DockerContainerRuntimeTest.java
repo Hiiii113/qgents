@@ -120,7 +120,7 @@ class DockerContainerRuntimeTest {
     void createUsesConfiguredRootUser() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         properties.setContainerUser("0:0");
         var directories =
@@ -152,8 +152,8 @@ class DockerContainerRuntimeTest {
     void createMountsPersistentCachesAndFallbackGitIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
-        Files.createDirectories(localRoot.resolve(projectId + "/workspaces/default"));
+        String storageKey = projectId + "/workspaces/11";
+        Files.createDirectories(localRoot.resolve(projectId + "/workspaces/11"));
         SandboxProperties properties = new SandboxProperties();
         var directories =
                 new ProjectDirectoryService(
@@ -198,7 +198,7 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         "/qgents/project/.git",
-                        "/qgents/project/workspaces/default",
+                        "/qgents/project/workspaces/11",
                         "/workspace",
                         "/home/developer/.m2",
                         "/home/developer/.gradle",
@@ -210,8 +210,8 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         hostProject.resolve(".git").toString(),
-                        hostProject.resolve("workspaces/default").toString(),
-                        hostProject.resolve("workspaces/default").toString(),
+                        hostProject.resolve("workspaces/11").toString(),
+                        hostProject.resolve("workspaces/11").toString(),
                         hostProject.resolve("caches/m2").toString(),
                         hostProject.resolve("caches/gradle").toString(),
                         hostProject.resolve("caches/npm").toString(),
@@ -245,7 +245,7 @@ class DockerContainerRuntimeTest {
     void createSkipsGitIdentityAndCacheMountsWhenDisabled() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         properties.setPersistentCaches(false);
         properties.setGitIdentityName("");
@@ -270,7 +270,7 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         "/qgents/project/.git",
-                        "/qgents/project/workspaces/default",
+                        "/qgents/project/workspaces/11",
                         "/workspace"),
                 Arrays.stream(hostConfigCaptor.getValue().getBinds())
                         .map(bind -> bind.getVolume().getPath())
@@ -286,7 +286,7 @@ class DockerContainerRuntimeTest {
     void destroyKeepsProjectCaches() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         var directories =
                 new ProjectDirectoryService(
@@ -320,7 +320,7 @@ class DockerContainerRuntimeTest {
     void gitIdentityIsFallbackBelowRepositoryIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         String identityName = "Name #tag \"quoted\" \\ slash";
         String identityEmail = "agent+qa@example.com";
         SandboxProperties properties = new SandboxProperties();

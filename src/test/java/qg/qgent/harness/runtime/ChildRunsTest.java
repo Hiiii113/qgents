@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
@@ -30,18 +31,20 @@ class ChildRunsTest {
             "\n...[truncated; full result saved in subagent run record]";
 
     @Test
-    void bindingTheLazyDefaultWorkspaceSelectsTheDefaultWorkspace() {
+    void bindingTheLazyConversationWorkspaceSelectsIt() {
         Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
         Long workspaceId = TestIds.next();
-        WorkContext work = new WorkContext(TestIds.next(), projectId, TestIds.next(), TestIds.next(), null, TestIds.next(), false);
+        WorkContext work = new WorkContext(TestIds.next(), projectId, topicId, TestIds.next(), null, TestIds.next(), false);
         ChildRuns.Execution execution = new ChildRuns.Execution(new AgentRunEntity(), null, null);
         WorkspaceService workspaces = mock(WorkspaceService.class);
-        WorkspaceEntity defaultWs = new WorkspaceEntity();
-        defaultWs.setId(workspaceId);
-        defaultWs.setProjectId(projectId);
-        defaultWs.setIsDefault(true);
-        when(workspaces.defaultWorkspace(projectId)).thenReturn(defaultWs);
-        when(workspaces.require(projectId, workspaceId)).thenReturn(defaultWs);
+        WorkspaceEntity conversationWs = new WorkspaceEntity();
+        conversationWs.setId(workspaceId);
+        conversationWs.setProjectId(projectId);
+        conversationWs.setTopicId(topicId);
+        when(workspaces.findByTopic(projectId, topicId)).thenReturn(Optional.empty());
+        when(workspaces.ensureForTopic(projectId, topicId)).thenReturn(conversationWs);
+        when(workspaces.require(projectId, workspaceId)).thenReturn(conversationWs);
         WorkspaceSession session =
                 new WorkspaceSession(
                         work,

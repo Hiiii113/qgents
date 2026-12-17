@@ -6,6 +6,7 @@ import qg.qgent.sandbox.exception.SandboxException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Optional;
 
 import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 
@@ -15,14 +16,22 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 @Component
 public class RepositoryFileResolver {
     public Path resolveExisting(Path repository, String relativePath) {
+        return resolveExistingIfPresent(repository, relativePath)
+            .orElseThrow(() -> invalid("File not found"));
+    }
+
+    /**
+     * 解析已存在路径；不存在时返回空，但路径越界、链接逃逸和非法格式仍明确拒绝。
+     */
+    public Optional<Path> resolveExistingIfPresent(Path repository, String relativePath) {
         Path candidate = resolve(repository, relativePath);
         try {
             if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                throw invalid("File not found");
+                return Optional.empty();
             }
             Path real = candidate.toRealPath();
             requireInside(real, repository);
-            return real;
+            return Optional.of(real);
         } catch (SandboxException exception) {
             throw exception;
         } catch (Exception exception) {
