@@ -82,7 +82,7 @@ public class ChatHistoryService {
     }
 
     /**
-     * 提取文本或代码正文；附件仅保留 ID、名称、媒体类型和声明大小供按需读取。
+     * 提取文本正文；附件仅保留 ID、名称、媒体类型和声明大小供按需读取。
      */
     private ContextMessage toContextMessage(MessageEntity m) {
         Map<?, ?> content = parseContent(m);
@@ -90,7 +90,7 @@ public class ChatHistoryService {
         String text =
             "IMAGE".equals(type) || "FILE".equals(type)
                 ? ""
-                : Objects.toString(content.get("CODE".equals(type) ? "code" : "text"), "");
+                : Objects.toString(content.get("text"), "");
         String attachmentId = stringField(content, "attachmentId");
         ContextMessage message =
             new ContextMessage(

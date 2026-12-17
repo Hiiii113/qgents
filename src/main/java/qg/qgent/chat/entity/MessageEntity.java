@@ -38,7 +38,7 @@ public class MessageEntity {
     // 客户端幂等 ID（Topic 内唯一），断线重试命中时返回原消息；可为空表示不启用客户端幂等。
     private String clientMessageId;
 
-    // 消息类型枚举：TEXT/CODE/IMAGE/FILE/SYSTEM。
+    // 消息类型枚举：TEXT/IMAGE/FILE/SYSTEM。
     private String messageType;
 
     // 结构化内容 JSON 文本（JSON 列），如 {"text":"..."}，按类型校验。

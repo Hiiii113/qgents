@@ -18,19 +18,19 @@ class ChatHistoryServiceTest {
             new ChatHistoryService(messages, groups, new ObjectMapper());
 
     @Test
-    void codeAndAttachmentsUseTheirStructuredContent() {
+    void textAndAttachmentsUseTheirStructuredContent() {
         Long group = TestIds.next();
         MessageEntity message = new MessageEntity();
         message.setId(TestIds.next());
         message.setTopicId(group);
-        message.setMessageType("CODE");
-        message.setContent("{\"language\":\"java\",\"code\":\"return 42;\"}");
+        message.setMessageType("TEXT");
+        message.setContent("{\"text\":\"```java\\nreturn 42;\\n```\"}");
         when(messages.selectById(message.getId())).thenReturn(message);
         assertThat(
                         service.readChatMessage(
                                         TestIds.next(), TestIds.next(), group, message.getId())
                                 .getText())
-                .isEqualTo("return 42;");
+                .isEqualTo("```java\nreturn 42;\n```");
 
         String attachmentId = Long.toString(TestIds.next());
         message.setMessageType("IMAGE");

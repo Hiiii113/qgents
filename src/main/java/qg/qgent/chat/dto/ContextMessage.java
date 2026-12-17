@@ -18,7 +18,7 @@ public class ContextMessage {
     @Schema(description = "Topic 内单调递增序号")
     private Long sequence;
 
-    // 消息类型：TEXT/CODE/IMAGE/FILE 等。
+    // 消息类型：TEXT/IMAGE/FILE/SYSTEM。
     @Schema(description = "消息类型")
     private String type;
 

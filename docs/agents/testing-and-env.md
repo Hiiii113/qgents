@@ -19,7 +19,7 @@
 - 触发环境变量：
   - 业务 Mapper / Service 集成测试：`QGENTS_TEST_MYSQL_PASSWORD`（可选 `QGENTS_TEST_MYSQL_HOST` / `QGENTS_TEST_MYSQL_PORT` / `QGENTS_TEST_MYSQL_USER`）
   - 评测隔离测试 `EvalIsolatedMysqlTest`：`EVAL_TEST_MYSQL_PASSWORD`（回退 `MYSQL_ROOT_PASSWORD`）
-- CI（`.github/workflows/ci.yml`）强制校验运行的 6 个 MySQL 套件：`EvalIsolatedMysqlTest`、`AgentToolLogMysqlIntegrationTest`、`AgentPlanMapperTest`、`AgentRunMapperTest`、`AgentRunServiceTest`、`TeamDisbandMysqlIntegrationTest`。
+- CI（`.github/workflows/ci.yml`）强制校验运行的 7 个 MySQL 套件：`MessageTypeMysqlIntegrationTest`、`EvalIsolatedMysqlTest`、`AgentToolLogMysqlIntegrationTest`、`AgentPlanMapperTest`、`AgentRunMapperTest`、`AgentRunServiceTest`、`TeamDisbandMysqlIntegrationTest`。
 
 ## 全量 Spring 集成测试
 
