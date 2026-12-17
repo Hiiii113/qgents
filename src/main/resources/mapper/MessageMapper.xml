@@ -45,7 +45,29 @@
         WHERE rg.project_id = #{projectId}
           AND m.topic_id IN
           <foreach collection="topicIds" item="topicId" open="(" separator="," close=")">#{topicId}</foreach>
-          AND JSON_UNQUOTE(JSON_EXTRACT(m.content, '$.text')) LIKE CONCAT('%', #{q}, '%')
+          <if test="query != null">
+            <choose>
+              <when test="fullText">
+                AND MATCH(m.search_text) AGAINST (#{query} IN NATURAL LANGUAGE MODE)
+              </when>
+              <otherwise>
+                AND m.search_text LIKE #{likePattern} ESCAPE '!'
+              </otherwise>
+            </choose>
+          </if>
+          <if test="startAt != null">
+            AND m.created_at &gt;= #{startAt}
+          </if>
+          <if test="endAt != null">
+            <choose>
+              <when test="endInclusive">
+                AND m.created_at &lt;= #{endAt}
+              </when>
+              <otherwise>
+                AND m.created_at &lt; #{endAt}
+              </otherwise>
+            </choose>
+          </if>
         ORDER BY m.sequence_no DESC LIMIT #{limit}
     </select>
 

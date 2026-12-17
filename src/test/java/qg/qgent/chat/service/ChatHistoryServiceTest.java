@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.chat.entity.MessageEntity;
@@ -111,19 +112,157 @@ class ChatHistoryServiceTest {
                         message(TestIds.next(), group),
                         message(TestIds.next(), group),
                         message(TestIds.next(), group));
-        when(messages.searchByQuery(project, List.of(group), "登录", 3)).thenReturn(matches);
+        when(messages.searchByQuery(
+                        project, List.of(group), "登录", true, null, null, null, false, 3))
+                .thenReturn(matches);
 
-        var clipped = service.searchChatHistory(actor, project, group, " 登录 ", 2);
+        var clipped = service.searchChatHistory(actor, project, group, " 登录 ", null, null, 2);
 
         assertThat(clipped.messages()).hasSize(2);
         assertThat(clipped.truncated()).isTrue();
-        when(messages.searchByQuery(project, List.of(group), "登录", 11)).thenReturn(matches);
+        when(messages.searchByQuery(
+                        project, List.of(group), "登录", true, null, null, null, false, 11))
+                .thenReturn(matches);
 
-        var complete = service.searchChatHistory(actor, project, group, "登录", 10);
+        var complete =
+                service.searchChatHistory(actor, project, group, "登录", null, null, 10);
 
         assertThat(complete.messages()).hasSize(3);
         assertThat(complete.truncated()).isFalse();
         verify(groups, times(2)).requireTopicMember(project, group, actor);
+    }
+
+    @Test
+    void dateRangeCoversWholeUtcDaysAndAllowsBlankQuery() {
+        Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
+        when(messages.searchByQuery(
+                        project,
+                        List.of(group),
+                        null,
+                        false,
+                        null,
+                        LocalDateTime.of(2026, 1, 1, 0, 0),
+                        LocalDateTime.of(2026, 1, 3, 0, 0),
+                        false,
+                        11))
+                .thenReturn(List.of());
+
+        var result =
+                service.searchChatHistory(
+                        actor, project, group, "  ", "2026-01-01", "2026-01-02", 10);
+
+        assertThat(result.messages()).isEmpty();
+        assertThat(result.truncated()).isFalse();
+    }
+
+    @Test
+    void isoRangeNormalizesOffsetsToUtcAndIncludesExactTimestampBounds() {
+        Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
+        when(messages.searchByQuery(
+                        project,
+                        List.of(group),
+                        "登录",
+                        true,
+                        null,
+                        LocalDateTime.of(2026, 1, 1, 2, 0),
+                        LocalDateTime.of(2026, 1, 1, 3, 0),
+                        true,
+                        11))
+                .thenReturn(List.of());
+
+        var result =
+                service.searchChatHistory(
+                        actor,
+                        project,
+                        group,
+                        "登录",
+                        "2026-01-01T10:00:00+08:00",
+                        "2026-01-01T03:00:00Z",
+                        10);
+
+        assertThat(result.messages()).isEmpty();
+    }
+
+    @Test
+    void technicalTermsUseEscapedSubstringFallback() {
+        Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
+        when(messages.searchByQuery(
+                        project,
+                        List.of(group),
+                        "50%_a!b",
+                        false,
+                        "%50!%!_a!!b%",
+                        null,
+                        null,
+                        false,
+                        11))
+                .thenReturn(List.of());
+
+        var result =
+                service.searchChatHistory(actor, project, group, "50%_a!b", null, null, 10);
+
+        assertThat(result.messages()).isEmpty();
+
+        when(messages.searchByQuery(
+                        project, List.of(group), "404", false, "%404%", null, null, false, 11))
+                .thenReturn(List.of());
+
+        assertThat(
+                        service.searchChatHistory(
+                                        actor, project, group, "404", null, null, 10)
+                                .messages())
+                .isEmpty();
+    }
+
+    @Test
+    void rejectsMissingFiltersInvalidTimesAndReversedRanges() {
+        Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
+
+        assertThatThrownBy(
+                        () ->
+                                service.searchChatHistory(
+                                        actor, project, group, " ", null, null, 10))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        error -> assertThat(error.code()).isEqualTo("CHAT_SEARCH_QUERY_REQUIRED"));
+        assertThatThrownBy(
+                        () ->
+                                service.searchChatHistory(
+                                        actor, project, group, "登录", "2026-02-30", null, 10))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        error -> assertThat(error.code()).isEqualTo("CHAT_SEARCH_TIME_INVALID"));
+        assertThatThrownBy(
+                        () ->
+                                service.searchChatHistory(
+                                        actor,
+                                        project,
+                                        group,
+                                        "登录",
+                                        "2026-01-02",
+                                        "2026-01-01",
+                                        10))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        error ->
+                                assertThat(error.code())
+                                        .isEqualTo("CHAT_SEARCH_TIME_RANGE_INVALID"));
+        assertThatThrownBy(
+                        () ->
+                                service.searchChatHistory(
+                                        actor,
+                                        project,
+                                        group,
+                                        "登录",
+                                        "2026-01-01T12:00:00+08:00",
+                                        "2026-01-01T03:59:59Z",
+                                        10))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        error ->
+                                assertThat(error.code())
+                                        .isEqualTo("CHAT_SEARCH_TIME_RANGE_INVALID"));
+        verifyNoInteractions(messages);
     }
 
     @Test

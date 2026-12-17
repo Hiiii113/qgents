@@ -216,6 +216,12 @@ CREATE TABLE IF NOT EXISTS
         client_message_id VARCHAR(128) NULL COMMENT '客户端生成的消息幂等ID',
         message_type VARCHAR(32) NOT NULL DEFAULT 'TEXT' COMMENT '消息类型枚举：TEXT/IMAGE/FILE/SYSTEM',
         content JSON NOT NULL COMMENT '按消息类型校验的结构化内容JSON',
+        search_text LONGTEXT GENERATED ALWAYS AS (
+            TRIM(CONCAT_WS(' ',
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(content, '$.text')), ''),
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(content, '$.name')), '')
+            ))
+        ) STORED COMMENT '可检索正文与附件原始文件名，供全文索引与精确回退共用',
         mentions JSON NULL COMMENT '提及对象JSON数组，元素含type(USER/AGENT)和id',
         reply_to_message_id BIGINT NULL COMMENT '回复或引用的原消息ID',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '发送时间（UTC）',
@@ -224,6 +230,8 @@ CREATE TABLE IF NOT EXISTS
         KEY idx_msg_user (author_user_id),
         KEY idx_msg_agent (sender_agent_id),
         KEY idx_msg_reply (reply_to_message_id),
+        KEY idx_msg_topic_created_at (topic_id, created_at),
+        FULLTEXT KEY ft_msg_search_text (search_text) WITH PARSER ngram,
         CONSTRAINT fk_msg_topic FOREIGN KEY (topic_id) REFERENCES topics (id),
         CONSTRAINT fk_msg_user FOREIGN KEY (author_user_id) REFERENCES users (id),
         CONSTRAINT fk_msg_agent FOREIGN KEY (sender_agent_id) REFERENCES agents (id),

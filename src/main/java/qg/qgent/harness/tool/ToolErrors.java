@@ -118,7 +118,12 @@ public final class ToolErrors {
             case "MESSAGE_SEND_CONFLICT" -> "Message send conflicted; retry";
             case "MESSAGE_TYPE_INVALID" -> "Unsupported message type";
             case "MESSAGE_CONTENT_INVALID" -> "Invalid message content";
-            case "CHAT_SEARCH_QUERY_REQUIRED" -> "Search query must not be blank";
+            case "CHAT_SEARCH_QUERY_REQUIRED" ->
+                "Provide a search query or a startTime/endTime range";
+            case "CHAT_SEARCH_TIME_INVALID" ->
+                "Invalid time; use an ISO-8601 timestamp with UTC offset or a YYYY-MM-DD date";
+            case "CHAT_SEARCH_TIME_RANGE_INVALID" ->
+                "startTime must not be after endTime";
 
             case "AGENT_NOT_FOUND" -> "Agent does not exist or does not belong to this project";
             case "AGENT_NOT_ACTIVE" -> "Agent is not active or does not belong to this project";
