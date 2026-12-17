@@ -52,6 +52,7 @@ jobs:
           $required = @(
             'chat.mapper.MessageTypeMysqlIntegrationTest'
             'chat.service.ChatHistorySearchMysqlIntegrationTest'
+            'chat.mapper.MessageLatestSequenceMysqlIntegrationTest'
             'eval.EvalIsolatedMysqlTest'
             'harness.integration.AgentToolLogMysqlIntegrationTest'
             'harness.mapper.AgentPlanMapperTest'

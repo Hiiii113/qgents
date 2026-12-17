@@ -6,8 +6,12 @@
         SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM messages WHERE topic_id = #{topicId}
     </select>
 
-    <select id="selectLatestSequence" resultType="long">
-        SELECT COALESCE(MAX(sequence_no), 0) FROM messages WHERE topic_id = #{topicId}
+    <select id="selectLatestSequencesByTopicIds" resultType="qg.qgent.chat.mapper.view.TopicLatestSequenceRow">
+        SELECT topic_id, MAX(sequence_no) AS latest_sequence
+        FROM messages
+        WHERE topic_id IN
+        <foreach collection="topicIds" item="topicId" open="(" separator="," close=")">#{topicId}</foreach>
+        GROUP BY topic_id
     </select>
 
     <select id="selectAfterSequence" resultType="qg.qgent.chat.entity.MessageEntity">
