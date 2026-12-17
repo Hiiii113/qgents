@@ -71,14 +71,13 @@ class WorkspaceLeaseReadFlowTest {
                 workspaceMapper);
         WorkspacePathResolver paths = new WorkspacePathResolver(directories);
         RepositoryFileResolver resolver = new RepositoryFileResolver();
-        SandboxProperties properties = new SandboxProperties();
         SandboxFiles files =
             new SandboxFiles(
                 paths,
                 workspaceMapper,
                 new FileReadTool(resolver),
-                new FileWriteTool(resolver, properties),
-                new FileEditTool(resolver, properties),
+                new FileWriteTool(resolver),
+                new FileEditTool(resolver),
                 new FileSearchTool(resolver));
         writer = new CodingTools(session(WRITER_RUN_ID), files);
         reader = new CodingTools(session(READER_RUN_ID), files);

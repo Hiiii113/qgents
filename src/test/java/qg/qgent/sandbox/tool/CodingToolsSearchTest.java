@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.project.storage.ProjectDirectoryService;
-import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.execution.handler.FileSearchTool;
@@ -41,7 +40,6 @@ class CodingToolsSearchTest {
         WorkspacePathResolver paths =
             new WorkspacePathResolver(new ProjectDirectoryService(root.toString(), root.toString()));
         RepositoryFileResolver resolver = new RepositoryFileResolver();
-        SandboxProperties properties = new SandboxProperties();
         WorkspaceMapper mapper = mock(WorkspaceMapper.class);
         WorkspaceEntity entity = new WorkspaceEntity();
         entity.setId(WORKSPACE_ID);
@@ -52,8 +50,8 @@ class CodingToolsSearchTest {
                 paths,
                 mapper,
                 new FileReadTool(resolver),
-                new FileWriteTool(resolver, properties),
-                new FileEditTool(resolver, properties),
+                new FileWriteTool(resolver),
+                new FileEditTool(resolver),
                 new FileSearchTool(resolver));
         workspace = paths.resolveLocal(PROJECT_ID + "/workspaces/" + WORKSPACE_ID);
         WorkSession session = mock(WorkSession.class);
