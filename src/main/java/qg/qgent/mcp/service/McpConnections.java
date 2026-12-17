@@ -24,6 +24,7 @@ public class McpConnections {
     private final ProjectAccessService access;
     private final AgentService agents;
     private final McpCredentials credentials;
+    private final McpCatalogCache catalogCache;
 
     public List<McpConnectionView> list(Long projectId, Long actor) {
         access.requireProjectMember(projectId, actor);
@@ -41,13 +42,17 @@ public class McpConnections {
     @Transactional
     public void update(Long projectId, Long actor, Long serverId, String name, boolean enabled) {
         access.requireProjectAdmin(projectId, actor);
-        mapper.update(requireServer(projectId, serverId, true).id(), name.strip(), enabled);
+        long id = requireServer(projectId, serverId, true).id();
+        mapper.update(id, name.strip(), enabled);
+        catalogCache.invalidateAfterMutation(id);
     }
 
     @Transactional
     public void delete(Long projectId, Long actor, Long serverId) {
         access.requireProjectAdmin(projectId, actor);
-        mapper.delete(requireServer(projectId, serverId, true).id());
+        long id = requireServer(projectId, serverId, true).id();
+        mapper.delete(id);
+        catalogCache.invalidateAfterMutation(id);
     }
 
     @Transactional
@@ -55,6 +60,7 @@ public class McpConnections {
         McpServer server = requireEditable(projectId, actor, serverId, true);
         requireMode(server, AuthMode.BEARER);
         credentials.save(sharedCredential(server), new McpOAuthClient.Tokens(token.strip(), null, null), true);
+        catalogCache.invalidateAfterMutation(server.id());
     }
 
     @Transactional
@@ -65,6 +71,7 @@ public class McpConnections {
             throw new ApiException(HttpStatus.CONFLICT, "MCP_CREDENTIAL_CHANGED", "MCP 凭证已变更，请重新授权");
         }
         credentials.save(credential, tokens, true);
+        catalogCache.invalidateAfterMutation(server.id());
     }
 
     @Transactional
@@ -72,6 +79,7 @@ public class McpConnections {
         requireEditable(projectId, actor, serverId, true);
         mapper.credential(serverId, true)
             .ifPresent(credential -> mapper.saveCredential(credential.id(), null, null, null, true));
+        catalogCache.invalidateAfterMutation(serverId);
     }
 
     @Transactional

@@ -17,6 +17,8 @@ import qg.qgent.mcp.service.McpOperations.RunActor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -223,6 +225,45 @@ class McpToolCallbacksTest {
         assertThat(statusOut.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(statusOut.errorCode()).isEqualTo("MCP_UNAUTHORIZED");
         assertThat(statusOut.text()).contains("MCP_UNAUTHORIZED", "Token expired");
+    }
+
+    @Test
+    void discoversAssignedConnectionsInParallelAndPreservesServerOrder() throws Exception {
+        RunActor actor = new RunActor(PROJECT, AGENT, ALICE);
+        McpServer second =
+            new McpServer(57L, PROJECT, "Metrics", "https://metrics.example.com/mcp", AuthMode.BEARER, true, null);
+        when(operations.assigned(actor)).thenReturn(List.of(SERVER, second));
+        CountDownLatch started = new CountDownLatch(2);
+        when(operations.discover(actor, SERVER.id()))
+            .thenAnswer(
+                ignored -> {
+                    started.countDown();
+                    assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+                    return new Catalog(
+                        VERSION,
+                        List.of(
+                            McpSchema.Tool.builder("docs.read", Map.of("type", "object"))
+                                .description("First catalog")
+                                .build()));
+                });
+        when(operations.discover(actor, second.id()))
+            .thenAnswer(
+                ignored -> {
+                    started.countDown();
+                    assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+                    return new Catalog(
+                        VERSION,
+                        List.of(
+                            McpSchema.Tool.builder("metrics.query", Map.of("type", "object"))
+                                .description("Second catalog")
+                                .build()));
+                });
+
+        List<ToolCallback> tools = callbacks.forRun(PROJECT, AGENT, ALICE);
+
+        assertThat(tools).hasSize(2);
+        assertThat(tools.get(0).description()).contains("Docs", "First catalog");
+        assertThat(tools.get(1).description()).contains("Metrics", "Second catalog");
     }
 
     @Test
