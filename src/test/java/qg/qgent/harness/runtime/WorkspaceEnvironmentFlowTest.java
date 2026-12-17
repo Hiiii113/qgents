@@ -142,9 +142,9 @@ class WorkspaceEnvironmentFlowTest {
         String backendIsoSha = "11223344556677889900aabbccddeeff00112233";
 
         fx.createPreparedWorktree(
-                defaultWs, 42L, "owner/backend", "qgents/default-repo-42", backendDefaultSha);
+                defaultWs, 42L, "owner/backend", "qgents/ws-11-repo-42", backendDefaultSha);
         fx.createPreparedWorktree(
-                defaultWs, 43L, "owner/frontend", "qgents/default-repo-43", frontendDefaultSha);
+                defaultWs, 43L, "owner/frontend", "qgents/ws-11-repo-43", frontendDefaultSha);
         fx.createPreparedWorktree(isoWs, 42L, "owner/backend", "feat/iso", backendIsoSha);
         // Place AGENTS.md inside default repo to verify it is never auto-loaded.
         Files.writeString(
@@ -179,8 +179,8 @@ class WorkspaceEnvironmentFlowTest {
         assertThat(round1User.text())
                 .contains(
                         "Workspace: 11 (default, not yet selected)",
-                        "path=42 (owner/backend), branch=qgents/default-repo-42, head=abcdef1",
-                        "path=43 (owner/frontend), branch=qgents/default-repo-43, head=9876543")
+                        "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
+                        "path=43 (owner/frontend), branch=qgents/ws-11-repo-43, head=9876543")
                 .doesNotContain("SECRET_AGENTS_MD_MUST_NOT_LOAD", backendDefaultSha, frontendDefaultSha);
 
         // Switching only appends the tool result and never rewrites the earlier prompt prefix.
@@ -215,7 +215,7 @@ class WorkspaceEnvironmentFlowTest {
                 defaultWs,
                 42L,
                 "owner/backend",
-                "qgents/default-repo-42",
+                "qgents/ws-11-repo-42",
                 "aaaaaaa000000000000000000000000000000000");
         fx.createPreparedWorktree(
                 isoWs,

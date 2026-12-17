@@ -35,7 +35,7 @@ class WorkspaceToolsTest {
                         "42",
                         "owner/repo",
                         "42",
-                        "qgents/default-repo-42",
+                        "qgents/ws-11-repo-42",
                         "abcdef1234567890abcdef1234567890abcdef12",
                         "READY",
                         true,
@@ -50,7 +50,7 @@ class WorkspaceToolsTest {
                 .contains(
                         "Current workspace: 11",
                         "Workspace 11 (default, selected)",
-                        "path=42 (repoId=42, owner/repo), branch=qgents/default-repo-42, head=abcdef1, state=READY",
+                        "path=42 (repoId=42, owner/repo), branch=qgents/ws-11-repo-42, head=abcdef1, state=READY",
                         "Workspace 12",
                         "repositories: none")
                 .doesNotContain("\"ok\"", "abcdef1234567890", "Workspace 12 (selected)");
@@ -94,6 +94,9 @@ class WorkspaceToolsTest {
                         .filter(item -> item.name().equals("prepare_workspace"))
                         .findFirst()
                         .orElseThrow();
+        assertThat(callback.description())
+                .contains("remote default branch")
+                .doesNotContain("default workspace");
         var nested = json.readTree(callback.inputSchema()).at("/properties/repositories/items");
         assertThat(nested.at("/type").asText()).isEqualTo("object");
         assertThat(nested.at("/properties")).hasSize(3);
@@ -103,7 +106,9 @@ class WorkspaceToolsTest {
         assertThat(nested.at("/additionalProperties").asBoolean()).isFalse();
         assertThat(nested.at("/properties/providerRepositoryId/description").asText())
                 .contains("decimal string");
-        assertThat(nested.at("/properties/base/description").asText()).contains("Base");
+        assertThat(nested.at("/properties/base/description").asText())
+                .contains("Base", "remote default branch")
+                .doesNotContain("default workspace HEAD");
         assertThat(nested.at("/properties/branch/description").asText()).contains("branch");
         assertThatThrownBy(
                         () -> callback.execute("{\"repositories\":[{\"providerRepositoryId\":43}]}"))

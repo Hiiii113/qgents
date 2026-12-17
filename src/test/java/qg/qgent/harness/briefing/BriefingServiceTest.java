@@ -472,7 +472,7 @@ class BriefingServiceTest {
                                         "42",
                                         "owner/backend",
                                         "42",
-                                        "qgents/default-repo-42",
+                                        "qgents/ws-11-repo-42",
                                         "abcdef1234567890abcdef1234567890abcdef12",
                                         "READY",
                                         true,
@@ -516,7 +516,7 @@ class BriefingServiceTest {
                         "OS: Linux (Docker sandbox)",
                         "Sandbox working directory: /workspace",
                         "Workspace: 11 (default, not yet selected)",
-                        "path=42 (owner/backend), branch=qgents/default-repo-42, head=abcdef1",
+                        "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
                         "path=43 (owner/frontend), branch=(detached), head=9876543")
                 .doesNotContain("abcdef1234567890", "owner/gone");
 

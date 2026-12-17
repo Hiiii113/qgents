@@ -86,8 +86,8 @@ public final class WorkspaceTools {
         description =
             "Prepare imported repository worktrees in the current or specified workspace, or pass "
                 + "create=true with instruction to create and switch to a new isolated workspace "
-                + "when explicitly requested. Omits base to use the default workspace repo HEAD or "
-                + "remote default branch. Reuses existing worktrees without resetting changes; fails "
+                + "when explicitly requested. Omits base to use the remote default branch. "
+                + "Reuses existing worktrees without resetting changes; fails "
                 + "without overwriting on branch conflict. Never commits, pushes, or creates PRs.")
     public ToolOutput prepareWorkspace(
         @ToolParam(
@@ -359,7 +359,7 @@ public final class WorkspaceTools {
         @ToolParam(description = "Imported repository ID as a decimal string, e.g. \"42\"")
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String providerRepositoryId,
-        @ToolParam(description = "Base commit or branch; omit to use default workspace HEAD or remote default branch", required = false)
+        @ToolParam(description = "Base commit or branch; omit to use the remote default branch", required = false)
         @JsonDeserialize(using = TextOnlyDeserializer.class)
         String base,
         @ToolParam(description = "Target branch to check out; omit to generate a workspace branch", required = false)
