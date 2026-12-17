@@ -78,6 +78,8 @@ public final class ToolErrors {
             case "TEAM_ACCESS_DENIED" -> "Team access is denied";
 
             case "WORKSPACE_NOT_FOUND" -> "Workspace does not exist";
+            case "WORKSPACE_NOT_READY" ->
+                "Workspace is not ready; call prepare_workspace first";
             case "WORKSPACE_WRITE_LEASE_HELD" ->
                 "Workspace is currently in use by another AgentRun";
             case "WORKSPACE_PATH_INVALID" -> "Workspace storage path is invalid";
@@ -118,7 +120,12 @@ public final class ToolErrors {
             case "MESSAGE_SEND_CONFLICT" -> "Message send conflicted; retry";
             case "MESSAGE_TYPE_INVALID" -> "Unsupported message type";
             case "MESSAGE_CONTENT_INVALID" -> "Invalid message content";
-            case "CHAT_SEARCH_QUERY_REQUIRED" -> "Search query must not be blank";
+            case "CHAT_SEARCH_QUERY_REQUIRED" ->
+                "Provide a search query or a startTime/endTime range";
+            case "CHAT_SEARCH_TIME_INVALID" ->
+                "Invalid time; use an ISO-8601 timestamp with UTC offset or a YYYY-MM-DD date";
+            case "CHAT_SEARCH_TIME_RANGE_INVALID" ->
+                "startTime must not be after endTime";
 
             case "AGENT_NOT_FOUND" -> "Agent does not exist or does not belong to this project";
             case "AGENT_NOT_ACTIVE" -> "Agent is not active or does not belong to this project";

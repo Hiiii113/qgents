@@ -1,6 +1,7 @@
 package qg.qgent.eval;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -8,6 +9,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -210,7 +212,13 @@ class EvalFrameworkTest {
         rubricCase.setChecks(List.of(rubric));
         ModelClient judge = mock(ModelClient.class);
         when(judge.complete(anyString(), anyString()))
-            .thenReturn("Q1: YES - 提到了周四 22:00\nQ2: YES - 无编造");
+            .thenReturn(
+                """
+                {"answers":[
+                  {"question":1,"passed":true,"reason":"提到了周四 22:00"},
+                  {"question":2,"passed":true,"reason":"无编造"}
+                ]}
+                """);
 
         EvalGrader.GradingResult rubricPass =
             EvalGrader.grade(
@@ -218,6 +226,277 @@ class EvalFrameworkTest {
                 new EvalGrader.GradingContext(
                     "本周周四 22:00 发布", List.of(), Map.of(), Map.of(), null, null, EVALS_DIR, null, judge));
         assertThat(rubricPass.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(rubricPass.criteria())
+            .hasSize(2)
+            .allSatisfy(c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS));
+    }
+
+    @Test
+    void rubricUsesOnlyJsonBooleanAndPreservesReasonAsEvidence() throws Exception {
+        EvalGrader.GradingResult passWithNoInReason =
+            gradeRubric(
+                """
+                {"answers":[
+                  {"question":1,"passed":true,"reason":"No issues; false alarm"}
+                ]}
+                """,
+                List.of("是否满足要求？"));
+        assertThat(passWithNoInReason.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(passWithNoInReason.criteria())
+            .singleElement()
+            .satisfies(
+                c -> {
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                    assertThat(c.summary()).isEqualTo("true - No issues; false alarm");
+                });
+
+        EvalGrader.GradingResult fencedAndOutOfOrder =
+            gradeRubric(
+                """
+                ```json
+                {"answers":[
+                  {"question":2,"passed":true},
+                  {"question":1,"passed":true,"reason":null}
+                ]}
+                ```
+                """,
+                List.of("第一题？", "第二题？"));
+        assertThat(fencedAndOutOfOrder.verdict()).isEqualTo(EvalReport.Verdict.PASS);
+        assertThat(fencedAndOutOfOrder.criteria())
+            .allSatisfy(c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS));
+
+        String mixedOutput =
+            """
+            {"answers":[
+              {"question":2,"passed":true,"reason":"Yes"},
+              {"question":1,"passed":false,"reason":"No, it is not true"}
+            ]}
+            """;
+        EvalGrader.GradingResult mixed =
+            gradeRubric(mixedOutput, List.of("第一题？", "第二题？"));
+        assertThat(mixed.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(mixed.failureCategory()).isEqualTo("RUBRIC_FAILED");
+        assertThat(mixed.criteria())
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).endsWith(".q1");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                    assertThat(c.summary()).isEqualTo("false - No, it is not true");
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).endsWith(".q2");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                });
+        assertThat(mixed.evidence()).anySatisfy(e -> assertThat(e).contains(mixedOutput.trim()));
+    }
+
+    @Test
+    void rubricMapsQuestionNumbersExactlyIncludingQ10() throws Exception {
+        List<String> questions =
+            List.of("Q1?", "Q2?", "Q3?", "Q4?", "Q5?", "Q6?", "Q7?", "Q8?", "Q9?", "Q10?");
+        EvalGrader.GradingResult result =
+            gradeRubric(
+                """
+                {"answers":[
+                  {"question":10,"passed":false,"reason":"第十题不通过"},
+                  {"question":9,"passed":true},
+                  {"question":8,"passed":true},
+                  {"question":7,"passed":true},
+                  {"question":6,"passed":true},
+                  {"question":5,"passed":true},
+                  {"question":4,"passed":true},
+                  {"question":3,"passed":true},
+                  {"question":2,"passed":true},
+                  {"question":1,"passed":true}
+                ]}
+                """,
+                questions);
+
+        assertThat(result.verdict()).isEqualTo(EvalReport.Verdict.FAIL);
+        assertThat(result.failureCategory()).isEqualTo("RUBRIC_FAILED");
+        assertThat(result.criteria())
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).endsWith(".q10");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.FAIL);
+                })
+            .anySatisfy(
+                c -> {
+                    assertThat(c.id()).endsWith(".q1");
+                    assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.PASS);
+                });
+    }
+
+    @Test
+    void rubricProtocolErrorsAreGraderErrorsNotCandidateFailures() throws Exception {
+        List<String> questions = List.of("第一题？", "第二题？");
+        record InvalidOutput(String name, String output) {}
+
+        List<InvalidOutput> cases =
+            Arrays.asList(
+                new InvalidOutput("null", null),
+                new InvalidOutput("empty", ""),
+                new InvalidOutput("blank", "  \n "),
+                new InvalidOutput("not json", "Q1: YES - 旧格式"),
+                new InvalidOutput("invalid json", "{\"answers\":["),
+                new InvalidOutput("wrong root", "[]"),
+                new InvalidOutput("wrong answers type", "{\"answers\":{}}"),
+                new InvalidOutput(
+                    "missing answer",
+                    "{\"answers\":[{\"question\":1,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "duplicate question",
+                    "{\"answers\":[{\"question\":1,\"passed\":true},{\"question\":1,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "out of range",
+                    "{\"answers\":[{\"question\":1,\"passed\":true},{\"question\":3,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "string boolean",
+                    "{\"answers\":[{\"question\":1,\"passed\":\"true\"},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "number boolean",
+                    "{\"answers\":[{\"question\":1,\"passed\":1},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "unknown field",
+                    "{\"answers\":[{\"question\":1,\"passed\":true,\"extra\":1},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "wrong field case",
+                    "{\"answers\":[{\"Question\":1,\"passed\":true},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "wrong reason type",
+                    "{\"answers\":[{\"question\":1,\"passed\":true,\"reason\":1},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "trailing text",
+                    "{\"answers\":[{\"question\":1,\"passed\":true},{\"question\":2,\"passed\":true}]} extra"),
+                new InvalidOutput(
+                    "duplicate json key",
+                    "{\"answers\":[{\"question\":1,\"passed\":true,\"passed\":false},{\"question\":2,\"passed\":true}]}"),
+                new InvalidOutput(
+                    "explicit false plus malformed answer",
+                    "{\"answers\":[{\"question\":1,\"passed\":false},{\"question\":2,\"passed\":\"true\"}]}"),
+                new InvalidOutput(
+                    "wrong fence language",
+                    "```yaml\n{\"answers\":[]}\n```"));
+
+        for (InvalidOutput item : cases) {
+            EvalGrader.GradingResult result = gradeRubric(item.output(), questions);
+            assertThat(result.verdict()).as(item.name()).isEqualTo(EvalReport.Verdict.ERROR);
+            assertThat(result.failureCategory()).as(item.name()).isEqualTo("RUBRIC_INVALID");
+            assertThat(result.failureSummary()).as(item.name()).contains("Judge 输出协议错误");
+            assertThat(result.criteria())
+                .as(item.name())
+                .hasSize(2)
+                .allSatisfy(
+                    c -> assertThat(c.status()).isEqualTo(EvalReport.CriterionStatus.NOT_RUN));
+            assertThat(result.evidence()).as(item.name()).anySatisfy(e -> assertThat(e).startsWith("[ERROR] rubric:"));
+            if (item.output() == null) {
+                assertThat(result.evidence()).as(item.name()).anySatisfy(e -> assertThat(e).contains("<null>"));
+            } else if (item.output().isEmpty()) {
+                assertThat(result.evidence()).as(item.name()).anySatisfy(e -> assertThat(e).contains("<空>"));
+            } else if (item.output().isBlank()) {
+                assertThat(result.evidence()).as(item.name()).anySatisfy(e -> assertThat(e).contains("<空白>"));
+            } else {
+                assertThat(result.evidence()).as(item.name()).anySatisfy(e -> assertThat(e).contains(item.output()));
+            }
+        }
+    }
+
+    @Test
+    void rejectsIncompleteJudgeFlagsInsteadOfFallingBackToCandidateCredentials() {
+        String evalsDir = EVALS_DIR.toString();
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {
+                            "--evals-dir",
+                            evalsDir,
+                            "--judge-base-url",
+                            "http://127.0.0.1:18080/v1",
+                            "--judge-model",
+                            "judge-model",
+                            "--api-key",
+                            "candidate-key"
+                        }))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--judge-base-url")
+            .hasMessageContaining("--judge-model")
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {
+                            "--evals-dir", evalsDir, "--judge-base-url", "http://127.0.0.1:18080/v1"
+                        }))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--judge-model")
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () -> EvalMain.execute(new String[] {"--evals-dir", evalsDir, "--judge-model", "judge-model"}))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--judge-base-url")
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {
+                            "--evals-dir",
+                            evalsDir,
+                            "--judge-base-url",
+                            "http://127.0.0.1:18080/v1",
+                            "--judge-model",
+                            "judge-model",
+                            "--judge-api-key"
+                        }))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Judge 配置不完整")
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {
+                            "--evals-dir",
+                            evalsDir,
+                            "--judge-base-url",
+                            "http://127.0.0.1:18080/v1",
+                            "--judge-model",
+                            "judge-model",
+                            "--judge-api-key",
+                            "--api-key",
+                            "candidate-key"
+                        }))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Judge 配置不完整")
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {
+                            "--evals-dir",
+                            evalsDir,
+                            "--judge-base-url",
+                            "http://127.0.0.1:18080/v1",
+                            "--judge-model",
+                            "judge-model",
+                            "--judge-api-key=",
+                            "--api-key",
+                            "candidate-key"
+                        }))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--judge-api-key");
+
+        assertThatThrownBy(
+                () ->
+                    EvalMain.execute(
+                        new String[] {"--evals-dir", evalsDir, "--judge-api-key", "judge-key"}))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("--judge-base-url")
+            .hasMessageContaining("--judge-model");
     }
 
     @Test
@@ -306,6 +585,22 @@ class EvalFrameworkTest {
             .isEqualTo(EvalReport.Verdict.FAIL);
         assertThat(gradeMemoryCase(editCase, "已完成", List.of(edit, read), updatedMemory).verdict())
             .isEqualTo(EvalReport.Verdict.FAIL);
+    }
+
+    private static EvalGrader.GradingResult gradeRubric(String judgeOutput, List<String> questions)
+        throws Exception {
+        EvalCase rubricCase = new EvalCase();
+        rubricCase.setId("rubric-test");
+        EvalCase.CheckSpec rubric = new EvalCase.CheckSpec();
+        rubric.setKind("rubric");
+        rubric.setQuestions(questions);
+        rubricCase.setChecks(List.of(rubric));
+        ModelClient judge = mock(ModelClient.class);
+        when(judge.complete(anyString(), anyString())).thenReturn(judgeOutput);
+        return EvalGrader.grade(
+            rubricCase,
+            new EvalGrader.GradingContext(
+                "测试回复", List.of(), Map.of(), Map.of(), null, null, EVALS_DIR, null, judge));
     }
 
     private static EvalGrader.GradingResult gradeMemoryCase(

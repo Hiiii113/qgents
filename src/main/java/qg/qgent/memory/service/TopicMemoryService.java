@@ -146,7 +146,7 @@ public class TopicMemoryService {
      * 调度元数据；文件不存在时返回默认值。只读快照，写入统一走本类的群锁方法。
      */
     public TopicMemoryMeta meta(Long projectId, Long topicId) {
-        return metaStore.read(directories.groupRoot(projectId, topicId));
+        return metaStore.read(directories.groupRootPath(projectId, topicId));
     }
 
     /**

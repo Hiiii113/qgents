@@ -3,9 +3,11 @@ package qg.qgent.sandbox.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,6 +32,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -120,7 +129,7 @@ class DockerContainerRuntimeTest {
     void createUsesConfiguredRootUser() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         properties.setContainerUser("0:0");
         var directories =
@@ -145,15 +154,14 @@ class DockerContainerRuntimeTest {
                 "rw,nosuid,nodev,uid=0,gid=0,mode=700,size=8g",
                 hostConfigCaptor.getValue().getTmpFs().get("/home/developer"));
         assertThat(localRoot.resolve(projectId + "/caches/m2")).isDirectory();
-        // 0:0 跳过工作区与缓存属主调整只能在 POSIX 文件系统上通过文件属主观察，Windows 测试环境不断言这部分。
     }
 
     @Test
     void createMountsPersistentCachesAndFallbackGitIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
-        Files.createDirectories(localRoot.resolve(projectId + "/workspaces/default"));
+        String storageKey = projectId + "/workspaces/11";
+        Files.createDirectories(localRoot.resolve(projectId + "/workspaces/11"));
         SandboxProperties properties = new SandboxProperties();
         var directories =
                 new ProjectDirectoryService(
@@ -198,7 +206,7 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         "/qgents/project/.git",
-                        "/qgents/project/workspaces/default",
+                        "/qgents/project/workspaces/11",
                         "/workspace",
                         "/home/developer/.m2",
                         "/home/developer/.gradle",
@@ -210,8 +218,8 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         hostProject.resolve(".git").toString(),
-                        hostProject.resolve("workspaces/default").toString(),
-                        hostProject.resolve("workspaces/default").toString(),
+                        hostProject.resolve("workspaces/11").toString(),
+                        hostProject.resolve("workspaces/11").toString(),
                         hostProject.resolve("caches/m2").toString(),
                         hostProject.resolve("caches/gradle").toString(),
                         hostProject.resolve("caches/npm").toString(),
@@ -242,10 +250,173 @@ class DockerContainerRuntimeTest {
     }
 
     @Test
+    void createDoesNotChangeExistingWorkspaceOwnership() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        String storageKey = projectId + "/workspaces/11";
+        Path workspace = Files.createDirectories(localRoot.resolve(storageKey));
+        Path file = workspace.resolve("owned.txt");
+        Files.writeString(file, "content", StandardCharsets.UTF_8);
+        Assumptions.assumeTrue(
+                Files.getFileAttributeView(file, PosixFileAttributeView.class) != null);
+        Object uidBefore = Files.getAttribute(file, "unix:uid");
+        Object gidBefore = Files.getAttribute(file, "unix:gid");
+        SandboxProperties properties = new SandboxProperties();
+        properties.setContainerUser("1234:5678");
+        var directories =
+                new ProjectDirectoryService(
+                        localRoot.toString(), root.resolve("host").toString());
+        DockerClient docker = mock(DockerClient.class);
+        stubContainerCreation(docker);
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+
+        new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories)
+                .create(allocation(storageKey));
+
+        assertEquals(uidBefore, Files.getAttribute(file, "unix:uid"));
+        assertEquals(gidBefore, Files.getAttribute(file, "unix:gid"));
+    }
+
+    @Test
+    void createsDifferentWorkspacesWithoutGlobalLock() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        var directories =
+                new ProjectDirectoryService(
+                        localRoot.toString(), root.resolve("host").toString());
+        SandboxProperties properties = new SandboxProperties();
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+        DockerClient docker = mock(DockerClient.class);
+        AtomicInteger containerSequence = new AtomicInteger();
+        when(docker.createContainerCmd(anyString()))
+                .thenAnswer(
+                        ignored ->
+                                createCommand(
+                                        "container-" + containerSequence.incrementAndGet()));
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        when(docker.startContainerCmd("container-1"))
+                .thenAnswer(
+                        ignored -> {
+                            StartContainerCmd command = mock(StartContainerCmd.class);
+                            doAnswer(
+                                            invocation -> {
+                                                firstStarted.countDown();
+                                                releaseFirst.await(5, TimeUnit.SECONDS);
+                                                return null;
+                                            })
+                                    .when(command)
+                                    .exec();
+                            return command;
+                        });
+        when(docker.startContainerCmd("container-2"))
+                .thenAnswer(ignored -> mock(StartContainerCmd.class));
+        DockerContainerRuntime runtime =
+                new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories);
+        SandboxAllocation first = allocation(projectId + "/workspaces/1");
+        SandboxAllocation second = allocation(projectId + "/workspaces/2");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<SandboxAllocation> firstCreation =
+                    executor.submit(() -> runtime.create(first));
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+
+            Future<SandboxAllocation> secondCreation =
+                    executor.submit(() -> runtime.create(second));
+            assertEquals(
+                    "container-2",
+                    secondCreation.get(2, TimeUnit.SECONDS).getRuntimeHandle());
+
+            releaseFirst.countDown();
+            assertEquals(
+                    "container-1",
+                    firstCreation.get(5, TimeUnit.SECONDS).getRuntimeHandle());
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void destroysDifferentWorkspacesWithoutGlobalLock() throws Exception {
+        Path localRoot = Files.createDirectory(root.resolve("local"));
+        Long projectId = TestIds.next();
+        var directories =
+                new ProjectDirectoryService(
+                        localRoot.toString(), root.resolve("host").toString());
+        SandboxProperties properties = new SandboxProperties();
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
+        DockerClient docker = mock(DockerClient.class);
+        AtomicInteger containerSequence = new AtomicInteger();
+        when(docker.createContainerCmd(anyString()))
+                .thenAnswer(
+                        ignored ->
+                                createCommand(
+                                        "container-" + containerSequence.incrementAndGet()));
+        when(docker.startContainerCmd(anyString()))
+                .thenAnswer(ignored -> mock(StartContainerCmd.class));
+        CountDownLatch firstRemovalStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstRemoval = new CountDownLatch(1);
+        RemoveContainerCmd firstRemove = mock(RemoveContainerCmd.class);
+        when(firstRemove.withForce(true)).thenReturn(firstRemove);
+        when(firstRemove.withRemoveVolumes(true)).thenReturn(firstRemove);
+        doAnswer(
+                        invocation -> {
+                            firstRemovalStarted.countDown();
+                            releaseFirstRemoval.await(5, TimeUnit.SECONDS);
+                            return null;
+                        })
+                .when(firstRemove)
+                .exec();
+        RemoveContainerCmd secondRemove = mock(RemoveContainerCmd.class);
+        when(secondRemove.withForce(true)).thenReturn(secondRemove);
+        when(secondRemove.withRemoveVolumes(true)).thenReturn(secondRemove);
+        when(docker.removeContainerCmd("container-1")).thenReturn(firstRemove);
+        when(docker.removeContainerCmd("container-2")).thenReturn(secondRemove);
+        DockerContainerRuntime runtime =
+                new DockerContainerRuntime(
+                        docker,
+                        properties,
+                        paths,
+                        new SandboxBindFactory(paths, properties),
+                        directories);
+        SandboxAllocation first = allocation(projectId + "/workspaces/1");
+        SandboxAllocation second = allocation(projectId + "/workspaces/2");
+        runtime.create(first);
+        runtime.create(second);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> firstDestruction =
+                    executor.submit(() -> runtime.destroy(first.getId()));
+            assertTrue(firstRemovalStarted.await(5, TimeUnit.SECONDS));
+
+            Future<?> secondDestruction =
+                    executor.submit(() -> runtime.destroy(second.getId()));
+            secondDestruction.get(2, TimeUnit.SECONDS);
+
+            releaseFirstRemoval.countDown();
+            firstDestruction.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseFirstRemoval.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void createSkipsGitIdentityAndCacheMountsWhenDisabled() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         properties.setPersistentCaches(false);
         properties.setGitIdentityName("");
@@ -270,7 +441,7 @@ class DockerContainerRuntimeTest {
         assertEquals(
                 List.of(
                         "/qgents/project/.git",
-                        "/qgents/project/workspaces/default",
+                        "/qgents/project/workspaces/11",
                         "/workspace"),
                 Arrays.stream(hostConfigCaptor.getValue().getBinds())
                         .map(bind -> bind.getVolume().getPath())
@@ -286,7 +457,7 @@ class DockerContainerRuntimeTest {
     void destroyKeepsProjectCaches() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
         var directories =
                 new ProjectDirectoryService(
@@ -320,7 +491,7 @@ class DockerContainerRuntimeTest {
     void gitIdentityIsFallbackBelowRepositoryIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/11";
         String identityName = "Name #tag \"quoted\" \\ slash";
         String identityEmail = "agent+qa@example.com";
         SandboxProperties properties = new SandboxProperties();
@@ -397,21 +568,26 @@ class DockerContainerRuntimeTest {
     }
 
     private CreateContainerCmd stubContainerCreation(DockerClient docker) {
-        CreateContainerCmd createCmd = mock(CreateContainerCmd.class);
-        CreateContainerResponse response = mock(CreateContainerResponse.class);
+        CreateContainerCmd createCmd = createCommand("container-1");
         StartContainerCmd startCmd = mock(StartContainerCmd.class);
-        when(response.getId()).thenReturn("container-1");
-        when(createCmd.exec()).thenReturn(response);
-        when(createCmd.withName(any())).thenReturn(createCmd);
-        when(createCmd.withUser(any())).thenReturn(createCmd);
-        when(createCmd.withWorkingDir(any())).thenReturn(createCmd);
-        when(createCmd.withEnv(anyList())).thenReturn(createCmd);
-        when(createCmd.withLabels(any())).thenReturn(createCmd);
-        when(createCmd.withHostConfig(any(HostConfig.class))).thenReturn(createCmd);
-        when(createCmd.withCmd("sleep", "infinity")).thenReturn(createCmd);
         when(docker.createContainerCmd(anyString())).thenReturn(createCmd);
         when(docker.startContainerCmd(anyString())).thenReturn(startCmd);
         return createCmd;
+    }
+
+    private CreateContainerCmd createCommand(String containerId) {
+        CreateContainerCmd command = mock(CreateContainerCmd.class);
+        CreateContainerResponse response = mock(CreateContainerResponse.class);
+        when(response.getId()).thenReturn(containerId);
+        when(command.exec()).thenReturn(response);
+        when(command.withName(any())).thenReturn(command);
+        when(command.withUser(any())).thenReturn(command);
+        when(command.withWorkingDir(any())).thenReturn(command);
+        when(command.withEnv(anyList())).thenReturn(command);
+        when(command.withLabels(any())).thenReturn(command);
+        when(command.withHostConfig(any(HostConfig.class))).thenReturn(command);
+        when(command.withCmd("sleep", "infinity")).thenReturn(command);
+        return command;
     }
 
     private SandboxAllocation allocation(String storageKey) {

@@ -25,7 +25,7 @@ public class TopicLatestMessage {
     @Schema(description = "最新消息文本摘要；非文本消息为空")
     private String text;
 
-    // 最新消息类型，取值与消息类型枚举一致：TEXT/CODE/IMAGE/FILE/SYSTEM。
-    @Schema(description = "最新消息类型，取值与消息类型枚举一致：TEXT/CODE/IMAGE/FILE/SYSTEM")
+    // 最新消息类型，取值与消息类型枚举一致：TEXT/IMAGE/FILE/SYSTEM。
+    @Schema(description = "最新消息类型，取值与消息类型枚举一致：TEXT/IMAGE/FILE/SYSTEM")
     private String type;
 }

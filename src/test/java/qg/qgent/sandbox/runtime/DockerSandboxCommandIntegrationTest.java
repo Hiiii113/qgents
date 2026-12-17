@@ -17,6 +17,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -306,7 +307,7 @@ class DockerSandboxCommandIntegrationTest {
     private Harness startHarness(String tmpMountOverride) throws Exception {
         Long projectId = TestIds.next();
         Long workspaceId = TestIds.next();
-        String storageKey = projectId + "/workspaces/default";
+        String storageKey = projectId + "/workspaces/" + workspaceId;
         var directories = new ProjectDirectoryService(root.toString(), root.toString());
         var paths = new WorkspacePathResolver(directories);
         Path localWorkspace = paths.resolveLocal(storageKey);
@@ -319,6 +320,8 @@ class DockerSandboxCommandIntegrationTest {
         properties.setImageProfile("dev-tools");
         properties.setPersistentCaches(false);
         properties.setNetworkPolicy("none");
+        String hostUser = hostContainerUser();
+        if (hostUser != null) properties.setContainerUser(hostUser);
 
         DockerContainerRuntime runtime =
             tmpMountOverride == null
@@ -384,7 +387,6 @@ class DockerSandboxCommandIntegrationTest {
         WorkspaceEntity entity = new WorkspaceEntity();
         entity.setId(workspaceId);
         entity.setProjectId(projectId);
-        entity.setIsDefault(true);
         when(workspaceMapper.selectById(workspaceId)).thenReturn(entity);
 
         SandboxSessionManager sessions =
@@ -394,6 +396,11 @@ class DockerSandboxCommandIntegrationTest {
             new WorkSession() {
                 @Override
                 public Long workspaceId() {
+                    return workspaceId;
+                }
+
+                @Override
+                public Long readableWorkspaceId() {
                     return workspaceId;
                 }
 
@@ -408,12 +415,18 @@ class DockerSandboxCommandIntegrationTest {
                 }
 
                 @Override
+                public Long ensureLease() {
+                    sessions.acquireLease(1L, projectId, workspaceId);
+                    return workspaceId;
+                }
+
+                @Override
                 public void select(Long id) {
                     throw new UnsupportedOperationException();
                 }
             };
         session.ensure();
-        WorkspaceTools tools = new WorkspaceTools(1L, projectId, null, null, commands, session);
+        WorkspaceTools tools = new WorkspaceTools(1L, projectId, workspaceId, null, null, commands, session);
         return new Harness(workspaceId, localWorkspace, commands, tools, rows, logs);
     }
 
@@ -436,6 +449,13 @@ class DockerSandboxCommandIntegrationTest {
                 .responseTimeout(Duration.ofSeconds(60))
                 .build();
         return DockerClientImpl.getInstance(config, transport);
+    }
+
+    private String hostContainerUser() throws IOException {
+        if (Files.getFileAttributeView(root, PosixFileAttributeView.class) == null) return null;
+        Object uid = Files.getAttribute(root, "unix:uid");
+        Object gid = Files.getAttribute(root, "unix:gid");
+        return uid + ":" + gid;
     }
 
     private static ToolExecutionMapper executionMapper(Map<Long, ToolExecutionEntity> rows) {

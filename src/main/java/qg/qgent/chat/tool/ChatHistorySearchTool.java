@@ -27,18 +27,33 @@ public final class ChatHistorySearchTool {
     @Tool(
         name = "search_chat_history",
         description =
-            "Search messages in the current conversation by keyword. "
+            "Search messages in the current conversation by keyword and/or create-time range. "
+                + "Provide query, startTime, or endTime. Dates cover the full day; "
+                + "ISO-8601 timestamps accept UTC offsets and have inclusive bounds. "
                 + "Returns excerpts (up to 200 chars each); call read_chat_message with messageId for full text.")
     public ToolOutput searchChatHistory(
-        @ToolParam(description = "Non-blank search keyword") String query,
+        @ToolParam(
+            description = "Search keyword; optional when startTime or endTime is provided",
+            required = false)
+        String query,
+        @ToolParam(
+            description = "Inclusive start as ISO-8601 timestamp with UTC offset or YYYY-MM-DD date",
+            required = false)
+        String startTime,
+        @ToolParam(
+            description = "Inclusive end as ISO-8601 timestamp with UTC offset or YYYY-MM-DD date covering that day",
+            required = false)
+        String endTime,
         @ToolParam(description = "Max results (default 10, max 50)", required = false) Integer limit) {
-        if (query == null || query.isBlank()) {
-            return ToolOutput.error("CHAT_HISTORY_QUERY_REQUIRED", "query must not be blank");
+        if (blank(query) && blank(startTime) && blank(endTime)) {
+            return ToolOutput.error(
+                "CHAT_HISTORY_QUERY_REQUIRED", "provide query, startTime, or endTime");
         }
         return ToolErrors.execute("CHAT_HISTORY_UNAVAILABLE", "Failed to search chat history", () -> {
             int count = Math.max(1, Math.min(limit == null ? 10 : limit, 50));
             ChatHistoryService.SearchResult search =
-                history.searchChatHistory(actor, projectId, topicId, query, count);
+                history.searchChatHistory(
+                    actor, projectId, topicId, query, startTime, endTime, count);
             return ToolOutput.ok(
                 ChatToolOutput.formatSearch(topicId, search.messages(), count, search.truncated()));
         });
@@ -65,5 +80,9 @@ public final class ChatHistorySearchTool {
         } catch (NumberFormatException exception) {
             throw new ApiException(HttpStatus.BAD_REQUEST, code, message);
         }
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
     }
 }

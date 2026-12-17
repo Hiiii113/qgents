@@ -15,14 +15,15 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceService;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 首次代码工具调用时准备 Workspace 和沙箱；会话按工作区复用，由根 AgentRun 持有。
- * 同一 Workspace 的写入互斥只在本进程内通过会话缓存与初始化锁保证。
+ * 管理工作区的写租约，并按需为持有租约的根 AgentRun 准备沙箱。
+ * 写文件只需要工作区租约，容器命令在租约之上再准备沙箱；读工具不进入此层。
  */
 @Slf4j
 @Service
@@ -34,6 +35,7 @@ public class SandboxSessionManager {
     private final SandboxProperties properties;
     private final WorkspaceMapper workspaceMapper;
     private final SandboxMetrics metrics;
+    private final Map<Long, Long> leases = new ConcurrentHashMap<>();
     private final Map<Long, SandboxSession> sessions = new ConcurrentHashMap<>();
     private final Map<Long, ReentrantLock> acquireLocks = new ConcurrentHashMap<>();
 
@@ -60,7 +62,41 @@ public class SandboxSessionManager {
         this.properties = properties;
         this.workspaceMapper = workspaceMapper;
         this.metrics = metrics;
-        this.metrics.bindActiveSessions(sessions::size);
+        this.metrics.bindActiveSessions(leases::size);
+    }
+
+    /**
+     * 为根 AgentRun 取得工作区独占写租约，不启动沙箱容器。
+     */
+    public void acquireLease(Long agentRunId, Long projectId, Long workspaceId) {
+        long startNanos = System.nanoTime();
+        ReentrantLock acquireLock = lock(workspaceId);
+        if (!acquireLock.tryLock()) {
+            metrics.recordAcquire("lease_conflict", System.nanoTime() - startNanos);
+            throw leaseConflict("Workspace is currently being initialized by another AgentRun");
+        }
+        try {
+            Long existing = leases.get(workspaceId);
+            if (existing != null) {
+                if (!existing.equals(agentRunId)) {
+                    metrics.recordAcquire("lease_conflict", System.nanoTime() - startNanos);
+                    throw leaseConflict("Workspace is currently being modified by another AgentRun");
+                }
+                metrics.recordAcquire("reused", System.nanoTime() - startNanos);
+                return;
+            }
+            try {
+                WorkspaceEntity workspace = requireWorkspace(projectId, workspaceId);
+                prepareDirectory(workspace);
+                leases.put(workspaceId, agentRunId);
+                metrics.recordAcquire("created", System.nanoTime() - startNanos);
+            } catch (RuntimeException exception) {
+                metrics.recordAcquire("error", System.nanoTime() - startNanos);
+                throw exception;
+            }
+        } finally {
+            acquireLock.unlock();
+        }
     }
 
     /**
@@ -69,8 +105,7 @@ public class SandboxSessionManager {
      */
     public SandboxSession acquire(Long agentRunId, Long projectId, Long workspaceId) {
         long startNanos = System.nanoTime();
-        ReentrantLock acquireLock =
-            acquireLocks.computeIfAbsent(workspaceId, ignored -> new ReentrantLock());
+        ReentrantLock acquireLock = lock(workspaceId);
         // 初始化或释放已由其他线程处理时返回冲突，避免等待 沙箱初始化。
         if (!acquireLock.tryLock()) {
             metrics.recordAcquire("lease_conflict", System.nanoTime() - startNanos);
@@ -80,19 +115,34 @@ public class SandboxSessionManager {
                 "Workspace is currently being initialized by another AgentRun");
         }
         try {
+            Long leaseOwner = leases.get(workspaceId);
+            if (leaseOwner != null && !leaseOwner.equals(agentRunId)) {
+                metrics.recordAcquire("lease_conflict", System.nanoTime() - startNanos);
+                throw leaseConflict("Workspace is currently being modified by another AgentRun");
+            }
             SandboxSession existing = sessions.get(workspaceId);
             if (existing != null) {
                 if (!existing.agentRunId().equals(agentRunId)) {
                     metrics.recordAcquire("lease_conflict", System.nanoTime() - startNanos);
-                    throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "WORKSPACE_WRITE_LEASE_HELD",
-                        "Workspace is currently being modified by another AgentRun");
+                    throw leaseConflict("Workspace is currently being modified by another AgentRun");
                 }
                 metrics.recordAcquire("reused", System.nanoTime() - startNanos);
                 return existing;
             }
-            SandboxSession created = doAcquire(agentRunId, projectId, workspaceId);
+            boolean createdLease = false;
+            if (leaseOwner == null) {
+                WorkspaceEntity workspace = requireWorkspace(projectId, workspaceId);
+                prepareDirectory(workspace);
+                leases.put(workspaceId, agentRunId);
+                createdLease = true;
+            }
+            SandboxSession created;
+            try {
+                created = createSandbox(agentRunId, workspaceId);
+            } catch (RuntimeException exception) {
+                if (createdLease) leases.remove(workspaceId, agentRunId);
+                throw exception;
+            }
             sessions.put(workspaceId, created);
             metrics.recordAcquire("created", System.nanoTime() - startNanos);
             return created;
@@ -139,16 +189,19 @@ public class SandboxSessionManager {
         if (workspaceId == null || agentRunId == null) {
             return;
         }
-        ReentrantLock acquireLock =
-            acquireLocks.computeIfAbsent(workspaceId, ignored -> new ReentrantLock());
-        // acquire() 失败后编排器仍会进入 finally；释放路径不能再次阻塞在同一把卡死的锁上。
-        // 持锁者完成后会负责自己的会话清理，当前 AgentRun 没有可安全移除的会话时直接返回。
-        if (!acquireLock.tryLock()) {
-            return;
-        }
+        ReentrantLock acquireLock = lock(workspaceId);
+        // 不能 tryLock 失败就返回：抢不到锁意味着另一个线程正在竞争同一工作区，
+        // 直接返回会让本运行的租约永久残留；等待持锁者结束后再按 owner 条件释放。
+        acquireLock.lock();
         try {
+            Long leaseOwner = leases.get(workspaceId);
+            if (leaseOwner == null || !agentRunId.equals(leaseOwner)) {
+                return;
+            }
+            if (!leases.remove(workspaceId, leaseOwner)) {
+                return;
+            }
             SandboxSession session = sessions.get(workspaceId);
-            // acquire 可能因其他 AgentRun 已持有会话而失败；只能清理自己的会话。
             if (session == null || !agentRunId.equals(session.agentRunId())) {
                 return;
             }
@@ -169,20 +222,65 @@ public class SandboxSessionManager {
     }
 
     /**
-     * 清理任务销毁过期 Sandbox 后同步移除对应会话缓存，避免残留会话继续占用 Workspace。
+     * 返回指定工作区当前是否存在写租约。
+     */
+    public boolean hasWriteLease(Long workspaceId) {
+        return workspaceId != null && leases.containsKey(workspaceId);
+    }
+
+    /**
+     * 返回指定工作区的写租约是否仍由该 AgentRun 持有。
+     */
+    public boolean holdsWriteLease(Long workspaceId, Long agentRunId) {
+        return workspaceId != null
+            && agentRunId != null
+            && agentRunId.equals(leases.get(workspaceId));
+    }
+
+    /**
+     * 返回指定工作区的沙箱会话与写租约是否仍由该 AgentRun 持有。
+     */
+    public boolean holdsSandbox(Long workspaceId, Long agentRunId) {
+        if (workspaceId == null || agentRunId == null) {
+            return false;
+        }
+        SandboxSession session = sessions.get(workspaceId);
+        return session != null
+            && agentRunId.equals(session.agentRunId())
+            && agentRunId.equals(leases.get(workspaceId));
+    }
+
+    /**
+     * 清理任务销毁过期 Sandbox 后同步移除对应会话缓存与写租约，避免残留状态继续占用 Workspace。
      */
     public void forgetSandbox(UUID sandboxId) {
         if (sandboxId == null) {
             return;
         }
-        sessions.forEach((workspaceId, session) -> {
-            if (sandboxId.equals(session.sandboxId()) && sessions.remove(workspaceId, session)) {
-                log.info(
-                    "sandbox session forgotten workspaceId={} sandboxId={}",
-                    workspaceId,
-                    sandboxId);
+        List<Long> workspaces =
+            sessions.entrySet().stream()
+                .filter(entry -> sandboxId.equals(entry.getValue().sandboxId()))
+                .map(Map.Entry::getKey)
+                .toList();
+        for (Long workspaceId : workspaces) {
+            ReentrantLock acquireLock = lock(workspaceId);
+            acquireLock.lock();
+            try {
+                SandboxSession session = sessions.get(workspaceId);
+                if (session == null || !sandboxId.equals(session.sandboxId())) {
+                    continue;
+                }
+                if (sessions.remove(workspaceId, session)) {
+                    leases.remove(workspaceId, session.agentRunId());
+                    log.info(
+                        "sandbox session forgotten workspaceId={} sandboxId={}",
+                        workspaceId,
+                        sandboxId);
+                }
+            } finally {
+                acquireLock.unlock();
             }
-        });
+        }
     }
 
     /**
@@ -207,16 +305,33 @@ public class SandboxSessionManager {
         });
     }
 
-    private SandboxSession doAcquire(Long agentRunId, Long projectId, Long workspaceId) {
+    private WorkspaceEntity requireWorkspace(Long projectId, Long workspaceId) {
         WorkspaceEntity workspace = workspaceMapper.selectById(workspaceId);
         if (workspace == null || !projectId.equals(workspace.getProjectId()))
             throw new IllegalArgumentException("工作区不存在");
-        // 目录按需建立；同一项目同一仓库的 Git 数据在首次准备 worktree 时创建。
-        projectDirectories.workspace(projectId, WorkspaceService.directoryName(workspace));
+        return workspace;
+    }
+
+    private void prepareDirectory(WorkspaceEntity workspace) {
+        projectDirectories.workspace(
+            workspace.getProjectId(), WorkspaceService.directoryName(workspace));
+    }
+
+    private SandboxSession createSandbox(Long agentRunId, Long workspaceId) {
+        WorkspaceEntity workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null) throw new IllegalArgumentException("工作区不存在");
         String storageKey = WorkspaceService.storageKey(workspace);
         SandboxAllocation sandbox =
             sandboxes.create(
                 UUID.randomUUID(), agentRunId, storageKey, properties.getImageProfile());
         return new SandboxSession(agentRunId, workspaceId, sandbox.getId(), storageKey);
+    }
+
+    private ReentrantLock lock(Long workspaceId) {
+        return acquireLocks.computeIfAbsent(workspaceId, ignored -> new ReentrantLock());
+    }
+
+    private static ApiException leaseConflict(String message) {
+        return new ApiException(HttpStatus.CONFLICT, "WORKSPACE_WRITE_LEASE_HELD", message);
     }
 }

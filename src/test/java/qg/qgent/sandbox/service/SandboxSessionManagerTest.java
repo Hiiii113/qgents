@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -62,6 +63,60 @@ class SandboxSessionManagerTest {
     }
 
     @Test
+    void leaseOnlyAcquisitionDoesNotCreateSandboxAndRejectsOtherRuns() {
+        workspace();
+
+        sessions.acquireLease(runId, projectId, workspaceId);
+
+        verify(directories).workspace(projectId, workspaceId.toString());
+        verifyNoInteractions(sandboxes);
+        sessions.acquireLease(runId, projectId, workspaceId);
+        Long otherRunId = TestIds.next();
+        assertThatThrownBy(() -> sessions.acquireLease(otherRunId, projectId, workspaceId))
+            .isInstanceOfSatisfying(
+                ApiException.class,
+                failure -> {
+                    assertThat(failure.status().value()).isEqualTo(409);
+                    assertThat(failure.code()).isEqualTo("WORKSPACE_WRITE_LEASE_HELD");
+                });
+        assertThatThrownBy(() -> sessions.acquire(otherRunId, projectId, workspaceId))
+            .isInstanceOfSatisfying(
+                ApiException.class,
+                failure ->
+                    assertThat(failure.code()).isEqualTo("WORKSPACE_WRITE_LEASE_HELD"));
+        verifyNoInteractions(sandboxes);
+
+        sessions.release(workspaceId, otherRunId);
+        assertThatThrownBy(() -> sessions.acquireLease(otherRunId, projectId, workspaceId))
+            .isInstanceOf(ApiException.class);
+
+        sessions.release(workspaceId, runId);
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+        verifyNoInteractions(sandboxes);
+    }
+
+    @Test
+    void sandboxAcquisitionAfterLeaseCreatesOneSessionAndReleaseClearsLease() {
+        workspace();
+        SandboxAllocation sandbox = allocation();
+        when(sandboxes.create(any(), any(), anyString(), anyString())).thenReturn(sandbox);
+
+        sessions.acquireLease(runId, projectId, workspaceId);
+        verifyNoInteractions(sandboxes);
+
+        SandboxSession first = sessions.acquire(runId, projectId, workspaceId);
+        assertThat(first.sandboxId()).isEqualTo(sandbox.getId());
+        assertThat(sessions.acquire(runId, projectId, workspaceId)).isSameAs(first);
+        verify(sandboxes, times(1)).create(any(), any(), anyString(), anyString());
+
+        sessions.release(workspaceId, runId);
+
+        verify(sandboxes).destroy(sandbox.getId());
+        Long otherRunId = TestIds.next();
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+    }
+
+    @Test
     void anotherAgentRunIsRejectedWhileWorkspaceIsInUse() {
         workspace();
         when(sandboxes.create(any(), any(), anyString(), anyString())).thenReturn(allocation());
@@ -89,6 +144,7 @@ class SandboxSessionManagerTest {
         verify(workspaces, never()).updateById(any(WorkspaceEntity.class));
         assertThatThrownBy(() -> sessions.require(workspaceId))
             .isInstanceOf(IllegalStateException.class);
+        sessions.acquireLease(TestIds.next(), projectId, workspaceId);
     }
 
     @Test
@@ -137,20 +193,69 @@ class SandboxSessionManagerTest {
     }
 
     @Test
-    void cleanupForgetsDestroyedSandboxSoWorkspaceCanBeReacquired() {
+    void cleanupForgetsDestroyedSandboxAndLeaseSoAnotherRunCanAcquire() {
         workspace();
         SandboxAllocation first = allocation();
         SandboxAllocation second = allocation();
         when(sandboxes.create(any(), any(), anyString(), anyString()))
             .thenReturn(first, second);
+        sessions.acquireLease(runId, projectId, workspaceId);
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isFalse();
+
         SandboxSession session = sessions.acquire(runId, projectId, workspaceId);
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isTrue();
+        assertThat(sessions.holdsSandbox(workspaceId, TestIds.next())).isFalse();
 
         sessions.forgetSandbox(session.sandboxId());
 
         assertThatThrownBy(() -> sessions.require(workspaceId))
             .isInstanceOf(IllegalStateException.class);
+        assertThat(sessions.hasWriteLease(workspaceId)).isFalse();
+        assertThat(sessions.holdsSandbox(workspaceId, runId)).isFalse();
+        Long otherRunId = TestIds.next();
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+        assertThat(sessions.hasWriteLease(workspaceId)).isTrue();
+        assertThat(sessions.holdsSandbox(workspaceId, otherRunId)).isFalse();
+        sessions.release(workspaceId, otherRunId);
         assertThat(sessions.acquire(runId, projectId, workspaceId).sandboxId())
             .isEqualTo(second.getId());
+    }
+
+    @Test
+    void releaseWaitsForConcurrentAcquisitionInsteadOfLeakingLease() throws Exception {
+        workspace();
+        sessions.acquireLease(runId, projectId, workspaceId);
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch finishCreating = new CountDownLatch(1);
+        SandboxAllocation sandbox = allocation();
+        when(sandboxes.create(any(), any(), anyString(), anyString()))
+            .thenAnswer(
+                invocation -> {
+                    creating.countDown();
+                    assertThat(finishCreating.await(5, TimeUnit.SECONDS)).isTrue();
+                    return sandbox;
+                });
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var acquiring = executor.submit(() -> sessions.acquire(runId, projectId, workspaceId));
+            assertThat(creating.await(5, TimeUnit.SECONDS)).isTrue();
+            var releasing = executor.submit(() -> sessions.release(workspaceId, runId));
+            assertThatThrownBy(() -> releasing.get(100, TimeUnit.MILLISECONDS))
+                .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            finishCreating.countDown();
+            assertThat(acquiring.get(5, TimeUnit.SECONDS).sandboxId())
+                .isEqualTo(sandbox.getId());
+            releasing.get(5, TimeUnit.SECONDS);
+        } finally {
+            finishCreating.countDown();
+        }
+
+        assertThat(sessions.hasWriteLease(workspaceId)).isFalse();
+        assertThatThrownBy(() -> sessions.require(workspaceId))
+            .isInstanceOf(IllegalStateException.class);
+        Long otherRunId = TestIds.next();
+        sessions.acquireLease(otherRunId, projectId, workspaceId);
+        assertThat(sessions.hasWriteLease(workspaceId)).isTrue();
     }
 
     @Test
@@ -169,7 +274,6 @@ class SandboxSessionManagerTest {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(workspaceId);
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
         when(workspaces.selectById(workspaceId)).thenReturn(workspace);
         return workspace;
     }
@@ -179,7 +283,7 @@ class SandboxSessionManagerTest {
         return new SandboxAllocation(
             UUID.randomUUID(),
             runId,
-            projectId + "/workspaces/default",
+            projectId + "/workspaces/" + workspaceId,
             "dev-tools",
             "READY",
             "FAKE",

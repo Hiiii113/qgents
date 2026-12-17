@@ -12,6 +12,7 @@ import qg.qgent.mcp.service.McpConnections.Authorized;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -21,20 +22,36 @@ public class McpOperations {
     private final McpConnections connections;
     private final McpCredentials credentials;
     private final McpRemote remote;
+    private final McpCatalogCache catalogCache;
 
     public List<String> test(Long projectId, Long actor, long serverId) {
+        return refresh(projectId, actor, serverId);
+    }
+
+    public List<String> refresh(Long projectId, Long actor, long serverId) {
         Supplier<Authorized> authorize = () -> connections.authorizeTest(projectId, actor, serverId);
-        return execute(authorize.get(), authorize, remote::list).stream().map(McpSchema.Tool::name).toList();
+        long generation = catalogCache.generation(serverId);
+        Authorized connection = authorize.get();
+        return loadCatalog(serverId, connection, authorize, generation).tools().stream()
+            .map(McpSchema.Tool::name)
+            .toList();
     }
 
     public List<McpServer> assigned(RunActor actor) {
         return connections.assigned(actor.projectId(), actor.agentId(), actor.userId());
     }
 
+    public long catalogEpoch() {
+        return catalogCache.invalidationEpoch();
+    }
+
     public Catalog discover(RunActor actor, long serverId) {
         Supplier<Authorized> authorize = authorization(actor, serverId);
+        long generation = catalogCache.generation(serverId);
         Authorized connection = authorize.get();
-        return new Catalog(version(connection.credential()), execute(connection, authorize, remote::list));
+        CredentialVersion version = version(connection.credential());
+        return cachedCatalog(serverId, connection, version, generation)
+            .orElseGet(() -> loadCatalog(serverId, connection, authorize, generation));
     }
 
     public McpSchema.CallToolResult call(RunActor actor, long serverId, CredentialVersion version,
@@ -42,11 +59,47 @@ public class McpOperations {
         Supplier<Authorized> authorize = authorization(actor, serverId);
         Authorized connection = authorize.get();
         requireSame(version, connection);
-        return execute(connection, authorize, (endpoint, token) -> remote.call(endpoint, token, tool, arguments));
+        try {
+            McpSchema.CallToolResult result =
+                execute(
+                    connection,
+                    authorize,
+                    (endpoint, token) -> remote.call(endpoint, token, tool, arguments));
+            if (McpRemote.indicatesToolNotFound(result)) {
+                catalogCache.invalidate(serverId);
+            }
+            return result;
+        } catch (McpRemote.ToolNotFoundException error) {
+            catalogCache.invalidate(serverId);
+            throw error;
+        }
     }
 
     private Supplier<Authorized> authorization(RunActor actor, long serverId) {
         return () -> connections.authorize(actor.projectId(), actor.agentId(), actor.userId(), serverId);
+    }
+
+    private Optional<Catalog> cachedCatalog(
+        long serverId, Authorized connection, CredentialVersion version, long generation) {
+        Optional<Catalog> cached = catalogCache.get(serverId, version, generation);
+        if (cached.isEmpty()) {
+            return cached;
+        }
+        credentials.currentToken(connection.credential());
+        if (credentials.needsRefresh(connection.credential())
+            && connection.credential().refreshToken() == null) {
+            credentials.refresh(connection.server(), connection.credential(), null);
+        }
+        return cached;
+    }
+
+    private Catalog loadCatalog(
+        long serverId, Authorized connection, Supplier<Authorized> authorize, long generation) {
+        CredentialVersion version = version(connection.credential());
+        List<McpSchema.Tool> tools = List.copyOf(execute(connection, authorize, remote::list));
+        Catalog catalog = new Catalog(version, tools);
+        catalogCache.put(serverId, version, generation, tools);
+        return catalog;
     }
 
     private <T> T execute(Authorized connection, Supplier<Authorized> authorize, BiFunction<URI, String, T> action) {

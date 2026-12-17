@@ -2,43 +2,90 @@ package qg.qgent.sandbox.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.exception.SandboxException;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
+import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.mapper.WorkspaceMapper;
+import qg.qgent.workspace.service.WorkspaceService;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
- * Workspace 文件操作入口：校验工作区会话后直接调用进程内文件处理器，
- * 统一保留读取窗口、路径边界、执行结果和失败码。
+ * Workspace 文件操作入口：直接解析本地工作区并调用进程内文件处理器，
+ * 不启动容器也不管理写租约，统一保留路径边界、执行结果和失败码。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class SandboxFiles {
-    private final SandboxSessionManager sessions;
     private final WorkspacePathResolver paths;
+    private final WorkspaceMapper workspaces;
     private final FileReadTool read;
     private final FileWriteTool write;
     private final FileEditTool edit;
+    private final FileSearchTool search;
+
+    private static final String WORKSPACE_NOT_READY = "WORKSPACE_NOT_READY";
+    private static final String WORKSPACE_NOT_CREATED =
+        "Workspace has not been created yet; call prepare_workspace first";
+    private static final String WORKSPACE_NOT_PREPARED =
+        "No repository has been prepared in this workspace yet; call prepare_workspace first";
 
     public ToolOutput readFile(Long id, String path, int startLine, int lineCount, int byteOffset) {
-        return execute(id, (session, workspace) ->
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        return execute(id, false, true, workspace ->
             read.read(workspace, path, startLine, lineCount, byteOffset));
     }
 
     public ToolOutput writeFile(Long id, String path, String content) {
-        return mutate(id, (session, workspace) -> write.write(workspace, path, content));
+        return mutate(id, workspace -> write.write(workspace, path, content));
     }
 
     public ToolOutput editFile(Long id, String path, List<FileEditTool.Edit> edits) {
-        return mutate(id, (session, workspace) -> edit.edit(workspace, path, edits));
+        return mutate(id, workspace -> edit.edit(workspace, path, edits));
+    }
+
+    public ToolOutput findFiles(Long id, String path, String glob, int limit) {
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        return execute(id, false, true, workspace -> search.find(workspace, path, glob, limit));
+    }
+
+    public ToolOutput grepSearch(
+        Long id,
+        String pattern,
+        boolean fixedStrings,
+        String path,
+        String glob,
+        boolean ignoreCase,
+        FileSearchTool.GrepMode mode,
+        int contextLines) {
+        if (id == null) return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        return execute(
+            id,
+            false,
+            true,
+            workspace ->
+                search.grep(
+                    workspace,
+                    pattern,
+                    fixedStrings,
+                    path,
+                    glob,
+                    ignoreCase,
+                    mode,
+                    contextLines));
     }
 
     /**
@@ -46,7 +93,7 @@ public class SandboxFiles {
      */
     private ToolOutput mutate(Long id, FileOperation operation) {
         try {
-            return execute(id, operation);
+            return execute(id, true, false, operation);
         } catch (RuntimeException exception) {
             return ToolOutput.error(
                 "TOOL_FAILED",
@@ -54,11 +101,23 @@ public class SandboxFiles {
         }
     }
 
-    private ToolOutput execute(Long id, FileOperation operation) {
-        SandboxSession session = sessions.require(id);
-        Path workspace = paths.resolveLocal(session.storageKey());
+    private ToolOutput execute(
+        Long id, boolean createDirectory, boolean requirePrepared, FileOperation operation) {
         try {
-            return operation.apply(session, workspace);
+            WorkspaceEntity entity = workspaces.selectById(id);
+            if (entity == null) {
+                throw new SandboxException(
+                    HttpStatus.NOT_FOUND,
+                    "WORKSPACE_NOT_FOUND",
+                    "Workspace does not exist");
+            }
+            String key = WorkspaceService.storageKey(entity);
+            Path workspace =
+                createDirectory ? paths.resolveLocal(key) : paths.resolveLocalPath(key);
+            if (requirePrepared && isUnprepared(workspace)) {
+                return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_PREPARED);
+            }
+            return operation.apply(workspace);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return ToolOutput.error("TOOL_EXECUTION_TIMED_OUT", "Tool execution timed out or was interrupted");
@@ -78,8 +137,19 @@ public class SandboxFiles {
         }
     }
 
+    private boolean isUnprepared(Path workspace) {
+        if (!Files.isDirectory(workspace)) {
+            return true;
+        }
+        try (Stream<Path> entries = Files.list(workspace)) {
+            return entries.findAny().isEmpty();
+        } catch (IOException exception) {
+            return false;
+        }
+    }
+
     @FunctionalInterface
     private interface FileOperation {
-        ToolOutput apply(SandboxSession session, Path workspace) throws InterruptedException;
+        ToolOutput apply(Path workspace) throws InterruptedException;
     }
 }

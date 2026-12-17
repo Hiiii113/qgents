@@ -132,6 +132,43 @@ class MessageServiceTest {
     }
 
     @Test
+    void codeMessageTypeIsRejectedBeforeSaving() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        TopicEntity group = new TopicEntity();
+        group.setId(topicId);
+        group.setProjectId(projectId);
+        MessageMapper messages = mock(MessageMapper.class);
+        TopicMapper groups = mock(TopicMapper.class);
+        when(groups.selectOne(any())).thenReturn(group);
+        MessageService service =
+                new MessageService(
+                        messages,
+                        groups,
+                        mock(DirectConversationMapper.class),
+                        mock(UserMapper.class),
+                        mock(TopicService.class),
+                        new ObjectMapper(),
+                        mock(EventService.class),
+                        mock(NotificationService.class),
+                        new MessageViews(
+                                mock(UserMapper.class),
+                                mock(AgentMapper.class),
+                                mock(AttachmentService.class),
+                                new ObjectMapper()),
+                        mock(ApplicationEventPublisher.class));
+        MessageSendRequest request = new MessageSendRequest();
+        request.setType("CODE");
+        request.setContent(Map.of("language", "java", "code", "return 42;"));
+
+        assertThatThrownBy(() -> service.send(TestIds.next(), projectId, topicId, request))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        error -> assertThat(error.code()).isEqualTo("MESSAGE_TYPE_INVALID"));
+        verify(messages, never()).insert(any(MessageEntity.class));
+    }
+
+    @Test
     void mentioningAgentOutsideTheTopicIsRejectedBeforeSaving() {
         Long projectId = TestIds.next(),
                 topicId = TestIds.next(),

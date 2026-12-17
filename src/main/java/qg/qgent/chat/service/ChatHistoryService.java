@@ -10,7 +10,14 @@ import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.ApiException;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * 按Topic 成员权限读取近期消息、搜索聊天和转换结构化正文。
@@ -18,6 +25,8 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class ChatHistoryService {
+    private static final Pattern DATE_ONLY = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+
     private final MessageMapper messageMapper;
     private final TopicService groupService;
     private final ObjectMapper mapper;
@@ -38,25 +47,133 @@ public class ChatHistoryService {
     }
 
     /**
-     * 在指定项目Topic内按关键字检索历史聊天记录。Skill 与 Memory 不属于聊天检索范围。
-     * 多取一条判定是否还有更多命中，返回不超过有界 limit 的 messages 与 truncated。
+     * 在指定项目Topic内按关键字和/或创建时间范围检索历史聊天记录。
+     * Skill 与 Memory 不属于聊天检索范围。多取一条判定是否还有更多命中，
+     * 返回不超过有界 limit 的 messages 与 truncated。
      */
     public SearchResult searchChatHistory(
-        Long actor, Long projectId, Long topicId, String query, Integer limit) {
+        Long actor,
+        Long projectId,
+        Long topicId,
+        String query,
+        String startTime,
+        String endTime,
+        Integer limit) {
         groupService.requireTopicMember(projectId, topicId, actor);
-        if (query == null || query.isBlank()) {
+        String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
+        ParsedTime start = parseTime(startTime, "startTime");
+        ParsedTime end = parseTime(endTime, "endTime");
+        if (normalizedQuery == null && start == null && end == null) {
             throw new ApiException(
-                HttpStatus.BAD_REQUEST, "CHAT_SEARCH_QUERY_REQUIRED", "聊天检索关键字不能为空");
+                HttpStatus.BAD_REQUEST,
+                "CHAT_SEARCH_QUERY_REQUIRED",
+                "聊天检索关键词或时间范围不能为空");
         }
+        SearchWindow window = searchWindow(start, end);
+        boolean fullText = normalizedQuery != null && suitableForFullText(normalizedQuery);
+        String likePattern =
+            normalizedQuery == null || fullText ? null : likePattern(normalizedQuery);
         int count = Math.min(Math.max(limit == null ? 10 : limit, 1), 50);
         List<ContextMessage> found =
             messageMapper
-                .searchByQuery(projectId, List.of(topicId), query.trim(), count + 1)
+                .searchByQuery(
+                    projectId,
+                    List.of(topicId),
+                    normalizedQuery,
+                    fullText,
+                    likePattern,
+                    window.startAt(),
+                    window.endAt(),
+                    window.endInclusive(),
+                    count + 1)
                 .stream()
                 .map(this::toContextMessage)
                 .toList();
         return new SearchResult(found.subList(0, Math.min(count, found.size())), found.size() > count);
     }
+
+    private ParsedTime parseTime(String value, String field) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.trim();
+        try {
+            if (DATE_ONLY.matcher(text).matches()) {
+                return new ParsedTime(
+                    LocalDate.parse(text, DateTimeFormatter.ISO_LOCAL_DATE).atStartOfDay(), true);
+            }
+            LocalDateTime utc =
+                OffsetDateTime.parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                    .withOffsetSameInstant(ZoneOffset.UTC)
+                    .toLocalDateTime();
+            return new ParsedTime(utc, false);
+        } catch (DateTimeParseException exception) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "CHAT_SEARCH_TIME_INVALID",
+                field + " 必须是 ISO-8601 UTC 时间或 YYYY-MM-DD 日期");
+        }
+    }
+
+    private SearchWindow searchWindow(ParsedTime start, ParsedTime end) {
+        LocalDateTime startAt = start == null ? null : start.value();
+        LocalDateTime endAt = null;
+        boolean endInclusive = false;
+        if (end != null) {
+            if (end.dateOnly()) {
+                endAt = end.value().plusDays(1);
+            } else {
+                endAt = end.value();
+                endInclusive = true;
+            }
+        }
+        if (startAt != null && endAt != null) {
+            boolean invalid =
+                endInclusive ? startAt.isAfter(endAt) : !startAt.isBefore(endAt);
+            if (invalid) {
+                throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "CHAT_SEARCH_TIME_RANGE_INVALID",
+                    "startTime 不能晚于 endTime");
+            }
+        }
+        return new SearchWindow(startAt, endAt, endInclusive);
+    }
+
+    /**
+     * ngram 适合连续字母文本；单字符、数字代码和含符号的精确片段回退到 LIKE。
+     */
+    private static boolean suitableForFullText(String query) {
+        boolean sawLetter = false;
+        int tokenLength = 0;
+        for (int offset = 0; offset < query.length(); ) {
+            int codePoint = query.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            if (Character.isLetter(codePoint)) {
+                sawLetter = true;
+                tokenLength++;
+            } else if (Character.isWhitespace(codePoint)) {
+                if (tokenLength == 1) {
+                    return false;
+                }
+                tokenLength = 0;
+            } else {
+                return false;
+            }
+        }
+        return sawLetter && tokenLength >= 2;
+    }
+
+    private static String likePattern(String query) {
+        String escaped =
+            query.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+        return "%" + escaped + "%";
+    }
+
+    private record ParsedTime(LocalDateTime value, boolean dateOnly) {}
+
+    private record SearchWindow(
+        LocalDateTime startAt, LocalDateTime endAt, boolean endInclusive) {}
 
     /** 模型可见的检索结果：messages 已按调用方的有界 limit 裁剪。 */
     public record SearchResult(List<ContextMessage> messages, boolean truncated) { }
@@ -82,7 +199,7 @@ public class ChatHistoryService {
     }
 
     /**
-     * 提取文本或代码正文；附件仅保留 ID、名称、媒体类型和声明大小供按需读取。
+     * 提取文本正文；附件仅保留 ID、名称、媒体类型和声明大小供按需读取。
      */
     private ContextMessage toContextMessage(MessageEntity m) {
         Map<?, ?> content = parseContent(m);
@@ -90,7 +207,7 @@ public class ChatHistoryService {
         String text =
             "IMAGE".equals(type) || "FILE".equals(type)
                 ? ""
-                : Objects.toString(content.get("CODE".equals(type) ? "code" : "text"), "");
+                : Objects.toString(content.get("text"), "");
         String attachmentId = stringField(content, "attachmentId");
         ContextMessage message =
             new ContextMessage(

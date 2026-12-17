@@ -1,12 +1,20 @@
 package qg.qgent.eval;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import qg.qgent.harness.entity.AgentRunToolEntity;
 import qg.qgent.harness.model.ModelClient;
@@ -18,6 +26,13 @@ import qg.qgent.harness.model.ModelClient;
  * 整题仍维持严格判定：全部必要条件与验收点通过才判 PASS。
  */
 public final class EvalGrader {
+
+    private static final ObjectMapper RUBRIC_JSON =
+        new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Set<String> RUBRIC_ANSWER_FIELDS =
+        Set.of("question", "passed", "reason");
 
     private EvalGrader() {}
 
@@ -48,7 +63,23 @@ public final class EvalGrader {
     private record CheckOutcome(
         EvalReport.CheckResult summary,
         List<EvalReport.CriterionResult> criteria,
-        String failureCategory) {}
+        String failureCategory,
+        boolean graderError) {
+        private CheckOutcome(
+            EvalReport.CheckResult summary,
+            List<EvalReport.CriterionResult> criteria,
+            String failureCategory) {
+            this(summary, criteria, failureCategory, false);
+        }
+    }
+
+    private record RubricAnswer(boolean passed, String reason) {}
+
+    private record RubricParseResult(Map<Integer, RubricAnswer> answers, String error) {
+        private static RubricParseResult invalid(String error) {
+            return new RubricParseResult(Map.of(), error);
+        }
+    }
 
     public static GradingResult grade(EvalCase evalCase, GradingContext ctx)
         throws IOException, InterruptedException {
@@ -56,6 +87,8 @@ public final class EvalGrader {
         List<EvalReport.CriterionResult> allCriteria = new ArrayList<>();
         List<String> evidence = new ArrayList<>();
         String firstFailureCategory = null;
+        String firstErrorCategory = null;
+        boolean graderError = false;
 
         List<EvalCase.CheckSpec> specs = evalCase.getChecks();
         for (int index = 0; index < specs.size(); index++) {
@@ -73,12 +106,20 @@ public final class EvalGrader {
             results.add(outcome.summary());
             allCriteria.addAll(outcome.criteria());
             evidence.add(
-                (outcome.summary().passed() ? "[PASS] " : "[FAIL] ")
+                (outcome.summary().passed()
+                        ? "[PASS] "
+                        : outcome.graderError() ? "[ERROR] " : "[FAIL] ")
                     + outcome.summary().kind()
                     + ": "
                     + outcome.summary().detail());
             if (!outcome.summary().passed() && firstFailureCategory == null) {
                 firstFailureCategory = outcome.failureCategory();
+            }
+            if (outcome.graderError()) {
+                graderError = true;
+                if (firstErrorCategory == null) {
+                    firstErrorCategory = outcome.failureCategory();
+                }
             }
         }
 
@@ -90,6 +131,17 @@ public final class EvalGrader {
         boolean allPassed = checksPassed && requiredCriteriaPassed;
         if (allPassed) {
             return new GradingResult(EvalReport.Verdict.PASS, null, null, results, allCriteria, evidence);
+        }
+        if (graderError) {
+            String failureCategory = firstErrorCategory != null ? firstErrorCategory : "GRADER_ERROR";
+            String failureSummary = buildGraderErrorSummary(results, allCriteria);
+            return new GradingResult(
+                EvalReport.Verdict.ERROR,
+                failureCategory,
+                failureSummary,
+                results,
+                allCriteria,
+                evidence);
         }
         String failureCategory = firstFailureCategory != null ? firstFailureCategory : "CHECK_FAILED";
         String failureSummary = buildFailureSummary(results, allCriteria);
@@ -410,41 +462,76 @@ public final class EvalGrader {
                 "RUBRIC_UNAVAILABLE");
         }
         StringBuilder prompt = new StringBuilder();
-        prompt.append("请严格根据以下 Agent 最终回复，逐条回答是非题。每行只输出 `Q序号: YES - 简短理由` 或 `Q序号: NO - 简短理由`。\n\n");
+        prompt.append(
+            """
+            请严格根据以下 Agent 最终回复，逐条判断检查项。
+            只输出一个 JSON 对象，不要输出其他文字。格式必须为：
+            {"answers":[{"question":1,"passed":true,"reason":"简短理由"}]}
+            question 必须覆盖 1 到题数，passed 必须是 JSON 布尔值 true 或 false，reason 可选。
+
+            """);
         prompt.append("【Agent 回复】\n").append(ctx.finalResponse()).append("\n\n【检查项】\n");
         for (int i = 0; i < questions.size(); i++) {
             prompt.append("Q").append(i + 1).append(": ").append(questions.get(i)).append("\n");
         }
         String judgeOutput =
             ctx.judgeModel()
-                .complete("你是严格的评测裁判，只依据给定文本客观判断 YES 或 NO，不得臆测。", prompt.toString());
+                .complete(
+                    "你是严格的评测裁判，只依据给定文本客观判断每个检查项，不得臆测，并且只返回约定 JSON。",
+                    prompt.toString());
+        RubricParseResult parsed = parseRubricOutput(judgeOutput, questions.size());
+        if (parsed.error() != null) {
+            String summary = "Judge 输出无效，未判定：" + parsed.error();
+            for (int i = 0; i < questions.size(); i++) {
+                criteria.add(
+                    new EvalReport.CriterionResult(
+                        prefix(checkIndex, "rubric") + ".q" + (i + 1),
+                        "rubric",
+                        questions.get(i),
+                        EvalReport.CriterionStatus.NOT_RUN,
+                        true,
+                        summary));
+            }
+            return new CheckOutcome(
+                new EvalReport.CheckResult(
+                    "rubric",
+                    false,
+                    "Judge 输出协议错误："
+                        + parsed.error()
+                        + " | 原始输出: "
+                        + displayOutput(judgeOutput)),
+                criteria,
+                "RUBRIC_INVALID",
+                true);
+        }
         List<String> failed = new ArrayList<>();
-        List<String> lines = judgeOutput == null ? List.of() : judgeOutput.lines().map(String::trim).toList();
         for (int i = 0; i < questions.size(); i++) {
-            String prefix = "Q" + (i + 1) + ":";
-            String matchedLine =
-                lines.stream()
-                    .filter(line -> line.toUpperCase(Locale.ROOT).startsWith(prefix))
-                    .findFirst()
-                    .orElse("");
-            String upperLine = matchedLine.toUpperCase(Locale.ROOT);
-            boolean yes = upperLine.contains("YES") && !upperLine.contains("NO");
-            if (!yes) {
+            RubricAnswer answer = parsed.answers().get(i + 1);
+            if (!answer.passed()) {
                 failed.add("Q" + (i + 1));
+            }
+            String reason = answer.reason() == null ? "" : answer.reason().trim();
+            String detail = answer.passed() ? "true" : "false";
+            if (!reason.isEmpty()) {
+                detail += " - " + reason;
             }
             criteria.add(
                 new EvalReport.CriterionResult(
                     prefix(checkIndex, "rubric") + ".q" + (i + 1),
                     "rubric",
                     questions.get(i),
-                    yes ? EvalReport.CriterionStatus.PASS : EvalReport.CriterionStatus.FAIL,
+                    answer.passed()
+                        ? EvalReport.CriterionStatus.PASS
+                        : EvalReport.CriterionStatus.FAIL,
                     true,
-                    matchedLine.isEmpty() ? (yes ? "YES" : "Judge 未给出明确 YES") : matchedLine));
+                    detail));
         }
         if (!failed.isEmpty()) {
             return new CheckOutcome(
                 new EvalReport.CheckResult(
-                    "rubric", false, "Judge 未通过项 " + failed + " | 输出: " + judgeOutput),
+                    "rubric",
+                    false,
+                    "Judge 未通过项 " + failed + " | 原始输出: " + displayOutput(judgeOutput)),
                 criteria,
                 "RUBRIC_FAILED");
         }
@@ -452,6 +539,118 @@ public final class EvalGrader {
             new EvalReport.CheckResult("rubric", true, "Judge 全部通过 (" + questions.size() + " 项)"),
             criteria,
             null);
+    }
+
+    private static RubricParseResult parseRubricOutput(String judgeOutput, int questionCount) {
+        if (judgeOutput == null || judgeOutput.isBlank()) {
+            return RubricParseResult.invalid("Judge 输出为空");
+        }
+        String json = stripOuterCodeFence(judgeOutput);
+        if (json == null) {
+            return RubricParseResult.invalid("仅允许 JSON 或外层 json 代码块");
+        }
+        JsonNode root;
+        try {
+            root = RUBRIC_JSON.readTree(json);
+        } catch (JsonProcessingException exception) {
+            return RubricParseResult.invalid("不是合法 JSON: " + exception.getOriginalMessage());
+        }
+        if (root == null || !root.isObject()) {
+            return RubricParseResult.invalid("顶层必须是 JSON 对象");
+        }
+        if (root.size() != 1 || !root.has("answers")) {
+            return RubricParseResult.invalid("顶层必须且只能包含 answers 字段");
+        }
+        JsonNode answers = root.get("answers");
+        if (!answers.isArray()) {
+            return RubricParseResult.invalid("answers 必须是数组");
+        }
+
+        Map<Integer, RubricAnswer> parsed = new LinkedHashMap<>();
+        for (int i = 0; i < answers.size(); i++) {
+            JsonNode answer = answers.get(i);
+            String location = "answers[" + i + "]";
+            if (!answer.isObject()) {
+                return RubricParseResult.invalid(location + " 必须是对象");
+            }
+            Iterator<String> fields = answer.fieldNames();
+            while (fields.hasNext()) {
+                String field = fields.next();
+                if (!RUBRIC_ANSWER_FIELDS.contains(field)) {
+                    return RubricParseResult.invalid(location + " 包含不允许的字段: " + field);
+                }
+            }
+            JsonNode questionNode = answer.get("question");
+            if (questionNode == null
+                || !questionNode.isIntegralNumber()
+                || !questionNode.canConvertToInt()) {
+                return RubricParseResult.invalid(location + ".question 必须是整数");
+            }
+            int question = questionNode.intValue();
+            if (question < 1 || question > questionCount) {
+                return RubricParseResult.invalid(
+                    location + ".question 超出范围 1.." + questionCount + ": " + question);
+            }
+            JsonNode passedNode = answer.get("passed");
+            if (passedNode == null || !passedNode.isBoolean()) {
+                return RubricParseResult.invalid(
+                    "question " + question + " 的 passed 必须是 JSON 布尔值 true 或 false");
+            }
+            JsonNode reasonNode = answer.get("reason");
+            if (reasonNode != null && !reasonNode.isNull() && !reasonNode.isTextual()) {
+                return RubricParseResult.invalid(
+                    "question " + question + " 的 reason 必须是字符串或 null");
+            }
+            String reason =
+                reasonNode == null || reasonNode.isNull() ? null : reasonNode.textValue();
+            RubricAnswer previous =
+                parsed.put(question, new RubricAnswer(passedNode.booleanValue(), reason));
+            if (previous != null) {
+                return RubricParseResult.invalid("question 重复: " + question);
+            }
+        }
+
+        List<Integer> missing = new ArrayList<>();
+        for (int i = 1; i <= questionCount; i++) {
+            if (!parsed.containsKey(i)) {
+                missing.add(i);
+            }
+        }
+        if (!missing.isEmpty()) {
+            return RubricParseResult.invalid("缺少题号: " + missing);
+        }
+        return new RubricParseResult(Map.copyOf(parsed), null);
+    }
+
+    private static String stripOuterCodeFence(String output) {
+        String trimmed = output.trim();
+        if (!trimmed.startsWith("```")) {
+            return trimmed;
+        }
+        int firstLineEnd = trimmed.indexOf('\n');
+        if (firstLineEnd < 0) {
+            return null;
+        }
+        String language = trimmed.substring(3, firstLineEnd).trim();
+        if (!language.isEmpty() && !language.equalsIgnoreCase("json")) {
+            return null;
+        }
+        String bodyAndFence = trimmed.substring(firstLineEnd + 1);
+        int closingStart = bodyAndFence.lastIndexOf("```");
+        if (closingStart < 0 || !bodyAndFence.substring(closingStart + 3).isBlank()) {
+            return null;
+        }
+        return bodyAndFence.substring(0, closingStart).trim();
+    }
+
+    private static String displayOutput(String output) {
+        if (output == null) {
+            return "<null>";
+        }
+        if (output.isEmpty()) {
+            return "<空>";
+        }
+        return output.isBlank() ? "<空白>" : output;
     }
 
     private static String prefix(int checkIndex, String kind) {
@@ -472,6 +671,21 @@ public final class EvalGrader {
                     items.add(c.kind() + ": " + c.detail());
                 }
             }
+        }
+        String joined = String.join(" | ", items);
+        return joined.length() > 1000 ? joined.substring(0, 1000) + "..." : joined;
+    }
+
+    private static String buildGraderErrorSummary(
+        List<EvalReport.CheckResult> checks, List<EvalReport.CriterionResult> criteria) {
+        List<String> items = new ArrayList<>();
+        for (EvalReport.CheckResult check : checks) {
+            if (!check.passed()) {
+                items.add(check.kind() + ": " + check.detail());
+            }
+        }
+        if (items.isEmpty()) {
+            return buildFailureSummary(checks, criteria);
         }
         String joined = String.join(" | ", items);
         return joined.length() > 1000 ? joined.substring(0, 1000) + "..." : joined;

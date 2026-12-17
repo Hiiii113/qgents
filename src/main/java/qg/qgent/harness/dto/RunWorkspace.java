@@ -7,15 +7,12 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
  */
 public record RunWorkspace(
     String workspaceId,
-    String name,
-    boolean isDefault) {
+    String name) {
 
     public static RunWorkspace of(WorkspaceEntity entity) {
         if (entity == null || entity.getId() == null) {
             return null;
         }
-        boolean defaultWorkspace = Boolean.TRUE.equals(entity.getIsDefault());
-        String label = defaultWorkspace ? "默认工作区" : "工作区 #" + entity.getId();
-        return new RunWorkspace(entity.getId().toString(), label, defaultWorkspace);
+        return new RunWorkspace(entity.getId().toString(), "工作区 #" + entity.getId());
     }
 }

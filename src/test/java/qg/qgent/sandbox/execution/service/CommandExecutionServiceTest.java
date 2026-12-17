@@ -761,7 +761,7 @@ class CommandExecutionServiceTest {
         return new SandboxAllocation(
             sandboxId,
             TestIds.next(),
-            TestIds.next() + "/workspaces/default",
+            TestIds.next() + "/workspaces/" + TestIds.next(),
             "dev-tools",
             "READY",
             "FAKE",

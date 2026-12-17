@@ -3,7 +3,6 @@ package qg.qgent.sandbox.execution.handler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.tool.ToolOutput;
-import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.exception.SandboxException;
 
 import java.io.IOException;
@@ -27,7 +26,6 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 public class FileEditTool {
     private static final long MAX_FILE_BYTES = 2L * 1024 * 1024;
     private final RepositoryFileResolver files;
-    private final SandboxProperties properties;
 
     public record Edit(String oldText, String newText) {}
 
@@ -54,7 +52,7 @@ public class FileEditTool {
             if (before.equals(after)) {
                 return ToolOutput.ok("No changes to " + path + ".");
             }
-            FileWriteTool.atomicReplace(target, after.getBytes(StandardCharsets.UTF_8), properties);
+            FileWriteTool.atomicReplace(target, after.getBytes(StandardCharsets.UTF_8));
             // 不回显 oldText/newText：调用方已持有这些文本，回显只会重复进入永久历史。
             int count = edits.size();
             return ToolOutput.ok(

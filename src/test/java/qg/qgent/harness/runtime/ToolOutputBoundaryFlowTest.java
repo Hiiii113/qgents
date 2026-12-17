@@ -271,7 +271,8 @@ class ToolOutputBoundaryFlowTest {
         match.setReplyToId("500");
         match.setAttachmentId("901");
         match.setFileName("log.txt");
-        when(fx.history.searchChatHistory(fx.actorId, fx.projectId, fx.topicId, "登录", 10))
+        when(fx.history.searchChatHistory(
+                        fx.actorId, fx.projectId, fx.topicId, "登录", null, null, 10))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(match), true));
         when(fx.history.readChatMessage(fx.actorId, fx.projectId, fx.topicId, 501L))
             .thenReturn(match);
@@ -562,11 +563,13 @@ class ToolOutputBoundaryFlowTest {
             WorkspaceEntity defaultWs = new WorkspaceEntity();
             defaultWs.setId(defaultWorkspaceId);
             defaultWs.setProjectId(projectId);
-            defaultWs.setIsDefault(true);
+            defaultWs.setTopicId(topicId);
             WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
             when(workspaceMapper.selectById(defaultWorkspaceId)).thenReturn(defaultWs);
             when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of(defaultWs));
-            when(workspaceService.defaultWorkspace(projectId)).thenReturn(defaultWs);
+            when(workspaceService.findByTopic(eq(projectId), anyLong()))
+                .thenReturn(java.util.Optional.of(defaultWs));
+            when(workspaceService.ensureForTopic(eq(projectId), anyLong())).thenReturn(defaultWs);
             when(workspaceService.require(projectId, defaultWorkspaceId)).thenReturn(defaultWs);
 
             this.streams =

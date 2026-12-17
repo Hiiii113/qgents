@@ -19,10 +19,10 @@ public class TopicResponse {
     @Schema(description = "所属项目 ID")
     private String projectId;
 
-    @Schema(description = "群标题")
+    @Schema(description = "Topic 标题")
     private String title;
 
-    @Schema(description = "群创建者用户 ID")
+    @Schema(description = "Topic 创建者用户 ID")
     private String createdBy;
 
     @Schema(description = "最近消息时间（ISO8601 UTC）")

@@ -14,8 +14,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.github.entity.ProjectRepositoryEntity;
@@ -37,6 +39,7 @@ class WorkspaceRepositoryServiceTest {
     private final SandboxCommands commands = mock(SandboxCommands.class);
     private final ObjectMapper json = new ObjectMapper();
     private final Map<Path, Map<String, String>> gitConfig = new HashMap<>();
+    private final Set<String> missingReferences = new HashSet<>();
     private final Long projectId = 7L;
     private final Long repositoryId = 42L;
     private final Long actor = 1L;
@@ -103,7 +106,7 @@ class WorkspaceRepositoryServiceTest {
     }
 
     @Test
-    void defaultWorkspaceUsesDefaultBranchName() {
+    void conversationWorkspaceUsesGeneratedBranchPattern() {
         WorkspaceEntity workspace = workspace(11L, true);
         when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
         when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
@@ -113,8 +116,64 @@ class WorkspaceRepositoryServiceTest {
         var result = service().prepare(actor, projectId, workspace, repositoryId, null, null);
 
         assertThat(result.state()).isEqualTo("READY");
-        assertThat(result.branch()).isEqualTo("qgents/default-repo-42");
-        assertThat(directories().worktree(projectId, "default", repositoryId)).exists();
+        assertThat(result.branch()).isEqualTo("qgents/ws-11-repo-42");
+        assertThat(directories().worktree(projectId, "11", repositoryId)).exists();
+    }
+
+    @Test
+    void omittedBaseUsesRemoteDefaultBranchInsteadOfAnotherWorkspaceHead() throws IOException {
+        WorkspaceEntity advancedWorkspace = workspace(10L, true);
+        WorkspaceEntity otherWorkspace = workspace(11L, false);
+        when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
+        when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
+                .thenReturn("token");
+        fakeGit();
+        service().prepare(actor, projectId, advancedWorkspace, repositoryId, null, null);
+        Path advancedRef =
+                directories()
+                        .repositoryGit(projectId, repositoryId)
+                        .resolve("refs/heads/qgents/ws-10-repo-42");
+        Files.writeString(advancedRef, sha("advanced") + "\n");
+
+        var result =
+                service().prepare(actor, projectId, otherWorkspace, repositoryId, null, null);
+
+        assertThat(result.state()).as(String.valueOf(result.error())).isEqualTo("READY");
+        assertThat(result.baseCommit()).isEqualTo(sha("main"));
+        assertThat(result.head()).isEqualTo(sha("main"));
+    }
+
+    @Test
+    void explicitBaseTakesPriorityOverRemoteDefaultBranch() {
+        WorkspaceEntity workspace = workspace(11L, false);
+        when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
+        when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
+                .thenReturn("token");
+        fakeGit();
+
+        var result =
+                service().prepare(actor, projectId, workspace, repositoryId, "release", null);
+
+        assertThat(result.state()).as(String.valueOf(result.error())).isEqualTo("READY");
+        assertThat(result.baseCommit()).isEqualTo(sha("release"));
+        assertThat(result.head()).isEqualTo(sha("release"));
+    }
+
+    @Test
+    void missingExplicitBaseFailsWithClearError() {
+        WorkspaceEntity workspace = workspace(11L, false);
+        when(importedRepositories.selectList(any())).thenReturn(List.of(imported("main")));
+        when(github.repositoryTokenByProviderId(actor, projectId, repositoryId))
+                .thenReturn("token");
+        missingReferences.add("missing");
+        fakeGit();
+
+        var result =
+                service().prepare(actor, projectId, workspace, repositoryId, "missing", null);
+
+        assertThat(result.state()).isEqualTo("FAILED");
+        assertThat(result.error()).contains("指定的基线不存在");
+        assertThat(directories().worktree(projectId, "11", repositoryId)).doesNotExist();
     }
 
     @Test
@@ -404,11 +463,11 @@ class WorkspaceRepositoryServiceTest {
         return new ProjectDirectoryService(root.toString(), root.toString());
     }
 
-    private WorkspaceEntity workspace(Long id, boolean isDefault) {
+    private WorkspaceEntity workspace(Long id, boolean conversationOwned) {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(id);
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(isDefault);
+        workspace.setTopicId(conversationOwned ? id : null);
         return workspace;
     }
 
@@ -488,11 +547,16 @@ class WorkspaceRepositoryServiceTest {
                                     : exit(1, "");
                         }
                         String branch = reference.substring(reference.lastIndexOf('/') + 1);
+                        if (missingReferences.contains(reference)
+                                || missingReferences.contains(branch)) {
+                            return exit(1, "");
+                        }
                         return ok(sha(branch) + "\n");
                     }
                     if (argv.contains("worktree")) {
                         Path target = host(argv.get(argv.size() - 2));
                         String branch = argv.get(argv.indexOf("-b") + 1);
+                        String commit = argv.getLast();
                         Files.createDirectories(target);
                         String worktreeName = target.getFileName().toString();
                         Path metadata = gitDir.resolve("worktrees").resolve(worktreeName);
@@ -502,7 +566,7 @@ class WorkspaceRepositoryServiceTest {
                                 metadata.resolve("HEAD"), "ref: refs/heads/" + branch + "\n");
                         Path ref = gitDir.resolve("refs/heads/" + branch);
                         Files.createDirectories(ref.getParent());
-                        Files.writeString(ref, sha("main") + "\n");
+                        Files.writeString(ref, commit + "\n");
                         Files.writeString(
                                 target.resolve(".git"),
                                 "gitdir: /qgents/project/.git/42.git/worktrees/"

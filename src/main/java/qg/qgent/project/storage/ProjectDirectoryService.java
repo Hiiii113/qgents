@@ -52,7 +52,14 @@ public class ProjectDirectoryService {
      * 项目内某个Topic的目录，Topic 记忆等群级文件位于其中；不存在时创建。
      */
     public Path groupRoot(Long projectId, Long topicId) {
-        return create(projectRoot(projectId).resolve("topics").resolve(topicId.toString()));
+        return create(groupRootPath(projectId, topicId));
+    }
+
+    /**
+     * 项目内某个Topic的目录路径；仅解析路径，不创建任何目录。
+     */
+    public Path groupRootPath(Long projectId, Long topicId) {
+        return projectRootPath(projectId).resolve("topics").resolve(topicId.toString());
     }
 
     /**
@@ -113,7 +120,7 @@ public class ProjectDirectoryService {
     }
 
     /**
-     * 单个 Workspace 的目录，不存在时创建；directoryName 为 default 或 Workspace ID。
+     * 单个 Workspace 的目录，不存在时创建；directoryName 为 Workspace ID。
      */
     public Path workspace(Long projectId, String directoryName) {
         return create(workspacePath(projectId, directoryName));

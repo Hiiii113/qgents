@@ -109,6 +109,11 @@
             <artifactId>mcp</artifactId>
             <version>2.0.0</version>
         </dependency>
+        <!-- 项目共享 MCP 工具目录的短时本地缓存。 -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
         <!-- HTTP API：Spring MVC 控制器和 JSON 请求响应。 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

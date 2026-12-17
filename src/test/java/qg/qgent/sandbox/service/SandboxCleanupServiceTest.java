@@ -124,7 +124,7 @@ class SandboxCleanupServiceTest {
     }
 
     private String storageKey() {
-        return TestIds.next() + "/workspaces/default";
+        return TestIds.next() + "/workspaces/" + TestIds.next();
     }
 
     private static final class ManualExecutor implements Executor {

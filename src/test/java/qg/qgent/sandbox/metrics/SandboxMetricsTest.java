@@ -48,7 +48,6 @@ class SandboxMetricsTest {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(workspaceId);
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
         when(workspaces.selectById(workspaceId)).thenReturn(workspace);
 
         UUID sandboxId = UUID.randomUUID();
@@ -57,7 +56,7 @@ class SandboxMetricsTest {
             new SandboxAllocation(
                 sandboxId,
                 runId,
-                projectId + "/workspaces/default",
+                projectId + "/workspaces/" + workspaceId,
                 "dev-tools",
                 "READY",
                 "FAKE",

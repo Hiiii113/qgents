@@ -66,7 +66,9 @@ class CrossTopicToolsTest {
         memories.writeByAgent(1L, 11L, "其他 Topic秘密");
         var foreign = message(20L, 11L, "其他 Topic消息");
         when(messages.selectById(20L)).thenReturn(foreign);
-        when(messages.searchByQuery(1L, List.of(10L), "秘密", 11)).thenReturn(List.of());
+        when(messages.searchByQuery(
+                        1L, List.of(10L), "秘密", true, null, null, null, false, 11))
+                .thenReturn(List.of());
         var registry = new qg.qgent.harness.tool.ToolRegistry(new ObjectMapper());
         registry.register(tools(2L, 10L, 4L), memory(2L, 10L, 4L));
         var callbacks = registry.callbacks();

@@ -26,6 +26,7 @@ import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.harness.entity.AgentRunEntity;
@@ -36,10 +37,12 @@ import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.service.SandboxService;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.support.TestIds;
 import qg.qgent.team.mapper.TeamMapper;
+import qg.qgent.user.mapper.UserTopicPreferenceMapper;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 
@@ -73,6 +76,9 @@ class TeamDisbandServiceTest {
     private final NotificationMapper notificationMapper = mock(NotificationMapper.class);
     private final TopicMapper chatTopicMapper = mock(TopicMapper.class);
     private final MessageMapper messageMapper = mock(MessageMapper.class);
+    private final TopicReadStateMapper topicReadStateMapper = mock(TopicReadStateMapper.class);
+    private final UserTopicPreferenceMapper userTopicPreferenceMapper =
+            mock(UserTopicPreferenceMapper.class);
     private final AgentRunMapper agentRuns = mock(AgentRunMapper.class);
     private final qg.qgent.agent.mapper.AgentMapper agentMapper =
             mock(qg.qgent.agent.mapper.AgentMapper.class);
@@ -81,6 +87,7 @@ class TeamDisbandServiceTest {
     private final AttachmentMapper attachmentMapper = mock(AttachmentMapper.class);
     private final TeamMapper teamMapper = mock(TeamMapper.class);
     private final SandboxService sandboxes = mock(SandboxService.class);
+    private final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
 
     @TempDir Path projectDataRoot;
 
@@ -94,6 +101,8 @@ class TeamDisbandServiceTest {
                         notificationMapper,
                         chatTopicMapper,
                         messageMapper,
+                        topicReadStateMapper,
+                        userTopicPreferenceMapper,
                         agentRuns,
                         agentMapper,
                         workspaceMapper,
@@ -103,6 +112,7 @@ class TeamDisbandServiceTest {
                         new ProjectDirectoryService(
                                 projectDataRoot.toString(), projectDataRoot.toString()),
                         sandboxes,
+                        sessions,
                         mock(qg.qgent.attachment.storage.AvatarStorageService.class));
     }
 
@@ -116,14 +126,61 @@ class TeamDisbandServiceTest {
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(TestIds.next());
         workspace.setProjectId(projectId);
-        workspace.setIsDefault(true);
         when(workspaceMapper.selectList(any())).thenReturn(List.of(workspace));
-        when(sandboxes.isWorkspaceInUse(projectId + "/workspaces/default")).thenReturn(true);
+        when(sandboxes.isWorkspaceInUse(
+                        qg.qgent.workspace.service.WorkspaceService.storageKey(workspace)))
+                .thenReturn(true);
 
         assertThatThrownBy(() -> service.deleteTeam(teamId, null))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class)
                 .hasMessageContaining("沙箱");
         verify(teamMapper, never()).deleteById(teamId);
+    }
+
+    @Test
+    void deleteTeamRefusesWhileWorkspaceHasWriteLeaseWithoutContainer() {
+        Long teamId = TestIds.next();
+        Long projectId = TestIds.next();
+        ProjectEntity project = new ProjectEntity();
+        project.setId(projectId);
+        when(projectMapper.selectList(any())).thenReturn(List.of(project));
+        WorkspaceEntity workspace = new WorkspaceEntity();
+        workspace.setId(TestIds.next());
+        workspace.setProjectId(projectId);
+        when(workspaceMapper.selectList(any())).thenReturn(List.of(workspace));
+        when(sessions.hasWriteLease(workspace.getId())).thenReturn(true);
+        when(sandboxes.isWorkspaceInUse(
+                        qg.qgent.workspace.service.WorkspaceService.storageKey(workspace)))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> service.deleteTeam(teamId, null))
+                .isInstanceOf(qg.qgent.common.web.ApiException.class)
+                .hasMessageContaining("正在写入");
+        verify(teamMapper, never()).deleteById(teamId);
+    }
+
+    @Test
+    void deleteTeamSkipsTopicScopedCleanupWhenProjectHasNoTopics() {
+        Long teamId = TestIds.next();
+        Long projectId = TestIds.next();
+        ProjectEntity project = new ProjectEntity();
+        project.setId(projectId);
+        project.setTeamId(teamId);
+        when(projectMapper.selectList(any())).thenReturn(List.of(project));
+        when(chatTopicMapper.selectList(any())).thenReturn(List.of());
+        when(workspaceMapper.selectList(any())).thenReturn(List.of());
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteTeam(teamId, null);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(topicReadStateMapper, never()).deleteByTopicIds(any());
+        verify(userTopicPreferenceMapper, never()).deleteByTopicIds(any());
+        verify(messageMapper, never()).deleteUnreferencedMessages(any());
+        verify(chatTopicMapper).delete(any());
     }
 
     @Test
@@ -169,6 +226,8 @@ class TeamDisbandServiceTest {
                         workspaceMapper,
                         skillMapper,
                         attachmentMapper,
+                        topicReadStateMapper,
+                        userTopicPreferenceMapper,
                         chatTopicMapper,
                         agentMapper,
                         projectMapper,
@@ -179,6 +238,8 @@ class TeamDisbandServiceTest {
         order.verify(workspaceMapper).delete(any());
         order.verify(skillMapper).delete(any());
         order.verify(attachmentMapper).delete(any());
+        order.verify(topicReadStateMapper).deleteByTopicIds(List.of(topicId));
+        order.verify(userTopicPreferenceMapper).deleteByTopicIds(List.of(topicId));
         order.verify(chatTopicMapper).delete(any());
         order.verify(agentMapper).delete(any());
         order.verify(projectMapper).deleteById(projectId);

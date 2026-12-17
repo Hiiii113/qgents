@@ -7,8 +7,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import java.time.LocalDateTime;
 import java.util.Map;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import qg.qgent.attachment.dto.UploadCredential;
@@ -31,6 +34,11 @@ class AvatarServiceTest {
 
     @BeforeEach
     void stubUser() {
+        if (TableInfoHelper.getTableInfo(UserEntity.class) == null) {
+            TableInfoHelper.initTableInfo(
+                    new MapperBuilderAssistant(new MybatisConfiguration(), "AvatarServiceTest"),
+                    UserEntity.class);
+        }
         UserEntity user = new UserEntity();
         user.setId(userId);
         user.setAvatarUrl("https://bucket/avatars/" + userId + "/old.jpg");

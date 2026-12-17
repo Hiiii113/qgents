@@ -155,7 +155,13 @@ class LoginCollaborationFlowTest {
                 });
 
         when(harness.history.searchChatHistory(
-                        anyLong(), eq(harness.projectId), eq(harness.loginTopicId), eq("登录需求"), anyInt()))
+                        anyLong(),
+                        eq(harness.projectId),
+                        eq(harness.loginTopicId),
+                        eq("登录需求"),
+                        isNull(),
+                        isNull(),
+                        anyInt()))
                 .thenAnswer(invocation -> {
                     feToolEntered.countDown();
                     assertTrue(releaseFeTool.await(5, TimeUnit.SECONDS));

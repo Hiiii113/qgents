@@ -45,8 +45,8 @@ public class SandboxProperties {
     // 当前应用实例的稳定编号，用于容器恢复和执行归属。
     private String instanceId = "local";
 
-    // 容器运行用户，格式 uid:gid，取值 0-2147483647（与 chown 使用的 int 一致）；
-    // uid 和 gid 只接受 ASCII 十进制数字。0:0 以 root 运行，此时不调整工作区文件属主。
+    // 容器运行用户，格式 uid:gid，取值 0-2147483647；uid 和 gid 只接受 ASCII 十进制数字。
+    // 后端进程与沙箱容器应按同一 UID/GID 约定运行（生产同为 10001:10001）。
     private String containerUser = "10001:10001";
 
     // 工作区元数据目录，不挂载到沙箱。
@@ -137,10 +137,6 @@ public class SandboxProperties {
 
     public int containerGid() {
         return Integer.parseInt(containerUser.split(":")[1]);
-    }
-
-    public boolean runsAsRoot() {
-        return containerUid() == 0 && containerGid() == 0;
     }
 
     private static int containerId(String value) {

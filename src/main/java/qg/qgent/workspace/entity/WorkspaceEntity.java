@@ -7,9 +7,7 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
-/**
- * 项目中的持久化工作目录；目录名由项目 ID 与是否默认决定，见 WorkspacePaths。
- */
+/** 项目中的持久化工作目录；会话自有工作区归属一个 Topic 或私聊，额外隔离工作区不归属会话。 */
 @Data
 @TableName("workspaces")
 public class WorkspaceEntity {
@@ -19,8 +17,8 @@ public class WorkspaceEntity {
 
     // 所属项目。
     private Long projectId;
-    // 是否为项目默认 Workspace；每个项目恰好一个。
-    private Boolean isDefault;
+    // 所属会话；额外隔离工作区为空。
+    private Long topicId;
     // 创建时间（UTC）。
     private LocalDateTime createdAt;
     // 更新时间（UTC）。

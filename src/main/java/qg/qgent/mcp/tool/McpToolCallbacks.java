@@ -28,6 +28,10 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -50,16 +54,55 @@ public class McpToolCallbacks {
 
     public List<ToolCallback> forRun(Long projectId, Long agentId, Long actor) {
         RunActor run = new RunActor(projectId, agentId, actor);
-        List<ToolCallback> callbacks = new ArrayList<>();
-        for (McpServer server : operations.assigned(run)) {
-            try {
-                var catalog = operations.discover(run, server.id());
-                for (McpSchema.Tool tool : catalog.tools()) callbacks.add(tool(run, server, catalog.version(), tool));
-            } catch (ApiException e) {
-                callbacks.add(status(server, e));
-            }
+        List<McpServer> servers = operations.assigned(run);
+        if (servers.isEmpty()) {
+            return List.of();
         }
-        return callbacks;
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<List<ToolCallback>>> discoveries =
+                servers.stream()
+                    .map(server -> executor.submit(() -> discover(run, server)))
+                    .toList();
+            List<ToolCallback> callbacks = new ArrayList<>();
+            for (Future<List<ToolCallback>> discovery : discoveries) {
+                callbacks.addAll(await(discovery));
+            }
+            return List.copyOf(callbacks);
+        }
+    }
+
+    public long catalogEpoch() {
+        return operations.catalogEpoch();
+    }
+
+    private List<ToolCallback> discover(RunActor run, McpServer server) {
+        List<ToolCallback> callbacks = new ArrayList<>();
+        try {
+            var catalog = operations.discover(run, server.id());
+            for (McpSchema.Tool tool : catalog.tools()) {
+                callbacks.add(tool(run, server, catalog.version(), tool));
+            }
+        } catch (ApiException e) {
+            callbacks.add(status(server, e));
+        }
+        return List.copyOf(callbacks);
+    }
+
+    private List<ToolCallback> await(Future<List<ToolCallback>> discovery) {
+        try {
+            return discovery.get();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("MCP tool discovery interrupted", exception);
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (exception.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException("MCP tool discovery failed", exception.getCause());
+        }
     }
 
     private ToolCallback tool(RunActor run, McpServer server, CredentialVersion version, McpSchema.Tool tool) {
@@ -68,7 +111,9 @@ public class McpToolCallbacks {
             ? tool.name() : tool.description().strip();
         String description = label(server) + ": " + detail;
         String inputSchema = encode(tool.inputSchema());
-        return callback(name, description, inputSchema, arguments -> {
+        boolean parallel =
+            tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
+        return callback(name, description, inputSchema, parallel, arguments -> {
             long startNanos = System.nanoTime();
             try {
                 var result = operations.call(run, server.id(), version, tool.name(), arguments);
@@ -103,6 +148,7 @@ public class McpToolCallbacks {
             name,
             description,
             inputSchema,
+            false,
             ignored -> ToolOutput.error(error.code(), ToolErrors.englishMessage(error)));
     }
 
@@ -110,8 +156,9 @@ public class McpToolCallbacks {
         String name,
         String description,
         String inputSchema,
+        boolean parallel,
         Function<Map<String, Object>, ToolOutput> call) {
-        return ToolCallback.of(name, description, inputSchema, false, input -> {
+        return ToolCallback.of(name, description, inputSchema, parallel, input -> {
             Map<String, Object> arguments;
             try {
                 arguments = json.readValue(input, new TypeReference<>() {});

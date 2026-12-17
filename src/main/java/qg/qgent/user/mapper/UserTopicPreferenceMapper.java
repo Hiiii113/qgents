@@ -24,4 +24,9 @@ public interface UserTopicPreferenceMapper {
      */
     List<Long> selectPinnedTopicIds(
         @Param("userId") Long userId, @Param("topicIds") List<Long> topicIds);
+
+    /**
+     * 删除指定 Topic 的全部用户置顶偏好，供团队解散时清理关联记录。
+     */
+    int deleteByTopicIds(@Param("topicIds") List<Long> topicIds);
 }

@@ -6,19 +6,26 @@ import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
+import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.workspace.service.WorkSession;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 面向模型的文件工具：直接返回原文和简洁英文结果，不维护文件版本缓存。
  */
 public class CodingTools {
     private static final int MAX_PATH_LENGTH = 1024;
+    private static final int MAX_GLOB_LENGTH = 512;
+    private static final int MAX_PATTERN_LENGTH = 1024;
     private static final int MAX_WRITE_BYTES = 256 * 1024;
+    private static final String WORKSPACE_NOT_READY = "WORKSPACE_NOT_READY";
+    private static final String WORKSPACE_NOT_CREATED =
+        "Workspace has not been created yet; call prepare_workspace first";
 
     private final WorkSession session;
     private final SandboxFiles files;
@@ -35,7 +42,8 @@ public class CodingTools {
             "Read raw UTF-8 text from a workspace file without line numbers. "
                 + "Returns at most 2000 lines or 50 KiB per call, whichever comes first. "
                 + "Use startLine and lineCount to select a range, and follow the continuation hint "
-                + "(startLine, plus byteOffset for ultra-long lines) to read further.")
+                + "(startLine, plus byteOffset for ultra-long lines) to read further. "
+                + "Call prepare_workspace first to create the workspace and prepare a repository.")
     public ToolOutput readFile(
         @ToolParam(description = "Workspace-relative file path") String path,
         @ToolParam(description = "1-based starting line number (default 1)", required = false)
@@ -47,12 +55,14 @@ public class CodingTools {
             required = false)
         Integer byteOffset) {
         path = resolveFile(path);
-        return files.readFile(
-            session.ensure(),
-            path,
-            number(startLine, 1, 1, Integer.MAX_VALUE, "startLine"),
-            number(lineCount, FileReadTool.DEFAULT_MAX_LINES, 1, FileReadTool.MAX_LINES, "lineCount"),
-            number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset"));
+        int start = number(startLine, 1, 1, Integer.MAX_VALUE, "startLine");
+        int count = number(lineCount, FileReadTool.DEFAULT_MAX_LINES, 1, FileReadTool.MAX_LINES, "lineCount");
+        int offset = number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset");
+        Long workspaceId = session.readableWorkspaceId();
+        if (workspaceId == null) {
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        }
+        return files.readFile(workspaceId, path, start, count, offset);
     }
 
     @Tool(
@@ -71,7 +81,7 @@ public class CodingTools {
         if (content.getBytes(StandardCharsets.UTF_8).length > MAX_WRITE_BYTES) {
             return ToolOutput.error("TOOL_ARGUMENT_INVALID", "content must not exceed 256 KiB");
         }
-        return files.writeFile(session.ensure(), path, content);
+        return files.writeFile(session.ensureLease(), path, content);
     }
 
     public record EditSpec(
@@ -92,7 +102,81 @@ public class CodingTools {
         List<EditSpec> edits) {
         path = resolveFile(path);
         List<FileEditTool.Edit> validated = validateEdits(edits);
-        return files.editFile(session.ensure(), path, validated);
+        return files.editFile(session.ensureLease(), path, validated);
+    }
+
+    @ParallelTool
+    @Tool(
+        name = "find_files",
+        description =
+            "Find workspace files by glob pattern. Matches workspace-relative paths and skips common "
+                + "dependency/build directories. Returns sorted paths, default 200, max 1000; "
+                + "output notes when truncated. Call prepare_workspace first; does not start a "
+                + "sandbox or create a missing workspace.")
+    public ToolOutput findFiles(
+        @ToolParam(description = "Glob pattern matched against workspace-relative paths, e.g. **/*.java")
+        String glob,
+        @ToolParam(description = "Workspace-relative directory to search (default root)", required = false)
+        String path,
+        @ToolParam(description = "Maximum paths to return, 1-1000 (default 200)", required = false)
+        Integer limit) {
+        String directory = resolveDirectory(path);
+        String pattern = validateGlob(glob, "glob");
+        int maximum = number(limit, FileSearchTool.DEFAULT_LIMIT, 1, FileSearchTool.MAX_LIMIT, "limit");
+        Long workspaceId = session.readableWorkspaceId();
+        if (workspaceId == null) {
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        }
+        return files.findFiles(workspaceId, directory, pattern, maximum);
+    }
+
+    @ParallelTool
+    @Tool(
+        name = "grep_search",
+        description =
+            "Search UTF-8 text files in the workspace by regular expression or literal string. Skips common "
+                + "dependency/build directories and binary files. mode=content returns path:line:text "
+                + "(context lines use path-line-text); mode=files lists matching files. Truncates at 200 results "
+                + "or 50 KiB. Call prepare_workspace first; does not start a sandbox or create a "
+                + "missing workspace.")
+    public ToolOutput grepSearch(
+        @ToolParam(description = "Regular expression, or literal text when fixedStrings=true")
+        String pattern,
+        @ToolParam(description = "Treat pattern as a literal string (default false)", required = false)
+        Boolean fixedStrings,
+        @ToolParam(description = "Workspace-relative file or directory to search (default root)", required = false)
+        String path,
+        @ToolParam(description = "Optional glob filter for workspace-relative paths or file names", required = false)
+        String glob,
+        @ToolParam(description = "Case-insensitive matching (default false)", required = false)
+        Boolean ignoreCase,
+        @ToolParam(description = "Output mode: content or files (default content)", required = false)
+        String mode,
+        @ToolParam(description = "Context lines before and after each match, 0-5 (default 0)", required = false)
+        Integer contextLines) {
+        if (pattern == null || pattern.isBlank()) {
+            throw new IllegalArgumentException("pattern must not be blank");
+        }
+        if (pattern.length() > MAX_PATTERN_LENGTH) {
+            throw new IllegalArgumentException("pattern exceeds maximum length");
+        }
+        String directory = resolveDirectory(path);
+        String fileGlob = glob == null || glob.isBlank() ? null : validateGlob(glob, "glob");
+        int context = number(contextLines, 0, 0, FileSearchTool.MAX_CONTEXT_LINES, "contextLines");
+        FileSearchTool.GrepMode grepMode = grepMode(mode);
+        Long workspaceId = session.readableWorkspaceId();
+        if (workspaceId == null) {
+            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        }
+        return files.grepSearch(
+            workspaceId,
+            pattern,
+            Boolean.TRUE.equals(fixedStrings),
+            directory,
+            fileGlob,
+            Boolean.TRUE.equals(ignoreCase),
+            grepMode,
+            context);
     }
 
     private static List<FileEditTool.Edit> validateEdits(List<EditSpec> edits) {
@@ -123,11 +207,39 @@ public class CodingTools {
     }
 
     private String resolveFile(String value) {
-        String path = WorkSession.resolveDirectory(".", value);
-        if (".".equals(path) || path.length() > MAX_PATH_LENGTH) {
+        String path = resolveDirectory(value);
+        if (".".equals(path)) {
             throw new IllegalArgumentException("A workspace-relative file path is required");
         }
         return path;
+    }
+
+    private String resolveDirectory(String value) {
+        String path = WorkSession.resolveDirectory(".", value);
+        if (path.length() > MAX_PATH_LENGTH) {
+            throw new IllegalArgumentException("path exceeds maximum length");
+        }
+        return path;
+    }
+
+    private static String validateGlob(String value, String name) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > MAX_GLOB_LENGTH) {
+            throw new IllegalArgumentException(name + " exceeds maximum length");
+        }
+        return trimmed;
+    }
+
+    private static FileSearchTool.GrepMode grepMode(String value) {
+        if (value == null || value.isBlank()) return FileSearchTool.GrepMode.CONTENT;
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "content" -> FileSearchTool.GrepMode.CONTENT;
+            case "files" -> FileSearchTool.GrepMode.FILES;
+            default -> throw new IllegalArgumentException("mode must be content or files");
+        };
     }
 
     private static int number(Integer value, int fallback, int min, int max, String name) {

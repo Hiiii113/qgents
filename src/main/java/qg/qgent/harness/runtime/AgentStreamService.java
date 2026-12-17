@@ -585,7 +585,6 @@ public class AgentStreamService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("workspaceId", workspace.workspaceId());
         map.put("name", workspace.name());
-        map.put("isDefault", workspace.isDefault());
         return map;
     }
 
@@ -751,7 +750,7 @@ public class AgentStreamService {
             if (entity != null) {
                 return RunWorkspace.of(entity);
             }
-            return new RunWorkspace(workspaceId.toString(), "工作区 #" + workspaceId, false);
+            return new RunWorkspace(workspaceId.toString(), "工作区 #" + workspaceId);
         }
 
         PlanAdoption planAdoptionFor(AgentRunEntity root, AgentPlanService planService) {

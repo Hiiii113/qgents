@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -15,13 +18,18 @@ import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +39,7 @@ import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.entity.MessageEntity;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.MessageMapper;
+import qg.qgent.chat.mapper.view.TopicLatestSequenceRow;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.model.ModelClient;
@@ -61,6 +70,8 @@ class TopicMemoryExtractionServiceTest {
     private final ModelClient model = mock(ModelClient.class);
     private final Executor executor = Runnable::run;
     private final MemoryDocument document = new MemoryDocument(12000);
+    private final Map<Long, Long> latestSequences = new HashMap<>();
+    private final TopicMemoryMetaStore metaStore = spy(new TopicMemoryMetaStore());
     private TopicMemoryService memories;
     private TopicMemoryExtractionService service;
 
@@ -73,7 +84,16 @@ class TopicMemoryExtractionServiceTest {
                         mock(TopicService.class),
                         new ProjectDirectoryService(root.toString(), root.toString()),
                         document,
-                        new TopicMemoryMetaStore());
+                        metaStore);
+        when(chatMessages.selectLatestSequencesByTopicIds(anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            List<Long> topicIds = invocation.getArgument(0);
+                            return topicIds.stream()
+                                    .filter(id -> latestSequences.getOrDefault(id, 0L) > 0)
+                                    .map(id -> latestSequence(id, latestSequences.get(id)))
+                                    .toList();
+                        });
         when(chat.agentInstruction(any()))
                 .thenAnswer(invocation -> ((MessageEntity) invocation.getArgument(0)).getContent());
         service =
@@ -215,6 +235,131 @@ class TopicMemoryExtractionServiceTest {
     }
 
     @Test
+    void scansLatestSequencesOncePerPageAndSkipsDiskForKnownUnchangedTopics() throws Exception {
+        Long projectId = TestIds.next();
+        Long firstTopic = TestIds.next();
+        Long secondTopic = TestIds.next();
+        memories.writeIfRevisionMatches(projectId, firstTopic, 0, "# 第一份记忆", 2);
+        memories.writeIfRevisionMatches(projectId, secondTopic, 0, "# 第二份记忆", 4);
+        latestSequences.put(firstTopic, 2L);
+        latestSequences.put(secondTopic, 4L);
+        when(groups.selectList(any()))
+                .thenReturn(
+                        List.of(
+                                group(projectId, firstTopic, minutesAgo(60)),
+                                group(projectId, secondTopic, minutesAgo(50))));
+
+        service.scan();
+
+        // 改写元数据文件为无效内容：第二轮若仍逐 Topic 读盘，会在解析时失败。
+        Files.writeString(metaFile(projectId, firstTopic), "not-json", StandardCharsets.UTF_8);
+        Files.writeString(metaFile(projectId, secondTopic), "not-json", StandardCharsets.UTF_8);
+
+        service.scan();
+
+        verify(chatMessages, times(2))
+                .selectLatestSequencesByTopicIds(List.of(firstTopic, secondTopic));
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void reclaimsVanishedTopicsAndReloadsMetadataWhenTheyAppearAgain() {
+        Long projectId = TestIds.next();
+        Long keptTopic = TestIds.next();
+        Long vanishedTopic = TestIds.next();
+        memories.writeIfRevisionMatches(projectId, keptTopic, 0, "# 保留", 2);
+        memories.writeIfRevisionMatches(projectId, vanishedTopic, 0, "# 已删除", 2);
+        latestSequences.put(keptTopic, 2L);
+        latestSequences.put(vanishedTopic, 2L);
+        TopicEntity kept = group(projectId, keptTopic, minutesAgo(60));
+        TopicEntity vanished = group(projectId, vanishedTopic, minutesAgo(60));
+        when(groups.selectList(any()))
+                .thenReturn(List.of(kept, vanished))
+                .thenReturn(List.of(kept))
+                .thenReturn(List.of(kept, vanished));
+        clearInvocations(metaStore);
+
+        service.scan();
+        verify(metaStore, times(2)).read(any(Path.class));
+
+        service.scan();
+        verify(metaStore, times(2)).read(any(Path.class));
+
+        service.scan();
+        verify(metaStore, times(3)).read(any(Path.class));
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void topicWithoutMessagesDoesNotCreateProjectDirectoryOrReadMetadata() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        when(groups.selectList(any()))
+                .thenReturn(List.of(group(projectId, topicId, null)));
+
+        service.scan();
+
+        verify(chatMessages).selectLatestSequencesByTopicIds(List.of(topicId));
+        assertThat(root.resolve(projectId.toString())).doesNotExist();
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void waitingTopicIsExtractedWhenIdleThresholdIsReachedLater() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        givenTopic(projectId, topicId, minutesAgo(1), threeMessages(topicId));
+        when(groups.selectList(any()))
+                .thenReturn(List.of(group(projectId, topicId, minutesAgo(1))))
+                .thenReturn(List.of(group(projectId, topicId, minutesAgo(20))));
+
+        service.scan();
+        verifyNoInteractions(model);
+        assertThat(root.resolve(projectId.toString())).doesNotExist();
+
+        when(model.complete(any(), any())).thenReturn("# Topic 记忆");
+        service.scan();
+
+        verify(model).complete(any(), any());
+        assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isEqualTo(3);
+    }
+
+    @Test
+    void rejectedSubmissionDoesNotMarkTopicAsProcessed() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        givenTopic(projectId, topicId, minutesAgo(20), threeMessages(topicId));
+        when(model.complete(any(), any())).thenReturn("# Topic 记忆");
+        AtomicInteger submissions = new AtomicInteger();
+        Executor retrying =
+                task -> {
+                    if (submissions.getAndIncrement() == 0) {
+                        throw new RejectedExecutionException("队列已满");
+                    }
+                    task.run();
+                };
+        TopicMemoryExtractionService retryingService =
+                new TopicMemoryExtractionService(
+                        groups,
+                        chatMessages,
+                        chat,
+                        memories,
+                        model,
+                        retrying,
+                        properties(),
+                        document);
+
+        retryingService.scan();
+
+        assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isZero();
+
+        retryingService.scan();
+
+        verify(model).complete(any(), any());
+        assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isEqualTo(3);
+    }
+
+    @Test
     void discardsResultWhenAgentEditedMemoryDuringExtraction() {
         Long projectId = TestIds.next();
         Long topicId = TestIds.next();
@@ -257,7 +402,6 @@ class TopicMemoryExtractionServiceTest {
                         message(topicId, 5, 7L, "b"),
                         message(topicId, 6, 7L, "c"));
         givenTopic(projectId, topicId, minutesAgo(20), newMessages);
-        when(chatMessages.selectLatestSequence(topicId)).thenReturn(6L);
         when(model.complete(any(), any())).thenReturn("# 已提炼到第 6 条");
 
         service.scan();
@@ -338,7 +482,7 @@ class TopicMemoryExtractionServiceTest {
 
         verify(model, times(MAX_ATTEMPTS)).complete(any(), any());
 
-        when(chatMessages.selectLatestSequence(topicId)).thenReturn(4L);
+        latestSequences.put(topicId, 4L);
         when(chatMessages.selectAfterSequence(eq(topicId), anyLong(), anyInt()))
                 .thenReturn(
                         List.of(
@@ -469,12 +613,12 @@ class TopicMemoryExtractionServiceTest {
         for (long topicId = 1; topicId <= SCAN_PAGE_SIZE; topicId++) {
             TopicEntity group = group(projectId, topicId, minutesAgo(30));
             quiet.add(group);
-            when(chatMessages.selectLatestSequence(topicId)).thenReturn(2L);
+            latestSequences.put(topicId, 2L);
             memories.writeIfRevisionMatches(projectId, topicId, 0, "# 已提炼", 2);
         }
         Long activeTopicId = 100L;
         TopicEntity active = group(projectId, activeTopicId, minutesAgo(20));
-        when(chatMessages.selectLatestSequence(activeTopicId)).thenReturn(3L);
+        latestSequences.put(activeTopicId, 3L);
         when(chatMessages.selectAfterSequence(eq(activeTopicId), eq(0L), anyInt()))
                 .thenReturn(threeMessages(activeTopicId));
         when(groups.selectList(any())).thenReturn(quiet).thenReturn(List.of(active));
@@ -499,9 +643,23 @@ class TopicMemoryExtractionServiceTest {
                 .orElse(0);
         when(groups.selectList(any()))
                 .thenReturn(List.of(group(projectId, topicId, lastMessageAt)));
-        when(chatMessages.selectLatestSequence(topicId)).thenReturn(latest);
+        latestSequences.put(topicId, latest);
         when(chatMessages.selectAfterSequence(eq(topicId), anyLong(), anyInt()))
                 .thenReturn(messages);
+    }
+
+    private TopicLatestSequenceRow latestSequence(Long topicId, long sequence) {
+        TopicLatestSequenceRow row = new TopicLatestSequenceRow();
+        row.setTopicId(topicId);
+        row.setLatestSequence(sequence);
+        return row;
+    }
+
+    private Path metaFile(Long projectId, Long topicId) {
+        return root.resolve(projectId.toString())
+                .resolve("topics")
+                .resolve(topicId.toString())
+                .resolve("memory-meta.json");
     }
 
     private TopicMemoryProperties properties() {

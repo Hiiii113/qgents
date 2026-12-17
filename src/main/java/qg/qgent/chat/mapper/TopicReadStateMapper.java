@@ -3,6 +3,8 @@ package qg.qgent.chat.mapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.List;
+
 /**
  * Topic 成员已读游标数据访问（表 topic_read_state）。
  */
@@ -21,4 +23,9 @@ public interface TopicReadStateMapper {
      */
     void upsertSequence(
         @Param("userId") Long userId, @Param("topicId") Long topicId, @Param("seq") Long seq);
+
+    /**
+     * 删除指定 Topic 的全部用户已读游标，供团队解散时清理非级联外键引用。
+     */
+    int deleteByTopicIds(@Param("topicIds") List<Long> topicIds);
 }

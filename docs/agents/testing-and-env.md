@@ -19,7 +19,7 @@
 - 触发环境变量：
   - 业务 Mapper / Service 集成测试：`QGENTS_TEST_MYSQL_PASSWORD`（可选 `QGENTS_TEST_MYSQL_HOST` / `QGENTS_TEST_MYSQL_PORT` / `QGENTS_TEST_MYSQL_USER`）
   - 评测隔离测试 `EvalIsolatedMysqlTest`：`EVAL_TEST_MYSQL_PASSWORD`（回退 `MYSQL_ROOT_PASSWORD`）
-- CI（`.github/workflows/ci.yml`）强制校验运行的 5 个 MySQL 套件：`EvalIsolatedMysqlTest`、`AgentToolLogMysqlIntegrationTest`、`AgentPlanMapperTest`、`AgentRunMapperTest`、`AgentRunServiceTest`。
+- CI（`.github/workflows/ci.yml`）强制校验运行的 9 个 MySQL 套件：`MessageTypeMysqlIntegrationTest`、`ChatHistorySearchMysqlIntegrationTest`、`MessageLatestSequenceMysqlIntegrationTest`、`EvalIsolatedMysqlTest`、`AgentToolLogMysqlIntegrationTest`、`AgentPlanMapperTest`、`AgentRunMapperTest`、`AgentRunServiceTest`、`TeamDisbandMysqlIntegrationTest`。
 
 ## 全量 Spring 集成测试
 
@@ -27,7 +27,7 @@
 
 ## Docker 沙箱测试
 
-- 依赖本机 Docker 引擎与镜像 `qgents/sandbox-dev-tools:0.2.0`（内置 `rg`、`git`、JDK 21、Node、Maven、Python；容器用户 `developer`，工作目录 `/workspace`）。
+- 依赖本机 Docker 引擎与镜像 `qgents/sandbox-dev-tools:0.2.0`（内置 `rg`、`git`、JDK 21、Node、Maven、Python；容器用户 `developer`，工作目录 `/workspace`）。后端进程与容器使用相同 UID/GID（生产均为 `10001:10001`），工作区文件属主不由沙箱运行时调整。
 - 容器 `/tmp` 挂载为 `512m` tmpfs（`rw,noexec,nosuid`），会覆盖镜像层原有 `/tmp` 内容；临时日志随容器销毁自动清除。
 - `DockerSandboxCommandIntegrationTest` 在无 Docker 环境时自动跳过，本地验证沙箱命令与日志检索时应确认其实际执行通过。
 

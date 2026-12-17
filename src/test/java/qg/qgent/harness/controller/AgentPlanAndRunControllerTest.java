@@ -89,7 +89,7 @@ class AgentPlanAndRunControllerTest {
                 "实现后端接口",
                 1,
                 2,
-                new RunWorkspace("55", "默认工作区", true),
+                new RunWorkspace("55", "工作区 #55"),
                 List.of(
                     new ExecutionStep(
                         runId + ":c1",
@@ -119,8 +119,8 @@ class AgentPlanAndRunControllerTest {
             .andExpect(jsonPath("$.data[0].planCompletedCount").value(1))
             .andExpect(jsonPath("$.data[0].planTotalCount").value(2))
             .andExpect(jsonPath("$.data[0].workspace.workspaceId").value("55"))
-            .andExpect(jsonPath("$.data[0].workspace.name").value("默认工作区"))
-            .andExpect(jsonPath("$.data[0].workspace.isDefault").value(true))
+            .andExpect(jsonPath("$.data[0].workspace.name").value("工作区 #55"))
+            .andExpect(jsonPath("$.data[0].workspace.isDefault").doesNotExist())
             .andExpect(jsonPath("$.data[0].steps[0].stepId").value(runId + ":c1"))
             .andExpect(jsonPath("$.data[0].steps[0].summary").value("读取文件 App.java"))
             .andExpect(jsonPath("$.data[0].steps[0].status").value("RUNNING"))

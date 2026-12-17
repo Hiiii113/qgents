@@ -101,7 +101,7 @@ class SandboxServiceTest {
     }
 
     private String storageKey() {
-        return TestIds.next() + "/workspaces/default";
+        return TestIds.next() + "/workspaces/" + TestIds.next();
     }
 
     private SandboxProperties properties() {

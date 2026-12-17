@@ -214,8 +214,14 @@ CREATE TABLE IF NOT EXISTS
         author_user_id BIGINT NULL COMMENT '用户作者ID；Agent/系统消息时为空',
         sender_agent_id BIGINT NULL COMMENT '发送 Agent ID；AGENT 消息必填，其余为空',
         client_message_id VARCHAR(128) NULL COMMENT '客户端生成的消息幂等ID',
-        message_type VARCHAR(32) NOT NULL DEFAULT 'TEXT' COMMENT '消息类型枚举：TEXT/CODE/IMAGE/FILE/SYSTEM',
+        message_type VARCHAR(32) NOT NULL DEFAULT 'TEXT' COMMENT '消息类型枚举：TEXT/IMAGE/FILE/SYSTEM',
         content JSON NOT NULL COMMENT '按消息类型校验的结构化内容JSON',
+        search_text LONGTEXT GENERATED ALWAYS AS (
+            TRIM(CONCAT_WS(' ',
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(content, '$.text')), ''),
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(content, '$.name')), '')
+            ))
+        ) STORED COMMENT '可检索正文与附件原始文件名，供全文索引与精确回退共用',
         mentions JSON NULL COMMENT '提及对象JSON数组，元素含type(USER/AGENT)和id',
         reply_to_message_id BIGINT NULL COMMENT '回复或引用的原消息ID',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '发送时间（UTC）',
@@ -224,10 +230,15 @@ CREATE TABLE IF NOT EXISTS
         KEY idx_msg_user (author_user_id),
         KEY idx_msg_agent (sender_agent_id),
         KEY idx_msg_reply (reply_to_message_id),
+        KEY idx_msg_topic_created_at (topic_id, created_at),
+        FULLTEXT KEY ft_msg_search_text (search_text) WITH PARSER ngram,
         CONSTRAINT fk_msg_topic FOREIGN KEY (topic_id) REFERENCES topics (id),
         CONSTRAINT fk_msg_user FOREIGN KEY (author_user_id) REFERENCES users (id),
         CONSTRAINT fk_msg_agent FOREIGN KEY (sender_agent_id) REFERENCES agents (id),
         CONSTRAINT fk_msg_reply FOREIGN KEY (reply_to_message_id) REFERENCES messages (id),
+        CONSTRAINT chk_message_type CHECK (
+            message_type IN ('TEXT', 'IMAGE', 'FILE', 'SYSTEM')
+        ),
         CONSTRAINT chk_message_sender CHECK (
             (
                 message_type = 'SYSTEM'
@@ -360,14 +371,13 @@ CREATE TABLE IF NOT EXISTS agent_plans (
 
 CREATE TABLE IF NOT EXISTS workspaces (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL,
-    is_default TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否项目默认 Workspace；每个项目唯一',
+    topic_id BIGINT NULL COMMENT '所属会话ID（Topic或私聊，等于topics.id）；额外隔离工作区为空',
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-    -- 生成列只对默认记录取 project_id，其余为 NULL；MySQL 唯一索引允许多个 NULL，从而保证每项目唯一 default。
-    default_slot BIGINT GENERATED ALWAYS AS (CASE WHEN is_default = 1 THEN project_id ELSE NULL END) STORED,
-    UNIQUE KEY uk_workspace_default (default_slot),
+    UNIQUE KEY uk_workspace_topic (topic_id),
     KEY idx_workspace_project_id (project_id, id),
-    CONSTRAINT fk_workspace_project FOREIGN KEY(project_id) REFERENCES projects(id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Persistent project development workspace';
+    CONSTRAINT fk_workspace_project FOREIGN KEY(project_id) REFERENCES projects(id),
+    CONSTRAINT fk_workspace_topic FOREIGN KEY(topic_id) REFERENCES topics(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Persistent conversation or isolated development workspace';
 
 CREATE TABLE IF NOT EXISTS
     notifications (
