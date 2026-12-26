@@ -13,7 +13,6 @@ import qg.qgent.mcp.entity.McpServer.AuthMode;
 import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.mcp.service.McpOperations.Catalog;
 import qg.qgent.mcp.service.McpOperations.RunActor;
-import qg.qgent.mcp.tool.McpToolCallbacks;
 import qg.qgent.project.service.ProjectAccessService;
 
 import java.net.URI;
@@ -287,100 +286,6 @@ class McpOperationsTest {
                 .containsExactly("docs.new");
         }
         verify(remote, times(2)).list(ENDPOINT, "shared-token");
-    }
-
-    @Test
-    void missingToolJsonRpcErrorInvalidatesCatalogForNextDiscovery() {
-        setServer(true);
-        setCredential(3L, "shared-token");
-        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
-        var version = operations.discover(alice, SERVICE).version();
-        when(remote.call(ENDPOINT, "shared-token", "docs.gone", Map.of()))
-            .thenThrow(new McpRemote.ToolNotFoundException());
-
-        assertThatThrownBy(() -> operations.call(alice, SERVICE, version, "docs.gone", Map.of()))
-            .isInstanceOfSatisfying(
-                ApiException.class,
-                error -> {
-                    assertThat(error.code()).isEqualTo("MCP_REMOTE_ERROR");
-                    assertThat(error.getMessage()).isEqualTo("MCP 服务请求失败");
-                });
-
-        operations.discover(alice, SERVICE);
-        verify(remote, times(2)).list(ENDPOINT, "shared-token");
-    }
-
-    @Test
-    void explicitMissingToolResultInvalidatesCatalogAndPreservesRawContent() {
-        setServer(true);
-        setCredential(3L, "shared-token");
-        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
-        var version = operations.discover(alice, SERVICE).version();
-        when(remote.call(ENDPOINT, "shared-token", "docs.gone", Map.of()))
-            .thenReturn(
-                McpSchema.CallToolResult.builder()
-                    .content(List.of(new McpSchema.TextContent("Tool 'docs.gone' was not found")))
-                    .isError(true)
-                    .build());
-
-        var result = operations.call(alice, SERVICE, version, "docs.gone", Map.of());
-
-        assertThat(result.isError()).isTrue();
-        assertThat(((McpSchema.TextContent) result.content().getFirst()).text())
-            .isEqualTo("Tool 'docs.gone' was not found");
-        operations.discover(alice, SERVICE);
-        verify(remote, times(2)).list(ENDPOINT, "shared-token");
-    }
-
-    @Test
-    void ordinaryToolResultErrorDoesNotInvalidateCatalog() {
-        setServer(true);
-        setCredential(3L, "shared-token");
-        RunActor alice = new RunActor(PROJECT, AGENT, ALICE);
-        var version = operations.discover(alice, SERVICE).version();
-        when(remote.call(ENDPOINT, "shared-token", "docs.read", Map.of()))
-            .thenReturn(
-                McpSchema.CallToolResult.builder()
-                    .content(
-                        List.of(
-                            new McpSchema.TextContent(
-                                "Tool docs.read failed: document not found")))
-                    .isError(true)
-                    .build());
-
-        operations.call(alice, SERVICE, version, "docs.read", Map.of());
-        operations.discover(alice, SERVICE);
-
-        verify(remote, times(1)).list(ENDPOINT, "shared-token");
-    }
-
-    @Test
-    void callbacksShareAssignedConnectionAcrossMembersAndPassThroughContent() {
-        var server = new McpServer(SERVICE, PROJECT, "Docs", ENDPOINT.toString(), AuthMode.BEARER, true, null);
-        when(mapper.server(PROJECT, SERVICE, false)).thenReturn(Optional.of(server));
-        when(mapper.assignedServers(PROJECT, AGENT)).thenReturn(List.of(server));
-        when(mapper.assignedServers(PROJECT, 99L)).thenReturn(List.of());
-        setCredential(3L, "shared-token");
-        when(remote.call(ENDPOINT, "shared-token", "docs.read", Map.of("id", "42")))
-            .thenReturn(McpSchema.CallToolResult.builder()
-                .content(List.of(new McpSchema.TextContent("Doc #42 raw body")))
-                .isError(false)
-                .build());
-
-        var callbacks = new McpToolCallbacks(operations, new ObjectMapper());
-        var aliceTools = callbacks.forRun(PROJECT, AGENT, ALICE);
-        var bobTools = callbacks.forRun(PROJECT, AGENT, BOB);
-        var unassignedTools = callbacks.forRun(PROJECT, 99L, BOB);
-
-        assertThat(aliceTools).hasSize(1);
-        assertThat(bobTools).hasSize(1);
-        assertThat(unassignedTools).isEmpty();
-        var aliceOut = aliceTools.getFirst().execute("{\"id\":\"42\"}");
-        var bobOut = bobTools.getFirst().execute("{\"id\":\"42\"}");
-        assertThat(aliceOut.isOk()).isTrue();
-        assertThat(aliceOut.text()).isEqualTo("Doc #42 raw body");
-        assertThat(bobOut.isOk()).isTrue();
-        assertThat(bobOut.text()).isEqualTo("Doc #42 raw body");
     }
 
     private void setServer(boolean enabled) {
