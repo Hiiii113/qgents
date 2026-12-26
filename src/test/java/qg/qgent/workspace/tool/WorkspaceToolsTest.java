@@ -23,7 +23,12 @@ class WorkspaceToolsTest {
 
     @BeforeEach
     void setUp() {
-        when(session.workspaceId()).thenReturn(11L);
+        var selected = new java.util.concurrent.atomic.AtomicReference<>(11L);
+        when(session.workspaceId()).thenAnswer(ignored -> selected.get());
+        doAnswer(call -> {
+            selected.set(call.getArgument(0));
+            return null;
+        }).when(session).select(anyLong());
         when(session.ensure()).thenReturn(11L);
     }
 
@@ -157,12 +162,13 @@ class WorkspaceToolsTest {
         when(repositories.prepare(1L, 7L, created, 43L, "release", null))
                 .thenReturn(prepared("43", "FAILED", "指定的基线不存在"));
 
-        ToolOutput result =
-                tools.prepareWorkspace(
-                        null,
-                        true,
-                        "隔离任务",
-                        specs(repository("42"), repository("43", "release", null)));
+        when(repositories.prepare(1L, 7L, created, 44L, null, null))
+                .thenReturn(prepared("44", "READY", null));
+        ToolOutput result = registered("prepare_workspace").execute("""
+                {"create":true,"instruction":"isolate","repositories":[
+                  {"providerRepositoryId":"42"},{"providerRepositoryId":"43","base":"release"},
+                  {"providerRepositoryId":"44"}]}
+                """);
 
         assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(result.errorCode()).isEqualTo("WORKSPACE_REPOSITORY_NOT_READY");
@@ -178,7 +184,8 @@ class WorkspaceToolsTest {
                         "repo 43",
                         "state=FAILED",
                         "error=指定的基线不存在");
-        verify(session).select(21L);
+        assertThat(result.text()).contains("repo 44: state=READY");
+        assertSelected(created, "Current workspace: 21", "Workspace 21 (selected)");
     }
 
     @Test
@@ -230,7 +237,10 @@ class WorkspaceToolsTest {
         when(workspaces.create(7L)).thenReturn(created);
         when(session.ensure(21L)).thenThrow(new IllegalStateException("无法启动沙箱"));
 
-        ToolOutput result = tools.prepareWorkspace(null, true, "隔离任务", specs(repository("42")));
+        ToolOutput result = registered("prepare_workspace").execute("""
+                {"create":true,"instruction":"isolate","repositories":[
+                  {"providerRepositoryId":"42"},{"providerRepositoryId":"43"}]}
+                """);
 
         assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(result.errorCode()).isEqualTo("WORKSPACE_ENVIRONMENT_FAILED");
@@ -240,10 +250,9 @@ class WorkspaceToolsTest {
                         "Workspace operation failed",
                         "Workspace 21 (created, not selected)",
                         "repo 42",
-                        "state=NOT_STARTED")
+                        "repo 42: state=NOT_STARTED", "repo 43: state=NOT_STARTED")
                 .doesNotContain("无法启动沙箱");
-        verifyNoInteractions(repositories);
-        verify(session, never()).select(anyLong());
+        assertSelected(created, "Current workspace: 11", "Workspace 21\n");
     }
 
     @Test
@@ -255,9 +264,10 @@ class WorkspaceToolsTest {
         when(repositories.prepare(1L, 7L, created, 43L, null, null))
                 .thenThrow(new IllegalStateException("无法保存仓库准备记录"));
 
-        ToolOutput result =
-                tools.prepareWorkspace(
-                        null, true, "隔离任务", specs(repository("42"), repository("43"), repository("44")));
+        ToolOutput result = registered("prepare_workspace").execute("""
+                {"create":true,"instruction":"isolate","repositories":[
+                  {"providerRepositoryId":"42"},{"providerRepositoryId":"43"},{"providerRepositoryId":"44"}]}
+                """);
 
         assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(result.errorCode()).isEqualTo("WORKSPACE_REPOSITORY_PREPARATION_FAILED");
@@ -268,7 +278,7 @@ class WorkspaceToolsTest {
                         "repo 42: state=READY",
                         "repo 43: state=FAILED",
                         "repo 44: state=NOT_STARTED");
-        verify(repositories, never()).prepare(1L, 7L, created, 44L, null, null);
+        assertSelected(created, "Current workspace: 21", "Workspace 21 (selected)");
     }
 
     @Test
@@ -345,6 +355,18 @@ class WorkspaceToolsTest {
     private static List<WorkspaceTools.RepositorySpec> specs(
             WorkspaceTools.RepositorySpec... specifications) {
         return java.util.Arrays.asList(specifications);
+    }
+
+    private qg.qgent.harness.tool.ToolCallback registered(String name) {
+        var registry = new ToolRegistry(new ObjectMapper());
+        registry.register(tools);
+        return registry.callbacks().stream().filter(callback -> callback.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    private void assertSelected(WorkspaceEntity workspace, String... expected) {
+        when(workspaces.list(7L)).thenReturn(List.of(workspace));
+        when(repositories.list(7L, workspace)).thenReturn(List.of());
+        assertThat(registered("list_workspaces").execute("{}").text()).contains(expected);
     }
 
     private static WorkspaceTools.RepositorySpec repository(String id) {

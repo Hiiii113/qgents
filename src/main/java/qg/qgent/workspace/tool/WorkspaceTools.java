@@ -114,55 +114,43 @@ public final class WorkspaceTools {
             throw new IllegalArgumentException("At least one repository must be specified");
         List<RepositoryRequest> requests = repositoryRequests(repositories);
         WorkspaceEntity workspace = creating ? workspaces.create(projectId) : workspace(workspaceId);
+        return renderPreparation(prepare(workspace, creating, requests));
+    }
+
+    private PreparationResult prepare(WorkspaceEntity workspace, boolean creating, List<RepositoryRequest> requests) {
+        List<WorkspaceRepositoryService.Preparation> items = new ArrayList<>();
+        PreparationFailure failure = null;
+        boolean switched = false;
         try {
             session.ensure(workspace.getId());
         } catch (RuntimeException exception) {
             log.error("工作区环境初始化失败 workspaceId={}", workspace.getId(), exception);
-            return preparationFailure(
-                "WORKSPACE_ENVIRONMENT_FAILED",
-                describe(exception),
-                workspace,
-                creating,
-                false,
-                requests.stream()
-                    .map(request -> blankItem(request.id(), WorkspaceRepositoryService.NOT_STARTED, null))
-                    .toList());
+            failure = new PreparationFailure("WORKSPACE_ENVIRONMENT_FAILED", describe(exception));
         }
-        if (creating) session.select(workspace.getId());
-        List<WorkspaceRepositoryService.Preparation> items = new ArrayList<>();
-        boolean ready = true;
-        for (int index = 0; index < requests.size(); index++) {
-            RepositoryRequest request = requests.get(index);
-            try {
-                var prepared =
-                    this.repositories.prepare(
-                        actor, projectId, workspace, request.id(), request.base(), request.branch());
-                items.add(prepared);
-                ready &= "READY".equals(prepared.state());
-            } catch (RuntimeException exception) {
-                log.error("准备仓库失败 workspaceId={} repositoryId={}", workspace.getId(), request.id(), exception);
-                items.add(blankItem(request.id(), "FAILED", describe(exception)));
-                for (var remaining : requests.subList(index + 1, requests.size()))
-                    items.add(blankItem(remaining.id(), WorkspaceRepositoryService.NOT_STARTED, null));
-                return preparationFailure(
-                    "WORKSPACE_REPOSITORY_PREPARATION_FAILED",
-                    describe(exception),
-                    workspace,
-                    creating,
-                    creating,
-                    items);
+        if (failure == null) {
+            if (creating) {
+                session.select(workspace.getId());
+                switched = true;
+            }
+            for (RepositoryRequest request : requests) {
+                try {
+                    items.add(repositories.prepare(
+                        actor, projectId, workspace, request.id(), request.base(), request.branch()));
+                } catch (RuntimeException exception) {
+                    log.error("准备仓库失败 workspaceId={} repositoryId={}", workspace.getId(), request.id(), exception);
+                    items.add(blankItem(request.id(), "FAILED", describe(exception)));
+                    failure = new PreparationFailure("WORKSPACE_REPOSITORY_PREPARATION_FAILED", describe(exception));
+                    break;
+                }
             }
         }
-        if (ready) {
-            return ToolOutput.ok(formatPreparation(null, null, workspace, creating, creating, items));
+        for (RepositoryRequest remaining : requests.subList(items.size(), requests.size())) {
+            items.add(blankItem(remaining.id(), WorkspaceRepositoryService.NOT_STARTED, null));
         }
-        return preparationFailure(
-            "WORKSPACE_REPOSITORY_NOT_READY",
-            "Some repositories failed to prepare",
-            workspace,
-            creating,
-            creating,
-            items);
+        if (failure == null && items.stream().anyMatch(item -> !"READY".equals(item.state()))) {
+            failure = new PreparationFailure("WORKSPACE_REPOSITORY_NOT_READY", "Some repositories failed to prepare");
+        }
+        return new PreparationResult(workspace, creating, switched, items, failure);
     }
 
     @Tool(
@@ -247,27 +235,20 @@ public final class WorkspaceTools {
         return value == null || value.isBlank() ? null : value;
     }
 
-    private ToolOutput preparationFailure(
-        String errorCode,
-        String message,
-        WorkspaceEntity workspace,
-        boolean creating,
-        boolean switched,
-        List<WorkspaceRepositoryService.Preparation> items) {
-        return ToolOutput.errorRaw(
-            errorCode, formatPreparation(errorCode, message, workspace, creating, switched, items));
-    }
+    private record PreparationFailure(String code, String message) { }
 
-    private String formatPreparation(
-        String errorCode,
-        String errorMessage,
-        WorkspaceEntity workspace,
-        boolean creating,
-        boolean switched,
-        List<WorkspaceRepositoryService.Preparation> items) {
+    private record PreparationResult(
+        WorkspaceEntity workspace, boolean creating, boolean switched,
+        List<WorkspaceRepositoryService.Preparation> items, PreparationFailure failure) { }
+
+    private ToolOutput renderPreparation(PreparationResult result) {
+        WorkspaceEntity workspace = result.workspace();
+        boolean creating = result.creating();
+        boolean switched = result.switched();
         StringBuilder out = new StringBuilder();
-        if (errorCode != null) {
-            out.append("Error [").append(errorCode).append("]: ").append(errorMessage).append('\n');
+        if (result.failure() != null) {
+            out.append("Error [").append(result.failure().code()).append("]: ")
+                .append(result.failure().message()).append('\n');
         }
         if (creating && switched) {
             out.append("Created and switched to workspace ").append(workspace.getId()).append(':');
@@ -282,10 +263,11 @@ public final class WorkspaceTools {
                 .append(workspace.getId())
                 .append(" (selection unchanged):");
         }
-        for (WorkspaceRepositoryService.Preparation item : items) {
+        for (WorkspaceRepositoryService.Preparation item : result.items()) {
             out.append("\n- ").append(formatPreparationItem(item));
         }
-        return out.toString();
+        return result.failure() == null ? ToolOutput.ok(out.toString())
+            : ToolOutput.errorRaw(result.failure().code(), out.toString());
     }
 
     private static String formatPreparationItem(WorkspaceRepositoryService.Preparation item) {
