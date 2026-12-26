@@ -2,7 +2,6 @@ package qg.qgent.workspace.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.github.entity.ProjectRepositoryEntity;
@@ -11,13 +10,19 @@ import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.workspace.entity.WorkspaceEntity;
+import qg.qgent.workspace.service.WorkspaceRepositoryFiles.State;
+import qg.qgent.workspace.service.WorkspaceRepositoryFiles.Worktree;
+import qg.qgent.workspace.service.WorkspaceRepositoryGit.PreparationFailure;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.*;
-import java.util.stream.Stream;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static qg.qgent.workspace.service.WorkspaceRepositoryFiles.FAILED;
+import static qg.qgent.workspace.service.WorkspaceRepositoryFiles.READY;
 
 /**
  * 按需为 Workspace 准备仓库工作树。
@@ -28,17 +33,7 @@ import java.util.stream.Stream;
  * 建目录、读写准备记录并核对 worktree 实际状态。
  */
 @Service
-@RequiredArgsConstructor
 public class WorkspaceRepositoryService {
-    /**
-     * 容器内项目根的固定路径，与 SandboxBindFactory 的挂载目标一致。
-     */
-    static final String CONTAINER_PROJECT = "/qgents/project";
-
-    private static final String READY = "READY";
-    private static final String MISSING = "MISSING";
-    private static final String FAILED = "FAILED";
-
     /**
      * 创建工作区时尚未开始准备的仓库；只出现在创建结果里。
      */
@@ -47,9 +42,24 @@ public class WorkspaceRepositoryService {
     private final ProjectDirectoryService directories;
     private final ProjectRepositoryMapper importedRepositories;
     private final GitHubRepositoryService github;
-    private final SandboxCommands commands;
     private final WorkspaceOperationLock locks;
-    private final ObjectMapper json;
+    private final WorkspaceRepositoryFiles repositoryFiles;
+    private final WorkspaceRepositoryGit git;
+
+    public WorkspaceRepositoryService(
+        ProjectDirectoryService directories,
+        ProjectRepositoryMapper importedRepositories,
+        GitHubRepositoryService github,
+        SandboxCommands commands,
+        WorkspaceOperationLock locks,
+        ObjectMapper json) {
+        this.directories = directories;
+        this.importedRepositories = importedRepositories;
+        this.github = github;
+        this.locks = locks;
+        this.repositoryFiles = new WorkspaceRepositoryFiles(directories, json);
+        this.git = new WorkspaceRepositoryGit(directories, commands);
+    }
 
     /**
      * 截断提交哈希为 7 位短 HEAD；为空时返回 null。
@@ -116,13 +126,13 @@ public class WorkspaceRepositoryService {
         String directory = WorkspaceService.directoryName(workspace);
         Path workspaceRoot = directories.workspacePath(projectId, directory);
         Map<Long, ProjectRepositoryEntity> imported = imported(projectId);
-        Map<Long, State> states = states(projectId, directory);
+        Map<Long, State> states = repositoryFiles.readStates(projectId, directory);
         List<RepositoryView> result = new ArrayList<>();
         for (State state : states.values()) {
             ProjectRepositoryEntity remote = imported.get(state.providerRepositoryId());
             Path worktree =
                 directories.worktreePath(projectId, directory, state.providerRepositoryId());
-            Worktree inspected = inspect(projectId, worktree);
+            Worktree inspected = repositoryFiles.inspect(projectId, worktree);
             result.add(
                 new RepositoryView(
                     state.providerRepositoryId().toString(),
@@ -135,8 +145,8 @@ public class WorkspaceRepositoryService {
                     remote != null));
         }
         if (Files.isDirectory(workspaceRoot)) {
-            for (Path candidate : untrackedRepositories(workspaceRoot, states.keySet())) {
-                Worktree inspected = inspect(projectId, candidate);
+            for (Path candidate : repositoryFiles.untrackedRepositories(workspaceRoot, states.keySet())) {
+                Worktree inspected = repositoryFiles.inspect(projectId, candidate);
                 result.add(
                     new RepositoryView(
                         null,
@@ -182,7 +192,7 @@ public class WorkspaceRepositoryService {
                 }
                 String name = remote.getFullName();
                 Worktree existing =
-                    inspect(
+                    repositoryFiles.inspect(
                         projectId,
                         directories.worktreePath(
                             projectId, directory, providerRepositoryId));
@@ -192,7 +202,7 @@ public class WorkspaceRepositoryService {
                         name,
                         path,
                         existing,
-                        states(projectId, directory).get(providerRepositoryId),
+                        repositoryFiles.readStates(projectId, directory).get(providerRepositoryId),
                         base,
                         branch);
                 }
@@ -208,15 +218,9 @@ public class WorkspaceRepositoryService {
                         branch,
                         name,
                         path);
-                } catch (PreparationFailure failure) {
-                    writeState(
-                        projectId,
-                        directory,
-                        new State(providerRepositoryId, name, path, null, null, FAILED));
-                    return failed(providerRepositoryId, name, path, failure.getMessage());
-                } catch (ApiException failure) {
+                } catch (PreparationFailure | ApiException failure) {
                     // 凭证、安装暂停或命令失败：如实记为单仓库失败，不中断同批其他仓库
-                    writeState(
+                    repositoryFiles.writeState(
                         projectId,
                         directory,
                         new State(providerRepositoryId, name, path, null, null, FAILED));
@@ -265,21 +269,20 @@ public class WorkspaceRepositoryService {
         String name,
         String path) {
         Long sandboxWorkspaceId = workspace.getId();
-        ensureBareRepository(
+        git.ensureBareRepository(
             sandboxWorkspaceId,
             projectId,
             providerRepositoryId,
             "https://github.com/" + remote.getFullName() + ".git");
         String token = github.repositoryTokenByProviderId(actor, projectId, providerRepositoryId);
-        fetch(sandboxWorkspaceId, projectId, providerRepositoryId, token);
+        git.fetch(sandboxWorkspaceId, providerRepositoryId, token);
         String baseCommit =
-            resolveBase(sandboxWorkspaceId, projectId, providerRepositoryId, remote, base);
+            git.resolveBase(sandboxWorkspaceId, providerRepositoryId, remote, base);
         String targetBranch =
             branch == null || branch.isBlank()
                 ? generatedBranch(workspace, providerRepositoryId)
                 : branch;
-        requireBranchAvailable(projectId, providerRepositoryId, targetBranch);
-        createWorktree(
+        git.createWorktree(
             sandboxWorkspaceId,
             projectId,
             directory,
@@ -287,13 +290,13 @@ public class WorkspaceRepositoryService {
             targetBranch,
             baseCommit);
         Worktree created =
-            inspect(
+            repositoryFiles.inspect(
                 projectId,
                 directories.worktree(projectId, directory, providerRepositoryId));
         if (!READY.equals(created.state())) {
             throw new PreparationFailure("worktree 创建后校验失败");
         }
-        writeState(
+        repositoryFiles.writeState(
             projectId,
             directory,
             new State(
@@ -315,348 +318,13 @@ public class WorkspaceRepositoryService {
             null);
     }
 
-    /**
-     * 基线优先级：显式指定 > 远端默认分支。
-     */
-    private String resolveBase(
-        Long sandboxWorkspaceId,
-        Long projectId,
-        Long providerRepositoryId,
-        ProjectRepositoryEntity remote,
-        String base) {
-        if (base != null && !base.isBlank()) {
-            String reference =
-                requireCommit(sandboxWorkspaceId, projectId, providerRepositoryId, base);
-            if (reference == null) {
-                reference =
-                    requireCommit(
-                        sandboxWorkspaceId,
-                        projectId,
-                        providerRepositoryId,
-                        "refs/remotes/origin/" + base);
-            }
-            if (reference == null) throw new PreparationFailure("指定的基线不存在：" + base);
-            return reference;
-        }
-        if (remote.getDefaultBranch() == null || remote.getDefaultBranch().isBlank()) {
-            throw new PreparationFailure("仓库没有默认分支信息，请明确指定基线");
-        }
-        String reference =
-            requireCommit(
-                sandboxWorkspaceId,
-                projectId,
-                providerRepositoryId,
-                "refs/remotes/origin/" + remote.getDefaultBranch());
-        if (reference == null) throw new PreparationFailure("远端默认分支不可用");
-        return reference;
-    }
-
-    /**
-     * 共享 bare 仓库只在缺少 origin 时补齐；已有配置指向其他仓库时如实报冲突，不覆盖。
-     */
-    private void ensureBareRepository(
-        Long sandboxWorkspaceId, Long projectId, Long providerRepositoryId, String remoteUrl) {
-        Path git = directories.repositoryGit(projectId, providerRepositoryId);
-        if (!Files.isDirectory(git.resolve("objects"))) {
-            run(
-                sandboxWorkspaceId,
-                List.of(
-                    "git",
-                    "init",
-                    "--bare",
-                    "--quiet",
-                    containerGit(projectId, providerRepositoryId)),
-                Map.of(),
-                "无法初始化仓库 Git 数据");
-        }
-        String origin =
-            configValue(
-                sandboxWorkspaceId, projectId, providerRepositoryId, "remote.origin.url");
-        if (origin == null) {
-            run(
-                sandboxWorkspaceId,
-                List.of(
-                    "git",
-                    "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                    "config",
-                    "remote.origin.url",
-                    remoteUrl),
-                Map.of(),
-                "无法配置仓库 origin");
-        } else if (!origin.equals(remoteUrl)) {
-            throw new PreparationFailure(
-                "共享 Git 数据的 origin 与当前导入仓库不一致：" + origin + "；请先处理该配置（例如仓库改名后重新导入）");
-        }
-        if (configValue(sandboxWorkspaceId, projectId, providerRepositoryId, "remote.origin.fetch")
-            == null) {
-            run(
-                sandboxWorkspaceId,
-                List.of(
-                    "git",
-                    "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                    "config",
-                    "remote.origin.fetch",
-                    "+refs/heads/*:refs/remotes/origin/*"),
-                Map.of(),
-                "无法配置仓库 origin 的 fetch refspec");
-        }
-    }
-
-    private void fetch(
-        Long sandboxWorkspaceId, Long projectId, Long providerRepositoryId, String token) {
-        run(
-            sandboxWorkspaceId,
-            List.of(
-                "git",
-                "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "origin",
-                "+refs/heads/*:refs/remotes/origin/*"),
-            GitHubRepositoryService.gitAuthEnvironment(token),
-            "无法从远端获取仓库");
-    }
-
-    private String configValue(
-        Long sandboxWorkspaceId, Long projectId, Long providerRepositoryId, String key) {
-        SandboxCommands.CommandResult result =
-            commands.git(
-                sandboxWorkspaceId,
-                List.of(
-                    "git",
-                    "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                    "config",
-                    "--get",
-                    key),
-                Map.of());
-        if (result.exitCode() != 0) return null;
-        String value = result.stdout().trim();
-        return value.isEmpty() ? null : value;
-    }
-
-    /**
-     * 解析引用为提交；引用不存在时返回 null。
-     */
-    private String requireCommit(
-        Long sandboxWorkspaceId, Long projectId, Long providerRepositoryId, String reference) {
-        SandboxCommands.CommandResult result =
-            commands.git(
-                sandboxWorkspaceId,
-                List.of(
-                    "git",
-                    "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    reference + "^{commit}"),
-                Map.of());
-        String sha = result.stdout().trim();
-        return result.exitCode() == 0 && !sha.isEmpty() ? sha : null;
-    }
-
-    /**
-     * 分支被其他工作树检出时拒绝，避免切换或覆盖已有工作成果。
-     */
-    private void requireBranchAvailable(Long projectId, Long providerRepositoryId, String branch) {
-        Path worktrees =
-            directories.repositoryGit(projectId, providerRepositoryId).resolve("worktrees");
-        if (!Files.isDirectory(worktrees)) {
-            return;
-        }
-        try (Stream<Path> entries = Files.list(worktrees)) {
-            for (Path entry : entries.toList()) {
-                Path head = entry.resolve("HEAD");
-                if (Files.isRegularFile(head)
-                    && ("ref: refs/heads/" + branch).equals(Files.readString(head).trim())) {
-                    throw new PreparationFailure("分支已被其他工作树检出：" + branch);
-                }
-            }
-        } catch (IOException exception) {
-            throw new PreparationFailure("无法检查分支占用：" + branch);
-        }
-    }
-
-    /**
-     * 分支已存在时明确失败：检出旧分支会得到与所选基线不同的代码。
-     */
-    private void createWorktree(
-        Long sandboxWorkspaceId,
-        Long projectId,
-        String directory,
-        Long providerRepositoryId,
-        String branch,
-        String commit) {
-        if (branchExists(sandboxWorkspaceId, projectId, providerRepositoryId, branch)) {
-            throw new PreparationFailure("分支已存在且没有对应工作树：" + branch + "；请改用其他分支名，或先删除该分支后重试");
-        }
-        String target = CONTAINER_PROJECT + "/workspaces/" + directory + "/" + providerRepositoryId;
-        run(
-            sandboxWorkspaceId,
-            List.of(
-                "git",
-                "--git-dir=" + containerGit(projectId, providerRepositoryId),
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                target,
-                commit),
-            Map.of(),
-            "无法创建工作树");
-    }
-
-    private boolean branchExists(
-        Long sandboxWorkspaceId, Long projectId, Long providerRepositoryId, String branch) {
-        return requireCommit(
-            sandboxWorkspaceId, projectId, providerRepositoryId, "refs/heads/" + branch)
-            != null;
-    }
-
     private String generatedBranch(WorkspaceEntity workspace, Long providerRepositoryId) {
         return "qgents/ws-" + workspace.getId() + "-repo-" + providerRepositoryId;
-    }
-
-    private String containerGit(Long projectId, Long providerRepositoryId) {
-        return CONTAINER_PROJECT + "/.git/" + providerRepositoryId + ".git";
-    }
-
-    private String run(
-        Long sandboxWorkspaceId,
-        List<String> command,
-        Map<String, String> environment,
-        String message) {
-        SandboxCommands.CommandResult result =
-            commands.git(sandboxWorkspaceId, command, environment);
-        if (result.exitCode() != 0) {
-            throw new PreparationFailure(message);
-        }
-        return result.stdout();
     }
 
     private Preparation failed(Long providerRepositoryId, String name, String path, String error) {
         return new Preparation(
             providerRepositoryId.toString(), name, path, null, null, null, FAILED, error, null);
-    }
-
-    /**
-     * 按磁盘上的 .git 指针与共享元数据核对工作树，不依赖曾经成功的命令。
-     * 普通 git init/clone 出来的仓库 .git 是目录，元数据就在该目录内。
-     */
-    private Worktree inspect(Long projectId, Path worktree) {
-        if (!Files.isDirectory(worktree)) {
-            return new Worktree(null, null, MISSING);
-        }
-        Path pointer = worktree.resolve(".git");
-        if (Files.isDirectory(pointer)) {
-            // 刚 init、尚无提交时没有 refs，但仓库存在：head 为 null，branch 仍取 HEAD 的分支名
-            return Files.isRegularFile(pointer.resolve("HEAD"))
-                ? new Worktree(branch(pointer), readHead(pointer, pointer), READY)
-                : new Worktree(null, null, FAILED);
-        }
-        if (!Files.isRegularFile(pointer)) {
-            return new Worktree(null, null, MISSING);
-        }
-        try {
-            String content = Files.readString(pointer).trim();
-            if (!content.startsWith("gitdir:")) {
-                return new Worktree(null, null, FAILED);
-            }
-            Path metadata = hostPath(projectId, content.substring("gitdir:".length()).trim());
-            if (metadata == null || !Files.isDirectory(metadata)) {
-                return new Worktree(null, null, MISSING);
-            }
-            String head = readHead(metadata, commonDir(metadata));
-            return head == null
-                ? new Worktree(null, null, FAILED)
-                : new Worktree(branch(metadata), head, READY);
-        } catch (IOException exception) {
-            return new Worktree(null, null, FAILED);
-        }
-    }
-
-    private Path commonDir(Path metadata) {
-        try {
-            Path common = metadata.resolve("commondir");
-            return Files.isRegularFile(common)
-                ? metadata.resolve(Files.readString(common).trim()).normalize()
-                : metadata.getParent().getParent();
-        } catch (IOException exception) {
-            return metadata.getParent().getParent();
-        }
-    }
-
-    private String branch(Path metadata) {
-        try {
-            String head = Files.readString(metadata.resolve("HEAD")).trim();
-            return head.startsWith("ref: refs/heads/")
-                ? head.substring("ref: refs/heads/".length())
-                : null;
-        } catch (IOException exception) {
-            return null;
-        }
-    }
-
-    /**
-     * HEAD 指向的分支提交；分离 HEAD 时直接使用 HEAD 中的提交。linked worktree 的 refs 在共享目录里。
-     */
-    private String readHead(Path headDir, Path gitDir) {
-        try {
-            String head = Files.readString(headDir.resolve("HEAD")).trim();
-            if (!head.startsWith("ref: ")) {
-                return head.matches("[0-9a-f]{40,64}") ? head : null;
-            }
-            String reference = head.substring("ref: ".length());
-            Path refFile = gitDir.resolve(reference);
-            if (Files.isRegularFile(refFile)) {
-                return Files.readString(refFile).trim();
-            }
-            Path packed = gitDir.resolve("packed-refs");
-            if (Files.isRegularFile(packed)) {
-                for (String line : Files.readAllLines(packed)) {
-                    if (line.endsWith(" " + reference)) {
-                        return line.substring(0, line.indexOf(' '));
-                    }
-                }
-            }
-            return null;
-        } catch (IOException exception) {
-            return null;
-        }
-    }
-
-    /**
-     * 容器内项目路径映射回宿主机路径；不认识的路径返回 null。
-     */
-    private Path hostPath(Long projectId, String containerPath) {
-        String prefix = CONTAINER_PROJECT + "/";
-        if (!containerPath.startsWith(prefix)) {
-            return null;
-        }
-        return directories
-            .projectRootPath(projectId)
-            .resolve(containerPath.substring(prefix.length()))
-            .normalize();
-    }
-
-    private List<Path> untrackedRepositories(Path workspaceRoot, java.util.Set<Long> managed) {
-        try (Stream<Path> entries = Files.list(workspaceRoot)) {
-            return entries.filter(Files::isDirectory)
-                .filter(path -> !managed.contains(parseId(path.getFileName().toString())))
-                .filter(path -> Files.exists(path.resolve(".git")))
-                .sorted(Comparator.comparing(path -> path.getFileName().toString()))
-                .toList();
-        } catch (IOException exception) {
-            throw new IllegalStateException("无法读取 Workspace 目录", exception);
-        }
-    }
-
-    private Long parseId(String value) {
-        try {
-            return Long.valueOf(value);
-        } catch (NumberFormatException exception) {
-            return null;
-        }
     }
 
     private Map<Long, ProjectRepositoryEntity> imported(Long projectId) {
@@ -670,69 +338,8 @@ public class WorkspaceRepositoryService {
         return result;
     }
 
-    private Map<Long, State> states(Long projectId, String directory) {
-        Path root = directories.repositoryStatesPath(projectId, directory);
-        Map<Long, State> result = new LinkedHashMap<>();
-        if (!Files.isDirectory(root)) {
-            return result;
-        }
-        try (Stream<Path> entries = Files.list(root)) {
-            List<Path> sorted =
-                entries
-                    .sorted(Comparator.comparing(entry -> entry.getFileName().toString()))
-                    .toList();
-            for (Path entry : sorted) {
-                String fileName = entry.getFileName().toString();
-                if (!fileName.endsWith(".json")) continue;
-                Long id = parseId(fileName.substring(0, fileName.length() - ".json".length()));
-                if (id == null) continue;
-                try {
-                    result.put(id, json.readValue(entry.toFile(), State.class));
-                } catch (IOException exception) {
-                    result.put(id, new State(id, id.toString(), null, null, null, FAILED));
-                }
-            }
-        } catch (IOException exception) {
-            throw new IllegalStateException("无法读取仓库准备记录", exception);
-        }
-        return result;
-    }
-
-    private void writeState(Long projectId, String directory, State state) {
-        Path file = directories.repositoryState(projectId, directory, state.providerRepositoryId());
-        try {
-            Files.createDirectories(file.getParent());
-            Path temp = Files.createTempFile(file.getParent(), ".state", ".tmp");
-            json.writeValue(temp.toFile(), state);
-            Files.move(
-                temp,
-                file,
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException exception) {
-            throw new IllegalStateException("无法保存仓库准备记录", exception);
-        }
-    }
-
     private String relative(Path root, Path path) {
         return root.relativize(path).toString().replace('\\', '/');
     }
 
-    private record State(
-        Long providerRepositoryId,
-        String name,
-        String path,
-        String baseCommit,
-        String branch,
-        String state) {
-    }
-
-    private record Worktree(String branch, String head, String state) {
-    }
-
-    private static final class PreparationFailure extends RuntimeException {
-        PreparationFailure(String message) {
-            super(message);
-        }
-    }
 }
