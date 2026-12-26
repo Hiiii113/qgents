@@ -114,16 +114,15 @@ public class TopicService {
             return List.of();
         }
         List<Long> visibleTopicIds = topics.stream().map(TopicEntity::getId).toList();
-        Map<Long, TopicLatestMessage> latestByTopic = conversationState.latestMessages(visibleTopicIds);
-        Map<Long, Long> unreadByTopic = conversationState.unreadCounts(visibleTopicIds, actor);
+        var summaries = conversationState.summaries(visibleTopicIds, actor);
         Map<Long, Long> mentionUnreadByTopic = countMentionUnread(visibleTopicIds, actor);
         Set<Long> pinnedTopics = Set.copyOf(userTopicPreferenceMapper.selectPinnedTopicIds(actor, visibleTopicIds));
         Map<Long, Long> membersByTopic = memberCounts(visibleTopicIds);
         return topics.stream()
             .map(topic -> toResponse(topic,
-                latestByTopic.get(topic.getId()),
+                summaries.get(topic.getId()).latestMessage(),
                 membersByTopic.getOrDefault(topic.getId(), 0L),
-                unreadByTopic.getOrDefault(topic.getId(), 0L),
+                summaries.get(topic.getId()).unreadCount(),
                 mentionUnreadByTopic.getOrDefault(topic.getId(), 0L),
                 pinnedTopics.contains(topic.getId())))
             .toList();

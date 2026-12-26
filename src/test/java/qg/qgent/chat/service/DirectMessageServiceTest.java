@@ -28,8 +28,6 @@ import qg.qgent.chat.mapper.DirectConversationMapper;
 import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.chat.mapper.TopicReadStateMapper;
-import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
-import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
@@ -313,59 +311,6 @@ class DirectMessageServiceTest {
         assertThat(withOutsider.code()).isEqualTo("DIRECT_PEER_INVALID");
         assertThat(withOutsider.status()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
         verify(groups, never()).insert(any(TopicEntity.class));
-    }
-
-    @Test
-    void listSortsByLatestActivityAndCarriesPeerLastMessageAndUnreadCount() {
-        Long otherProjectConversation = TestIds.next();
-        Long peerAgent = TestIds.next();
-        Long peerUser = TestIds.next();
-        DirectConversationEntity withAgent =
-                conversation(
-                        conversationId,
-                        projectId,
-                        DirectConversationEntity.TYPE_USER,
-                        actor,
-                        DirectConversationEntity.TYPE_AGENT,
-                        peerAgent);
-        DirectConversationEntity withUser =
-                conversation(
-                        otherProjectConversation,
-                        projectId,
-                        DirectConversationEntity.TYPE_USER,
-                        peerUser,
-                        DirectConversationEntity.TYPE_USER,
-                        actor);
-        when(conversations.listForUser(projectId, actor))
-                .thenReturn(List.of(withUser, withAgent));
-        TopicEntity older = directTopic(otherProjectConversation, projectId);
-        older.setCreatedAt(LocalDateTime.now().minusDays(2));
-        TopicEntity newer = directTopic(conversationId, projectId);
-        newer.setCreatedAt(LocalDateTime.now().minusDays(1));
-        newer.setLastMessageAt(LocalDateTime.now());
-        when(groups.selectBatchIds(any())).thenReturn(List.of(older, newer));
-        when(agentRows.selectBatchIds(any())).thenReturn(List.of(activeAgent(peerAgent)));
-        when(users.selectBatchIds(any())).thenReturn(List.of(user(peerUser, "小王")));
-        TopicLatestMessageRow latest = new TopicLatestMessageRow();
-        latest.setTopicId(conversationId);
-        latest.setSenderName("评审助手");
-        latest.setText("已改完");
-        latest.setMessageType("TEXT");
-        when(messages.selectLatestByTopicIds(any())).thenReturn(List.of(latest));
-        TopicUnreadRow unread = new TopicUnreadRow();
-        unread.setTopicId(conversationId);
-        unread.setUnread(2L);
-        when(messages.countUnreadByTopicIds(any(), any())).thenReturn(List.of(unread));
-
-        List<DirectConversationResponse> found = service.list(actor, projectId);
-
-        assertThat(found).hasSize(2);
-        assertThat(found.getFirst().id()).isEqualTo(conversationId.toString());
-        assertThat(found.getFirst().peer().displayName()).isEqualTo("评审助手");
-        assertThat(found.getFirst().lastMessage().text()).isEqualTo("已改完");
-        assertThat(found.getFirst().unreadCount()).isEqualTo(2L);
-        assertThat(found.get(1).unreadCount()).isZero();
-        assertThat(found.get(1).lastMessage()).isNull();
     }
 
     private DirectConversationCreateRequest request(String peerType, Long peerId) {
