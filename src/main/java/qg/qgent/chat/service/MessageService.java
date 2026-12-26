@@ -102,8 +102,8 @@ public class MessageService {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
         for (Mention mention : mentions(body)) {
-            if ("AGENT".equals(mention.getType())) {
-                topicService.requireActiveTopicAgent(projectId, topicId, mention.getId());
+            if ("AGENT".equals(mention.type())) {
+                topicService.requireActiveTopicAgent(projectId, topicId, mention.id());
             }
         }
         return doSend(topic, actor, null, actor, body);
@@ -158,9 +158,9 @@ public class MessageService {
             Long excludedUserId = event.isAgentSender() ? null : event.senderId();
             List<Long> users =
                 mentions.stream()
-                    .filter(m -> "USER".equals(m.getType()))
-                    .filter(m -> m.getId() != null && !m.getId().equals(excludedUserId))
-                    .map(Mention::getId)
+                    .filter(m -> "USER".equals(m.type()))
+                    .filter(m -> m.id() != null && !m.id().equals(excludedUserId))
+                    .map(Mention::id)
                     .distinct()
                     .toList();
             if (users.isEmpty()) {
@@ -287,8 +287,8 @@ public class MessageService {
         }
         topicService.requireTopicAgent(topicId, agentId);
         for (Mention mention : mentions(body)) {
-            if ("AGENT".equals(mention.getType())) {
-                topicService.requireActiveTopicAgent(topic.getProjectId(), topicId, mention.getId());
+            if ("AGENT".equals(mention.type())) {
+                topicService.requireActiveTopicAgent(topic.getProjectId(), topicId, mention.id());
             }
         }
         return doSend(topic, null, agentId, initiatingActorId, body);
@@ -309,8 +309,8 @@ public class MessageService {
         MessageSendRequest body) {
         Long projectId = topic.getProjectId();
         Long topicId = topic.getId();
-        String type = normalizeType(body.getType());
-        validateContent(type, body.getContent());
+        String type = normalizeType(body.type());
+        validateContent(type, body.content());
         List<Mention> mentions = mentions(body);
         if (topic.isDirect() && !mentions.isEmpty()) {
             throw new ApiException(
@@ -318,7 +318,7 @@ public class MessageService {
                 "DIRECT_MENTION_NOT_SUPPORTED",
                 "私聊不支持提及，直接发消息即可");
         }
-        String clientMessageId = trimmed(body.getClientMessageId());
+        String clientMessageId = trimmed(body.clientMessageId());
 
         // clientMessageId 去重：重试命中后返回原消息，不重复写入或触发提及。
         if (clientMessageId != null) {
@@ -327,8 +327,8 @@ public class MessageService {
                 return views.assemble(List.of(existing), projectId).getFirst();
             }
         }
-        if (body.getReplyToId() != null) {
-            MessageEntity reply = messageMapper.selectById(body.getReplyToId());
+        if (body.replyToId() != null) {
+            MessageEntity reply = messageMapper.selectById(body.replyToId());
             if (reply == null || !reply.getTopicId().equals(topicId)) {
                 throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY, "REPLY_MESSAGE_NOT_FOUND", "被回复的消息不存在");
@@ -343,9 +343,9 @@ public class MessageService {
         message.setSenderAgentId(senderAgentId);
         message.setClientMessageId(clientMessageId);
         message.setMessageType(type);
-        message.setContent(writeJson(body.getContent()));
+        message.setContent(writeJson(body.content()));
         message.setMentions(writeJson(mentions));
-        message.setReplyToMessageId(body.getReplyToId());
+        message.setReplyToMessageId(body.replyToId());
         // 显式使用 UTC：不依赖数据库 DEFAULT CURRENT_TIMESTAMP（其取 MySQL 服务器时区，可能为本地时间）
         message.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         try {
@@ -428,7 +428,7 @@ public class MessageService {
     }
 
     private List<Mention> mentions(MessageSendRequest body) {
-        return body.getMentions() == null ? List.of() : body.getMentions();
+        return body.mentions() == null ? List.of() : body.mentions();
     }
 
     private String id(Long value) {
@@ -476,7 +476,7 @@ public class MessageService {
             views.assemble(rows, projectId).stream()
                 .collect(
                     Collectors.toMap(
-                        MessageResponse::getSequence, Function.identity()));
+                        MessageResponse::sequence, Function.identity()));
         return KeysetPagination.keysetPage(
             rows,
             pageSize,
@@ -517,7 +517,7 @@ public class MessageService {
         List<MessageResponse> page =
             views.assemble(rows.stream().limit(pageSize).toList(), projectId);
         // 增量补拉的续读参数是消息序号，不使用游标
-        String nextCursor = hasMore ? String.valueOf(page.getLast().getSequence()) : null;
+        String nextCursor = hasMore ? String.valueOf(page.getLast().sequence()) : null;
         return new PageSlice<>(page, new PageInfo(nextCursor, hasMore));
     }
 

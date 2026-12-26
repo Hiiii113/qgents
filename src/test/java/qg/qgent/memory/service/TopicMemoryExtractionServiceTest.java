@@ -132,7 +132,7 @@ class TopicMemoryExtractionServiceTest {
 
         service.scan();
 
-        assertThat(memories.read(projectId, topicId).getContent())
+        assertThat(memories.read(projectId, topicId).content())
                 .isEqualTo("# Topic 记忆\n- [2026-08-18] 结论：邮箱登录");
         TopicMemoryMeta meta = memories.meta(projectId, topicId);
         assertThat(meta.lastProcessedSequence()).isEqualTo(3);
@@ -194,7 +194,7 @@ class TopicMemoryExtractionServiceTest {
         service.scan();
 
         verify(model).complete(any(), any());
-        assertThat(memories.read(projectId, topicId).getContent()).isEqualTo("# 长闲置提炼");
+        assertThat(memories.read(projectId, topicId).content()).isEqualTo("# 长闲置提炼");
         assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isEqualTo(2);
     }
 
@@ -386,7 +386,7 @@ class TopicMemoryExtractionServiceTest {
 
         service.scan();
 
-        assertThat(memories.read(projectId, topicId).getContent())
+        assertThat(memories.read(projectId, topicId).content())
                 .isEqualTo("## Topic 内决策与规范\n- [2026-08-18] 新结论");
         assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isZero();
     }
@@ -431,7 +431,7 @@ class TopicMemoryExtractionServiceTest {
 
         service.scan();
 
-        assertThat(memories.read(projectId, topicId).getContent()).isEqualTo("# 旧Topic 记忆");
+        assertThat(memories.read(projectId, topicId).content()).isEqualTo("# 旧Topic 记忆");
         assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isZero();
     }
 
@@ -495,7 +495,7 @@ class TopicMemoryExtractionServiceTest {
 
         eager.scan();
 
-        assertThat(memories.read(projectId, topicId).getContent()).isEqualTo("# 恢复后的Topic 记忆");
+        assertThat(memories.read(projectId, topicId).content()).isEqualTo("# 恢复后的Topic 记忆");
     }
 
     @Test
@@ -557,7 +557,7 @@ class TopicMemoryExtractionServiceTest {
 
         service.scan();
 
-        assertThat(memories.read(projectId, topicId).getContent()).isEqualTo("# Topic 记忆");
+        assertThat(memories.read(projectId, topicId).content()).isEqualTo("# Topic 记忆");
     }
 
     @Test
@@ -577,7 +577,7 @@ class TopicMemoryExtractionServiceTest {
         service.scan();
 
         assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isZero();
-        assertThat(memories.read(projectId, topicId).getContent()).isEmpty();
+        assertThat(memories.read(projectId, topicId).content()).isEmpty();
     }
 
     @Test

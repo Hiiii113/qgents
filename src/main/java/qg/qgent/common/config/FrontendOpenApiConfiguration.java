@@ -33,6 +33,8 @@ public class FrontendOpenApiConfiguration {
             List.of(
                     "认证与账户",
                     "项目与项目成员",
+                    "Agent 与运行",
+                    "MCP 连接",
                     "GitHub App 与仓库导入",
                     "Topic 与消息",
                     "通知中心",
@@ -46,11 +48,14 @@ public class FrontendOpenApiConfiguration {
     private String group(String path) {
         if (path.contains("/integrations/github") || path.contains("/repositories"))
             return "GitHub App 与仓库导入";
+        if (path.contains("/mcp")) return "MCP 连接";
+        if (path.contains("/agents") || path.contains("/agent-runs") || path.contains("/agent-plan") || path.contains("/runs") || path.contains("/plan"))
+            return "Agent 与运行";
         if (path.startsWith("/api/v1/notifications")) return "通知中心";
-        if (path.contains("/topics") || path.contains("/messages") || path.contains("/attachments"))
+        if (path.contains("/memory")) return "共享 Memory";
+        if (path.contains("/topics") || path.contains("/direct-messages") || path.contains("/messages") || path.contains("/attachments"))
             return "Topic 与消息";
         if (path.contains("/skills")) return "共享 Skill";
-        if (path.contains("/memories")) return "共享 Memory";
         if (path.contains("/auth/") || path.equals("/api/v1/me") || path.startsWith("/api/v1/me/"))
             return "认证与账户";
         return "项目与项目成员";

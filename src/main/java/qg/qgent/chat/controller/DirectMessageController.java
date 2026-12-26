@@ -1,7 +1,6 @@
 package qg.qgent.chat.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -14,7 +13,7 @@ import qg.qgent.chat.service.DirectMessageService;
 import qg.qgent.common.dto.PageSlice;
 import qg.qgent.common.web.ApiResponse;
 import qg.qgent.common.web.PagedApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
+import qg.qgent.chat.dto.DirectReadResponse;
 
 import java.util.List;
 
@@ -38,9 +37,8 @@ public class DirectMessageController {
     @GetMapping("/projects/{projectId}/direct-messages")
     public ApiResponse<List<DirectConversationResponse>> list(
         @AuthenticationPrincipal Long userId,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(directMessages.list(userId, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(directMessages.list(userId, projectId));
     }
 
     /**
@@ -48,24 +46,22 @@ public class DirectMessageController {
      */
     @Operation(summary = "发起私聊", description = "同一项目的同一对端永远返回同一会话；对端必须是项目成员或已启用的 Agent。")
     @PostMapping("/projects/{projectId}/direct-messages")
-    public ApiResponse<?> create(
+    public ApiResponse<DirectConversationResponse> create(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @Valid @RequestBody DirectConversationCreateRequest body,
-        HttpServletRequest request) {
-        return ok(directMessages.create(userId, projectId, body), request);
+        @Valid @RequestBody DirectConversationCreateRequest body) {
+        return ApiResponse.ok(directMessages.create(userId, projectId, body));
     }
 
     /**
      * 会话详情；非参与者按会话不存在处理。
      */
     @GetMapping("/projects/{projectId}/direct-messages/{conversationId}")
-    public ApiResponse<?> get(
+    public ApiResponse<DirectConversationResponse> get(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long conversationId,
-        HttpServletRequest request) {
-        return ok(directMessages.get(userId, projectId, conversationId), request);
+        @PathVariable Long conversationId) {
+        return ApiResponse.ok(directMessages.get(userId, projectId, conversationId));
     }
 
     /**
@@ -77,14 +73,10 @@ public class DirectMessageController {
         @PathVariable Long projectId,
         @PathVariable Long conversationId,
         @RequestParam(value = "cursor", required = false) String cursor,
-        @RequestParam(value = "limit", defaultValue = "30") int limit,
-        HttpServletRequest request) {
+        @RequestParam(value = "limit", defaultValue = "30") int limit) {
         PageSlice<MessageResponse> slice =
             directMessages.messages(userId, projectId, conversationId, cursor, limit);
-        return new PagedApiResponse<>(
-            slice.getData(),
-            slice.getPage(),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        return PagedApiResponse.ok(slice);
     }
 
     /**
@@ -96,28 +88,23 @@ public class DirectMessageController {
         @PathVariable Long projectId,
         @PathVariable Long conversationId,
         @RequestParam long afterSequence,
-        @RequestParam(defaultValue = "100") int limit,
-        HttpServletRequest request) {
+        @RequestParam(defaultValue = "100") int limit) {
         PageSlice<MessageResponse> slice =
             directMessages.messagesAfter(userId, projectId, conversationId, afterSequence, limit);
-        return new PagedApiResponse<>(
-            slice.getData(),
-            slice.getPage(),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        return PagedApiResponse.ok(slice);
     }
 
     /**
      * 按消息 ID 读取会话内的一条消息。
      */
     @GetMapping("/projects/{projectId}/direct-messages/{conversationId}/messages/{messageId}")
-    public ApiResponse<?> getMessage(
+    public ApiResponse<MessageResponse> getMessage(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long conversationId,
-        @PathVariable Long messageId,
-        HttpServletRequest request) {
-        return ok(
-            directMessages.message(userId, projectId, conversationId, messageId), request);
+        @PathVariable Long messageId) {
+        return ApiResponse.ok(
+            directMessages.message(userId, projectId, conversationId, messageId));
     }
 
     /**
@@ -128,28 +115,22 @@ public class DirectMessageController {
         description = "对端是 Agent 时无需提及，消息提交后自动运行并以 Agent 身份回复；私聊不支持 mentions。")
     @PostMapping("/projects/{projectId}/direct-messages/{conversationId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<?> send(
+    public ApiResponse<MessageResponse> send(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long conversationId,
-        @Valid @RequestBody MessageSendRequest body,
-        HttpServletRequest request) {
-        return ok(directMessages.send(userId, projectId, conversationId, body), request);
+        @Valid @RequestBody MessageSendRequest body) {
+        return ApiResponse.ok(directMessages.send(userId, projectId, conversationId, body));
     }
 
     /**
      * 将当前用户在该会话的已读位置推进到最新消息序号。
      */
     @PostMapping("/projects/{projectId}/direct-messages/{conversationId}/read")
-    public ApiResponse<?> markRead(
+    public ApiResponse<DirectReadResponse> markRead(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long conversationId,
-        HttpServletRequest request) {
-        return ok(directMessages.markRead(userId, projectId, conversationId), request);
-    }
-
-    private <T> ApiResponse<T> ok(T data, HttpServletRequest request) {
-        return ApiResponse.ok(data, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @PathVariable Long conversationId) {
+        return ApiResponse.ok(directMessages.markRead(userId, projectId, conversationId));
     }
 }

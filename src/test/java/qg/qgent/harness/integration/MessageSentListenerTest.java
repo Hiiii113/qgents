@@ -39,9 +39,7 @@ class MessageSentListenerTest {
 
     @Test
     void userMentionsDoNotStartAgents() {
-        Mention mention = new Mention();
-        mention.setType("USER");
-        mention.setId(TestIds.next());
+        Mention mention = new Mention("USER", TestIds.next());
         listener.onMessageSent(event(List.of(mention)));
         verifyNoInteractions(agents);
     }
@@ -265,9 +263,7 @@ class MessageSentListenerTest {
     }
 
     private Mention mention(Long agentId) {
-        Mention mention = new Mention();
-        mention.setType("AGENT");
-        mention.setId(agentId);
+        Mention mention = new Mention("AGENT", agentId);
         return mention;
     }
 

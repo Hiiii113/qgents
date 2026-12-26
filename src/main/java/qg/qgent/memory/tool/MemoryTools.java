@@ -48,7 +48,7 @@ public final class MemoryTools {
         return ToolErrors.execute("MEMORY_UNAVAILABLE", "Failed to read memory", () -> {
             requireScope(scope);
             return switch (scope) {
-                case "project" -> ToolOutput.ok(projects.get(actor, projectId).getContent());
+                case "project" -> ToolOutput.ok(projects.get(actor, projectId).content());
                 case "agent" -> ToolOutput.ok(agents.view(projectId, agentId));
                 case "topic" -> {
                     Long source = currentTopic();

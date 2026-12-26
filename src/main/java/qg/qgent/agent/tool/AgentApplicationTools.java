@@ -53,11 +53,7 @@ public class AgentApplicationTools {
             return ToolOutput.error("INVALID_ARGUMENT", "name and systemPrompt must not be blank");
         }
         return call(() -> {
-            AgentApplicationRequest request = new AgentApplicationRequest();
-            request.setName(name);
-            request.setDescription(description);
-            request.setSystemPrompt(systemPrompt);
-            request.setAvatarUrl(avatarUrl == null || avatarUrl.isBlank() ? null : avatarUrl);
+            AgentApplicationRequest request = new AgentApplicationRequest(name, description, systemPrompt, avatarUrl == null || avatarUrl.isBlank() ? null : avatarUrl);
             AgentEntity application = applications.apply(actor, projectId, request);
             return ToolOutput.ok(
                 "Submitted agent application (applicationId="

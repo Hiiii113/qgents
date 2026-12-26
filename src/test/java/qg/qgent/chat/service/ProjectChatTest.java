@@ -72,7 +72,7 @@ class ProjectChatTest {
         when(groups.selectById(any())).thenAnswer(call -> stored[0]);
         service.onProjectCreated(new ProjectCreatedEvent(projectId, "项目", actor));
         when(groups.selectOne(any())).thenReturn(stored[0]);
-        assertThat(service.ensureProjectTopic(projectId, actor, "项目").getId())
+        assertThat(service.ensureProjectTopic(projectId, actor, "项目").id())
                 .isEqualTo(stored[0].getId().toString());
         verify(groups).insert(any(TopicEntity.class));
         verify(groupAgents).insertAgent(stored[0].getId(), agentId);
@@ -109,10 +109,10 @@ class ProjectChatTest {
 
         assertThat(members)
                 .anySatisfy(member -> {
-                    assertThat(member.getId()).isEqualTo(agentId.toString());
-                    assertThat(member.getDisplayName()).isEqualTo("项目助手");
-                    assertThat(member.getMemberType()).isEqualTo("AGENT");
-                    assertThat(member.getAvatarUrl())
+                    assertThat(member.id()).isEqualTo(agentId.toString());
+                    assertThat(member.displayName()).isEqualTo("项目助手");
+                    assertThat(member.memberType()).isEqualTo("AGENT");
+                    assertThat(member.avatarUrl())
                             .isEqualTo("https://cdn.example.com/agent.png");
                 });
     }
@@ -121,15 +121,12 @@ class ProjectChatTest {
     void newTopicIncludesCreatorAndSelectedUsersAndAgents() {
         Long projectId = TestIds.next(), actor = TestIds.next(), teammate = TestIds.next();
         Long agentId = TestIds.next();
-        TopicCreateRequest body = new TopicCreateRequest();
-        body.setTitle("  方案讨论  ");
-        body.setUserIds(List.of(teammate));
-        body.setAgentIds(List.of(agentId));
+        TopicCreateRequest body = new TopicCreateRequest("  方案讨论  ", List.of(teammate), List.of(agentId));
         var response = service.create(actor, projectId, body);
         ArgumentCaptor<TopicEntity> saved = ArgumentCaptor.forClass(TopicEntity.class);
         verify(groups).insert(saved.capture());
         assertThat(saved.getValue().getDefaultTopic()).isFalse();
-        assertThat(response.getTitle()).isEqualTo("方案讨论");
+        assertThat(response.title()).isEqualTo("方案讨论");
         assertThat(
                         new com.fasterxml.jackson.databind.ObjectMapper()
                                 .valueToTree(response)
@@ -172,9 +169,7 @@ class ProjectChatTest {
         group.setDefaultTopic(false);
         when(groups.selectById(topicId)).thenReturn(group);
         when(users.selectUserIds(topicId)).thenReturn(List.of(actor));
-        TopicInviteRequest body = new TopicInviteRequest();
-        body.setUserIds(List.of(teammate));
-        body.setAgentIds(List.of(agentId));
+        TopicInviteRequest body = new TopicInviteRequest(List.of(teammate), List.of(agentId));
         service.invite(actor, projectId, topicId, body);
         verify(users).insertUser(topicId, teammate);
         verify(groupAgents).insertAgent(topicId, agentId);
@@ -192,9 +187,7 @@ class ProjectChatTest {
                                 "只能邀请本项目内的 Agent"))
                 .when(agents)
                 .requireProjectAgents(projectId, List.of(foreignAgentId));
-        TopicCreateRequest body = new TopicCreateRequest();
-        body.setTitle("讨论");
-        body.setAgentIds(List.of(foreignAgentId));
+        TopicCreateRequest body = new TopicCreateRequest("讨论", List.of(), List.of(foreignAgentId));
         assertThatThrownBy(() -> service.create(actor, projectId, body))
                 .isInstanceOf(ApiException.class);
         verify(groups, never()).insert(any(TopicEntity.class));

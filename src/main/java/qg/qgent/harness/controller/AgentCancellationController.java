@@ -1,13 +1,11 @@
 package qg.qgent.harness.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.harness.service.AgentRunService;
 
 import java.util.Map;
@@ -21,37 +19,31 @@ public class AgentCancellationController {
     private final AgentRunService runs;
 
     @PostMapping("/api/v1/projects/{projectId}/topics/{topicId}/messages/{messageId}/cancel-agent")
-    public ApiResponse<?> cancel(
+    public ApiResponse<Map<String, Integer>> cancel(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @PathVariable Long topicId,
-        @PathVariable Long messageId,
-        HttpServletRequest request) {
+        @PathVariable Long messageId) {
         return ApiResponse.ok(
-            Map.of("cancelledRuns", runs.cancel(actor, projectId, topicId, messageId)),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            Map.of("cancelledRuns", runs.cancel(actor, projectId, topicId, messageId)));
     }
 
     @PostMapping("/api/v1/projects/{projectId}/topics/{topicId}/agents/{agentId}/cancel")
-    public ApiResponse<?> cancelAgent(
+    public ApiResponse<Map<String, Integer>> cancelAgent(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @PathVariable Long topicId,
-        @PathVariable Long agentId,
-        HttpServletRequest request) {
+        @PathVariable Long agentId) {
         return ApiResponse.ok(
-            Map.of("cancelledRuns", runs.cancelTopicAgent(actor, projectId, topicId, agentId)),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            Map.of("cancelledRuns", runs.cancelTopicAgent(actor, projectId, topicId, agentId)));
     }
 
     @PostMapping("/api/v1/projects/{projectId}/agent-runs/{runId}/cancel")
-    public ApiResponse<?> cancelRun(
+    public ApiResponse<Map<String, Integer>> cancelRun(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long runId,
-        HttpServletRequest request) {
+        @PathVariable Long runId) {
         return ApiResponse.ok(
-            Map.of("cancelledRuns", runs.cancelRun(actor, projectId, runId)),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            Map.of("cancelledRuns", runs.cancelRun(actor, projectId, runId)));
     }
 }

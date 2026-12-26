@@ -315,7 +315,7 @@ public class AgentRunService {
             return;
         }
         var message = messages.getParticipantMessage(actor, projectId, topicId, messageId);
-        if (!actor.toString().equals(message.getSenderId())) {
+        if (!actor.toString().equals(message.senderId())) {
             access.requireProjectAdmin(projectId, actor);
         }
     }

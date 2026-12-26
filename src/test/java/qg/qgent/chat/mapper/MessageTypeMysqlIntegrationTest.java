@@ -116,9 +116,7 @@ class MessageTypeMysqlIntegrationTest {
                         mock(NotificationService.class),
                         mock(MessageViews.class),
                         mock(ApplicationEventPublisher.class));
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("CODE");
-        request.setContent(Map.of("language", "java", "code", "return 42;"));
+        MessageSendRequest request = new MessageSendRequest("CODE", Map.of("language", "java", "code", "return 42;"), null, null, null);
 
         assertThatThrownBy(() -> service.send(1L, 1L, 1L, request))
                 .isInstanceOfSatisfying(

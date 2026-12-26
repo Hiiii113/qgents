@@ -32,17 +32,17 @@ class KeysetPaginationTest {
                 KeysetPagination.keysetPage(
                         List.of(1L, 2L, 3L), 2, "projects:list", row -> row, String::valueOf);
 
-        assertTrue(first.getPage().isHasMore());
-        assertEquals(List.of("1", "2"), first.getData());
+        assertTrue(first.page().hasMore());
+        assertEquals(List.of("1", "2"), first.data());
         assertEquals(
-                2L, KeysetPagination.decodeCursor(first.getPage().getNextCursor(), "projects:list"));
+                2L, KeysetPagination.decodeCursor(first.page().nextCursor(), "projects:list"));
 
         PageSlice<String> last =
                 KeysetPagination.keysetPage(
                         List.of(3L), 2, "projects:list", row -> row, String::valueOf);
 
-        assertFalse(last.getPage().isHasMore());
-        assertNull(last.getPage().getNextCursor());
+        assertFalse(last.page().hasMore());
+        assertNull(last.page().nextCursor());
     }
 
     @Test
@@ -50,8 +50,8 @@ class KeysetPaginationTest {
         String cursor =
                 KeysetPagination.keysetPage(
                                 List.of(1L, 2L), 1, "projects:list", row -> row, String::valueOf)
-                        .getPage()
-                        .getNextCursor();
+                        .page()
+                        .nextCursor();
 
         ApiException error =
                 assertThrows(

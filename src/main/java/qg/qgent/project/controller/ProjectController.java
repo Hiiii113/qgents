@@ -1,16 +1,13 @@
 package qg.qgent.project.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import qg.qgent.common.dto.PageSlice;
 import qg.qgent.attachment.storage.AvatarStorageService;
 import qg.qgent.common.web.ApiResponse;
 import qg.qgent.common.web.PagedApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.project.dto.*;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.user.dto.AvatarConfirmRequest;
@@ -34,9 +31,8 @@ public class ProjectController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<ProjectResponse> create(
         @AuthenticationPrincipal Long actor,
-        @Valid @RequestBody ProjectCreateRequest body,
-        HttpServletRequest request) {
-        return ok(projects.create(actor, body), request);
+        @Valid @RequestBody ProjectCreateRequest body) {
+        return ApiResponse.ok(projects.create(actor, body));
     }
 
     /**
@@ -46,9 +42,8 @@ public class ProjectController {
     public PagedApiResponse<ProjectResponse> list(
         @AuthenticationPrincipal Long actor,
         @RequestParam(required = false) String cursor,
-        @RequestParam(required = false) Integer limit,
-        HttpServletRequest request) {
-        return page(projects.list(actor, cursor, limit), request);
+        @RequestParam(required = false) Integer limit) {
+        return PagedApiResponse.ok(projects.list(actor, cursor, limit));
     }
 
     /**
@@ -57,9 +52,8 @@ public class ProjectController {
     @GetMapping("/projects/{projectId}")
     public ApiResponse<ProjectResponse> get(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(projects.get(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(projects.get(actor, projectId));
     }
 
     /**
@@ -69,9 +63,8 @@ public class ProjectController {
     public ApiResponse<ProjectResponse> update(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @Valid @RequestBody ProjectUpdateRequest body,
-        HttpServletRequest request) {
-        return ok(projects.update(actor, projectId, body), request);
+        @Valid @RequestBody ProjectUpdateRequest body) {
+        return ApiResponse.ok(projects.update(actor, projectId, body));
     }
 
     /**
@@ -82,12 +75,11 @@ public class ProjectController {
     public ApiResponse<AvatarCredentialResponse> avatarCredential(
         @PathVariable Long projectId,
         @AuthenticationPrincipal Long actor,
-        @Valid @RequestBody AvatarCredentialRequest body,
-        HttpServletRequest request) {
+        @Valid @RequestBody AvatarCredentialRequest body) {
         AvatarStorageService.AvatarCredential credential =
             projects.avatarCredential(
-                actor, projectId, body.getMediaType(), body.getSizeBytes());
-        return ok(new AvatarCredentialResponse(credential), request);
+                actor, projectId, body.mediaType(), body.sizeBytes());
+        return ApiResponse.ok(new AvatarCredentialResponse(credential));
     }
 
     /**
@@ -97,9 +89,8 @@ public class ProjectController {
     public ApiResponse<AvatarConfirmResponse> avatarConfirm(
         @PathVariable Long projectId,
         @AuthenticationPrincipal Long actor,
-        @Valid @RequestBody AvatarConfirmRequest body,
-        HttpServletRequest request) {
-        return ok(projects.updateAvatar(actor, projectId, body.getObjectKey()), request);
+        @Valid @RequestBody AvatarConfirmRequest body) {
+        return ApiResponse.ok(projects.updateAvatar(actor, projectId, body.objectKey()));
     }
 
     /**
@@ -108,9 +99,8 @@ public class ProjectController {
     @PostMapping("/projects/{projectId}/archive")
     public ApiResponse<ProjectResponse> archive(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(projects.archive(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(projects.archive(actor, projectId));
     }
 
     /**
@@ -119,9 +109,8 @@ public class ProjectController {
     @PostMapping("/projects/{projectId}/restore")
     public ApiResponse<ProjectResponse> restore(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(projects.restore(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(projects.restore(actor, projectId));
     }
 
     /**
@@ -132,9 +121,8 @@ public class ProjectController {
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @RequestParam(required = false) String cursor,
-        @RequestParam(required = false) Integer limit,
-        HttpServletRequest request) {
-        return page(projects.members(actor, projectId, cursor, limit), request);
+        @RequestParam(required = false) Integer limit) {
+        return PagedApiResponse.ok(projects.members(actor, projectId, cursor, limit));
     }
 
     /**
@@ -145,9 +133,8 @@ public class ProjectController {
     public ApiResponse<ProjectMemberResponse> addMember(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @Valid @RequestBody ProjectMemberAddRequest body,
-        HttpServletRequest request) {
-        return ok(projects.addMember(actor, projectId, body), request);
+        @Valid @RequestBody ProjectMemberAddRequest body) {
+        return ApiResponse.ok(projects.addMember(actor, projectId, body));
     }
 
     /**
@@ -158,9 +145,8 @@ public class ProjectController {
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @PathVariable Long userId,
-        @Valid @RequestBody ProjectMemberUpdateRequest body,
-        HttpServletRequest request) {
-        return ok(projects.updateMember(actor, projectId, userId, body), request);
+        @Valid @RequestBody ProjectMemberUpdateRequest body) {
+        return ApiResponse.ok(projects.updateMember(actor, projectId, userId, body));
     }
 
     /**
@@ -170,19 +156,7 @@ public class ProjectController {
     public ApiResponse<ProjectMemberResponse> removeMember(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long userId,
-        HttpServletRequest request) {
-        return ok(projects.removeMember(actor, projectId, userId), request);
-    }
-
-    private <T> ApiResponse<T> ok(T value, HttpServletRequest request) {
-        return ApiResponse.ok(value, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
-    }
-
-    private <T> PagedApiResponse<T> page(PageSlice<T> value, HttpServletRequest request) {
-        return new PagedApiResponse<>(
-            value.getData(),
-            value.getPage(),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @PathVariable Long userId) {
+        return ApiResponse.ok(projects.removeMember(actor, projectId, userId));
     }
 }

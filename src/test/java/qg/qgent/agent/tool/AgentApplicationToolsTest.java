@@ -69,10 +69,10 @@ class AgentApplicationToolsTest {
                         eq(actor),
                         eq(projectId),
                         argThat(request ->
-                                "评审助手".equals(request.getName())
-                                        && "负责代码评审".equals(request.getDescription())
-                                        && "你负责评审 Pull Request".equals(request.getSystemPrompt())
-                                        && request.getAvatarUrl() == null));
+                                "评审助手".equals(request.name())
+                                        && "负责代码评审".equals(request.description())
+                                        && "你负责评审 Pull Request".equals(request.systemPrompt())
+                                        && request.avatarUrl() == null));
     }
 
     @Test

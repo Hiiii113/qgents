@@ -149,7 +149,7 @@ class ChatHistorySearchMysqlIntegrationTest {
         assertThat(texts(search(current, "登录", null, null)))
             .containsExactly("用户登录成功", "用户登录失败");
         ContextMessage attachment = search(current, "设计", null, null).getFirst();
-        assertThat(attachment.getFileName()).isEqualTo("设计文档.pdf");
+        assertThat(attachment.fileName()).isEqualTo("设计文档.pdf");
         assertThat(texts(search(current, "404", null, null))).containsExactly("404 error");
         assertThat(texts(search(current, "foo_bar", null, null)))
             .containsExactly("foo_bar path");
@@ -221,7 +221,7 @@ class ChatHistorySearchMysqlIntegrationTest {
     }
 
     private static List<String> texts(List<ContextMessage> messages) {
-        return messages.stream().map(ContextMessage::getText).toList();
+        return messages.stream().map(ContextMessage::text).toList();
     }
 
     private TopicEntity createTopic(String name) {

@@ -35,9 +35,7 @@ public final class DirectMessageTool {
             return ToolOutput.error("INVALID_ARGUMENT", "text must not be blank");
         }
         return ToolErrors.execute("DIRECT_MESSAGE_FAILED", "Failed to send direct message", () -> {
-            MessageSendRequest request = new MessageSendRequest();
-            request.setType("TEXT");
-            request.setContent(Map.of("text", text.trim()));
+            MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", text.trim()), null, null, null);
             MessageResponse sent = messages.replyInConversation(agentId, conversationId, request);
             return ToolOutput.ok(ChatToolOutput.formatSent("Sent direct message", sent));
         });

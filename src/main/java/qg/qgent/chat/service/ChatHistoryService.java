@@ -209,21 +209,18 @@ public class ChatHistoryService {
                 ? ""
                 : Objects.toString(content.get("text"), "");
         String attachmentId = stringField(content, "attachmentId");
-        ContextMessage message =
-            new ContextMessage(
-                m.getSequenceNo(),
-                type,
-                senderType(m),
-                senderId(m),
-                text,
-                attachmentId,
-                stringField(content, "name"),
-                stringField(content, "mediaType"),
-                sizeField(content));
-        message.setId(m.getId() == null ? null : m.getId().toString());
-        message.setReplyToId(
-            m.getReplyToMessageId() == null ? null : m.getReplyToMessageId().toString());
-        return message;
+        return new ContextMessage(
+            m.getId() == null ? null : m.getId().toString(),
+            m.getReplyToMessageId() == null ? null : m.getReplyToMessageId().toString(),
+            m.getSequenceNo(),
+            type,
+            senderType(m),
+            senderId(m),
+            text,
+            attachmentId,
+            stringField(content, "name"),
+            stringField(content, "mediaType"),
+            sizeField(content));
     }
 
     /**

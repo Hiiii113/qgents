@@ -28,10 +28,10 @@ class LocalAttachmentStorageTest {
 
         UploadCredential credential = storage().createCredential(objectKey, "image/png");
 
-        assertThat(credential.getUploadUrl()).isEqualTo("/api/v1/" + objectKey);
-        assertThat(credential.getMethod()).isEqualTo("PUT");
-        assertThat(credential.getHeaders()).containsEntry("Content-Type", "image/png");
-        assertThat(credential.getExpiresAt()).isNotNull();
+        assertThat(credential.uploadUrl()).isEqualTo("/api/v1/" + objectKey);
+        assertThat(credential.method()).isEqualTo("PUT");
+        assertThat(credential.headers()).containsEntry("Content-Type", "image/png");
+        assertThat(credential.expiresAt()).isNotNull();
     }
 
     @Test

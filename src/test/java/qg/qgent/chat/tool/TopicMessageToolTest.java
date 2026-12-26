@@ -24,9 +24,7 @@ class TopicMessageToolTest {
     void sendsPublicMessageWithValidatedMentionsAndReturnsConciseText() {
         MessageService messages = mock(MessageService.class);
         Long actorId = TestIds.next(), topicId = TestIds.next(), agentId = TestIds.next(), peerId = TestIds.next();
-        MessageResponse response = new MessageResponse();
-        response.setId("55");
-        response.setSequence(9L);
+        MessageResponse response = new MessageResponse("55", null, 9L, null, null, null, null, null, null, null, null, null);
         when(messages.sendAsAgent(eq(agentId), eq(topicId), eq(actorId), any())).thenReturn(response);
 
         TopicMessageTool tool = new TopicMessageTool(
@@ -44,8 +42,8 @@ class TopicMessageToolTest {
         assertThat(output.text()).contains("messageId=55", "seq=9").doesNotContain("\"ok\"");
         ArgumentCaptor<MessageSendRequest> sent = ArgumentCaptor.forClass(MessageSendRequest.class);
         verify(messages).sendAsAgent(eq(agentId), eq(topicId), eq(actorId), sent.capture());
-        assertThat(sent.getValue().getContent()).containsEntry("text", "接口已就绪，请联调。");
-        assertThat(sent.getValue().getMentions()).hasSize(1);
+        assertThat(sent.getValue().content()).containsEntry("text", "接口已就绪，请联调。");
+        assertThat(sent.getValue().mentions()).hasSize(1);
     }
 
     @Test

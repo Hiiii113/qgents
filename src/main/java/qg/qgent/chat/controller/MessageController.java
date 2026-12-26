@@ -1,7 +1,6 @@
 package qg.qgent.chat.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -12,7 +11,6 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.common.dto.PageSlice;
 import qg.qgent.common.web.ApiResponse;
 import qg.qgent.common.web.PagedApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 
 /**
  * Topic消息接口：发送、分页查询、断线补拉和单条消息定位。
@@ -35,13 +33,12 @@ public class MessageController {
     @Operation(summary = "发送Topic 消息", description = "新消息持久化并提交事务后处理提及；clientMessageId 相同的重试返回原消息。")
     @PostMapping("/projects/{projectId}/topics/{topicId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<?> send(
+    public ApiResponse<MessageResponse> send(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long topicId,
-        @Valid @RequestBody MessageSendRequest body,
-        HttpServletRequest request) {
-        return ok(messageService.send(userId, projectId, topicId, body), request);
+        @Valid @RequestBody MessageSendRequest body) {
+        return ApiResponse.ok(messageService.send(userId, projectId, topicId, body));
     }
 
     /**
@@ -54,14 +51,10 @@ public class MessageController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         @RequestParam(value = "cursor", required = false) String cursor,
-        @RequestParam(value = "limit", defaultValue = "30") int limit,
-        HttpServletRequest request) {
+        @RequestParam(value = "limit", defaultValue = "30") int limit) {
         PageSlice<MessageResponse> slice =
             messageService.list(userId, projectId, topicId, cursor, limit);
-        return new PagedApiResponse<>(
-            slice.getData(),
-            slice.getPage(),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        return PagedApiResponse.ok(slice);
     }
 
     /**
@@ -75,30 +68,21 @@ public class MessageController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         @RequestParam long afterSequence,
-        @RequestParam(defaultValue = "100") int limit,
-        HttpServletRequest request) {
+        @RequestParam(defaultValue = "100") int limit) {
         PageSlice<MessageResponse> slice =
             messageService.listAfterSequence(userId, projectId, topicId, afterSequence, limit);
-        return new PagedApiResponse<>(
-            slice.getData(),
-            slice.getPage(),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        return PagedApiResponse.ok(slice);
     }
 
     /**
      * 按 ID 查询Topic 消息，供通知定位或读取分页之外的消息使用。
      */
     @GetMapping("/projects/{projectId}/topics/{topicId}/messages/{messageId}")
-    public ApiResponse<?> getMessage(
+    public ApiResponse<MessageResponse> getMessage(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long topicId,
-        @PathVariable Long messageId,
-        HttpServletRequest request) {
-        return ok(messageService.getMessage(userId, projectId, topicId, messageId), request);
-    }
-
-    private ApiResponse<?> ok(Object data, HttpServletRequest request) {
-        return ApiResponse.ok(data, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @PathVariable Long messageId) {
+        return ApiResponse.ok(messageService.getMessage(userId, projectId, topicId, messageId));
     }
 }

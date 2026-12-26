@@ -186,8 +186,8 @@ public class DirectMessageService {
      */
     private DirectConversationEntity.Peer requirePeer(
         Long projectId, Long actor, DirectConversationCreateRequest body) {
-        String type = body.getPeerType().trim().toUpperCase(Locale.ROOT);
-        Long peerId = body.getPeerId();
+        String type = body.peerType().trim().toUpperCase(Locale.ROOT);
+        Long peerId = body.peerId();
         if (DirectConversationEntity.TYPE_AGENT.equals(type)) {
             agents.requireActiveProjectAgent(projectId, peerId);
             return new DirectConversationEntity.Peer(DirectConversationEntity.TYPE_AGENT, peerId);

@@ -45,13 +45,13 @@ class TopicVisibilityMysqlIntegrationTest {
             var largeList = service.list(1L, 2L);
             long selectsForLargeList = db.sessionSelectCount() - beforeLargeList;
 
-            assertThat(smallList).extracting(TopicResponse::getId, TopicResponse::getMemberCount)
+            assertThat(smallList).extracting(TopicResponse::id, TopicResponse::memberCount)
                 .containsExactly(tuple("11", 3L), tuple("12", 2L));
             assertThat(largeList).hasSize(21);
-            assertThat(largeList.getFirst().getId()).isEqualTo("21");
+            assertThat(largeList.getFirst().id()).isEqualTo("21");
             assertThat(largeList.subList(1, 21)).allSatisfy(topic -> {
-                assertThat(topic.getTitle()).startsWith("Invited ");
-                assertThat(topic.getMemberCount()).isEqualTo(1L);
+                assertThat(topic.title()).startsWith("Invited ");
+                assertThat(topic.memberCount()).isEqualTo(1L);
             });
             assertThat(selectsForSmallList).isPositive();
             assertThat(selectsForLargeList).isEqualTo(selectsForSmallList);

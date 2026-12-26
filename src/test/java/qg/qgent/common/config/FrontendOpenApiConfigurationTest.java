@@ -23,6 +23,18 @@ class FrontendOpenApiConfigurationTest {
                                                 "/api/v1/projects/{projectId}/topics/{topicId}/messages",
                                                 new PathItem().post(new Operation()))
                                         .addPathItem(
+                                                "/api/v1/projects/{projectId}/direct-messages/{conversationId}/messages",
+                                                new PathItem().post(new Operation()))
+                                        .addPathItem(
+                                                "/api/v1/projects/{projectId}/mcp",
+                                                new PathItem().get(new Operation()))
+                                        .addPathItem(
+                                                "/api/v1/projects/{projectId}/agents",
+                                                new PathItem().get(new Operation()))
+                                        .addPathItem(
+                                                "/api/v1/projects/{projectId}/memory",
+                                                new PathItem().get(new Operation()))
+                                        .addPathItem(
                                                 "/api/v1/projects/{projectId}",
                                                 new PathItem().get(new Operation().summary("查询项目")))
                                         .addPathItem(
@@ -34,6 +46,10 @@ class FrontendOpenApiConfigurationTest {
         assertEquals(
                 List.of(
                         "/api/v1/projects/{projectId}/topics/{topicId}/messages",
+                        "/api/v1/projects/{projectId}/direct-messages/{conversationId}/messages",
+                        "/api/v1/projects/{projectId}/mcp",
+                        "/api/v1/projects/{projectId}/agents",
+                        "/api/v1/projects/{projectId}/memory",
                         "/api/v1/projects/{projectId}"),
                 List.copyOf(openApi.getPaths().keySet()));
         Operation sendMessage =
@@ -42,6 +58,21 @@ class FrontendOpenApiConfigurationTest {
                         .getPost();
         assertEquals(List.of("Topic 与消息"), sendMessage.getTags());
         assertNull(sendMessage.getSummary());
+        assertEquals(
+                List.of("Topic 与消息"),
+                openApi.getPaths()
+                        .get("/api/v1/projects/{projectId}/direct-messages/{conversationId}/messages")
+                        .getPost()
+                        .getTags());
+        assertEquals(
+                List.of("MCP 连接"),
+                openApi.getPaths().get("/api/v1/projects/{projectId}/mcp").getGet().getTags());
+        assertEquals(
+                List.of("Agent 与运行"),
+                openApi.getPaths().get("/api/v1/projects/{projectId}/agents").getGet().getTags());
+        assertEquals(
+                List.of("共享 Memory"),
+                openApi.getPaths().get("/api/v1/projects/{projectId}/memory").getGet().getTags());
         assertEquals(
                 List.of("项目与项目成员"),
                 openApi.getPaths().get("/api/v1/projects/{projectId}").getGet().getTags());

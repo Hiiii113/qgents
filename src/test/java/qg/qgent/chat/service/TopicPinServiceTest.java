@@ -88,7 +88,7 @@ class TopicPinServiceTest {
         List<TopicResponse> groups = service.list(memberA, projectId);
 
         assertEquals(1, groups.size());
-        assertTrue(groups.get(0).getPinned());
+        assertTrue(groups.get(0).pinned());
         verify(userTopicPreferenceMapper).selectPinnedTopicIds(memberA, List.of(topicId));
     }
 
@@ -107,7 +107,7 @@ class TopicPinServiceTest {
         List<TopicResponse> groups = service.list(memberA, projectId);
 
         assertEquals(1, groups.size());
-        assertFalse(groups.get(0).getPinned());
+        assertFalse(groups.get(0).pinned());
     }
 
     @Test
@@ -123,14 +123,13 @@ class TopicPinServiceTest {
 
         TopicResponse response = service.get(memberA, projectId, topicId);
 
-        assertEquals("已完成修改", response.getLatestMessage().getText());
-        assertTrue(response.getPinned());
+        assertEquals("已完成修改", response.latestMessage().text());
+        assertTrue(response.pinned());
     }
 
     @Test
     void updateRejectsBlankTitleWithoutWritingOrPublishing() {
-        TopicUpdateRequest body = new TopicUpdateRequest();
-        body.setTitle("  ");
+        TopicUpdateRequest body = new TopicUpdateRequest("  ");
 
         ApiException error =
                 assertThrows(
@@ -145,8 +144,8 @@ class TopicPinServiceTest {
     void setPinnedUpsertsAndReturnsStatus() {
         TopicPinResponse response = service.setPinned(creator, projectId, topicId, true);
 
-        assertEquals(topicId.toString(), response.getTopicId());
-        assertTrue(response.getPinned());
+        assertEquals(topicId.toString(), response.topicId());
+        assertTrue(response.pinned());
         verify(userTopicPreferenceMapper).upsertPin(creator, topicId, true);
     }
 
@@ -154,8 +153,8 @@ class TopicPinServiceTest {
     void setPinnedUnpinUpsertsFalse() {
         TopicPinResponse response = service.setPinned(creator, projectId, topicId, false);
 
-        assertEquals(topicId.toString(), response.getTopicId());
-        assertFalse(response.getPinned());
+        assertEquals(topicId.toString(), response.topicId());
+        assertFalse(response.pinned());
         verify(userTopicPreferenceMapper).upsertPin(creator, topicId, false);
     }
 

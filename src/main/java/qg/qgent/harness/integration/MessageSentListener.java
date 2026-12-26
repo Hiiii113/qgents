@@ -78,7 +78,7 @@ public class MessageSentListener {
     public void onMessageSent(MessageSentEvent event) {
         List<Mention> mentions = event.mentions();
         if (mentions == null
-            || mentions.stream().noneMatch(mention -> "AGENT".equals(mention.getType()))) {
+            || mentions.stream().noneMatch(mention -> "AGENT".equals(mention.type()))) {
             return;
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -174,8 +174,8 @@ public class MessageSentListener {
         }
         List<Long> agentIds =
             mentions.stream()
-                .filter(mention -> "AGENT".equals(mention.getType()))
-                .map(Mention::getId)
+                .filter(mention -> "AGENT".equals(mention.type()))
+                .map(Mention::id)
                 .distinct()
                 .toList();
         if (agentIds.isEmpty()) {

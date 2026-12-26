@@ -34,11 +34,11 @@ class UserServiceTest {
 
         var response = service.me(userId);
 
-        assertThat(response.getUser().getEmail()).isEqualTo("alice@example.test");
-        assertThat(response.getProjects()).singleElement().satisfies(membership -> {
-            assertThat(membership.getId()).isEqualTo(project.getId().toString());
-            assertThat(membership.getRole()).isEqualTo("PROJECT_MEMBER");
-            assertThat(membership.getMemberCount()).isEqualTo(3L);
+        assertThat(response.user().email()).isEqualTo("alice@example.test");
+        assertThat(response.projects()).singleElement().satisfies(membership -> {
+            assertThat(membership.id()).isEqualTo(project.getId().toString());
+            assertThat(membership.role()).isEqualTo("PROJECT_MEMBER");
+            assertThat(membership.memberCount()).isEqualTo(3L);
         });
     }
 }

@@ -56,7 +56,7 @@ public class ProjectMemoryService {
         beginWrite(actor, projectId);
         String text = content.trim();
         ProjectMemoryResponse current = read(projectId);
-        if (current.getContent().equals(text)) {
+        if (current.content().equals(text)) {
             return current;
         }
         document.write(directories.projectRoot(projectId), text);
@@ -96,7 +96,7 @@ public class ProjectMemoryService {
                 "projectId",
                 projectId.toString(),
                 "updatedAt",
-                saved.getUpdatedAt().toString()));
+                saved.updatedAt().toString()));
         return saved;
     }
 

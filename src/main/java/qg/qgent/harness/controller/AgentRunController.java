@@ -1,6 +1,5 @@
 package qg.qgent.harness.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -10,7 +9,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.harness.dto.AgentRunSnapshot;
 import qg.qgent.harness.runtime.AgentStreamService;
 
@@ -35,8 +33,7 @@ public class AgentRunController {
         @PathVariable Long projectId,
         @RequestParam Long topicId,
         @RequestParam(defaultValue = "20") int limit,
-        @RequestParam(defaultValue = "false") boolean activeOnly,
-        HttpServletRequest request) {
+        @RequestParam(defaultValue = "false") boolean activeOnly) {
         if (limit < 1 || limit > MAX_RECENT_RUNS) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST,
@@ -44,7 +41,6 @@ public class AgentRunController {
                 "limit 必须为 1～" + MAX_RECENT_RUNS);
         }
         return ApiResponse.ok(
-            streams.recentRuns(projectId, topicId, userId, limit, activeOnly),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            streams.recentRuns(projectId, topicId, userId, limit, activeOnly));
     }
 }

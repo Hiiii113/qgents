@@ -57,20 +57,19 @@ class AvatarServiceTest {
 
         AvatarCredentialResponse response = service.credential(userId, "image/png", 1024L);
 
-        assertThat(response.getObjectKey()).isEqualTo(objectKey);
-        assertThat(response.getUploadUrl()).isEqualTo("https://put-url");
+        assertThat(response.objectKey()).isEqualTo(objectKey);
+        assertThat(response.uploadUrl()).isEqualTo("https://put-url");
     }
 
     @Test
     void confirmWritesAvatarUrlAndDeletesReplacedObject() {
         String newKey = "avatars/" + userId + "/new.jpg";
         when(storage.confirm("avatars", userId, newKey)).thenReturn("https://public/" + newKey);
-        AvatarConfirmRequest request = new AvatarConfirmRequest();
-        request.setObjectKey(newKey);
+        AvatarConfirmRequest request = new AvatarConfirmRequest(newKey);
 
         AvatarConfirmResponse response = service.confirm(userId, request);
 
-        assertThat(response.getAvatarUrl()).isEqualTo("https://public/" + newKey);
+        assertThat(response.avatarUrl()).isEqualTo("https://public/" + newKey);
         verify(userMapper).update(any(), any());
         // 只按旧 URL 定位旧对象，不再依赖 avatar_object_key 列
         verify(storage)

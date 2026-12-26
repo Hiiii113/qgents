@@ -645,16 +645,13 @@ class EvalIsolatedMysqlTest {
         when(projectService.create(anyLong(), any()))
             .thenAnswer(
                 inv -> {
-                    ProjectResponse pr = new ProjectResponse();
-                    pr.setId(String.valueOf(projSeq.incrementAndGet()));
-                    pr.setName("EvalProj");
+                    ProjectResponse pr = new ProjectResponse(String.valueOf(projSeq.incrementAndGet()), "EvalProj", null, null, null, null, null);
                     return pr;
                 });
         ProjectMemberMapper projectMemberMapper = mock(ProjectMemberMapper.class);
 
         TopicService topicService = mock(TopicService.class);
-        TopicResponse topicResp = new TopicResponse();
-        topicResp.setId("10");
+        TopicResponse topicResp = new TopicResponse("10", null, null, null, null, null, null, null, null, null, null, null, null);
         when(topicService.ensureProjectTopic(anyLong(), anyLong(), anyString())).thenReturn(topicResp);
         when(topicService.create(anyLong(), anyLong(), any())).thenReturn(topicResp);
 
@@ -667,13 +664,11 @@ class EvalIsolatedMysqlTest {
         SkillMapper skillMapper = mock(SkillMapper.class);
 
         ProjectMemoryService projectMemoryService = mock(ProjectMemoryService.class);
-        ProjectMemoryResponse pm = new ProjectMemoryResponse();
-        pm.setContent("");
+        ProjectMemoryResponse pm = new ProjectMemoryResponse(null, "", null);
         when(projectMemoryService.get(anyLong(), anyLong())).thenReturn(pm);
 
         TopicMemoryService topicMemoryService = mock(TopicMemoryService.class);
-        TopicMemoryResponse tm = new TopicMemoryResponse();
-        tm.setContent("");
+        TopicMemoryResponse tm = new TopicMemoryResponse(null, null, "", null);
         when(topicMemoryService.read(anyLong(), anyLong())).thenReturn(tm);
 
         AgentMemoryService agentMemoryService = mock(AgentMemoryService.class);

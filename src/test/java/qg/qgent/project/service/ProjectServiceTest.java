@@ -50,10 +50,10 @@ class ProjectServiceTest {
         when(projects.selectAccessiblePage(actor, null, 21))
                 .thenReturn(List.of(row));
 
-        var response = service.list(actor, null, 20).getData().getFirst();
+        var response = service.list(actor, null, 20).data().getFirst();
 
-        assertThat(response.getAvatarUrl()).isEqualTo(row.getAvatarUrl());
-        assertThat(response.getMemberCount()).isEqualTo(3L);
+        assertThat(response.avatarUrl()).isEqualTo(row.getAvatarUrl());
+        assertThat(response.memberCount()).isEqualTo(3L);
         verifyNoInteractions(projectMembers);
     }
 
@@ -74,16 +74,15 @@ class ProjectServiceTest {
         } else if ("restore".equals(operation)) {
             result = service.restore(actor, project.getId());
         } else {
-            ProjectUpdateRequest request = new ProjectUpdateRequest();
-            request.setName("更新名称");
+            ProjectUpdateRequest request =
+                    new ProjectUpdateRequest("更新名称", null, "clear".equals(operation) ? " " : null);
             if ("clear".equals(operation)) {
-                request.setAvatarUrl(" ");
                 expectedAvatar = null;
             }
             result = service.update(actor, project.getId(), request);
         }
 
-        assertThat(result.getAvatarUrl()).isEqualTo(expectedAvatar);
+        assertThat(result.avatarUrl()).isEqualTo(expectedAvatar);
         assertThat(project.getAvatarUrl()).isEqualTo(expectedAvatar);
         verify(projects).updateById(project);
     }
@@ -102,7 +101,7 @@ class ProjectServiceTest {
 
         var result = service.updateAvatar(actor, project.getId(), newKey);
 
-        assertThat(result.getAvatarUrl()).isEqualTo("https://assets.example/new.png");
+        assertThat(result.avatarUrl()).isEqualTo("https://assets.example/new.png");
         verify(projects).updateById(project);
         verify(avatarStorage)
                 .deleteReplacedAfterCommit(
@@ -122,8 +121,8 @@ class ProjectServiceTest {
         var demoted = service.updateMember(actor, projectId, target, updateRole("PROJECT_MEMBER"));
         var removed = service.removeMember(actor, projectId, target);
 
-        assertThat(demoted.getRole()).isEqualTo("PROJECT_MEMBER");
-        assertThat(removed.getRole()).isEqualTo("PROJECT_MEMBER");
+        assertThat(demoted.role()).isEqualTo("PROJECT_MEMBER");
+        assertThat(removed.role()).isEqualTo("PROJECT_MEMBER");
         verify(projectMembers).updateRole(projectId, target, "PROJECT_MEMBER");
         verify(projectMembers).deleteByProjectAndUser(projectId, target);
     }
@@ -139,7 +138,7 @@ class ProjectServiceTest {
 
         var demoted = service.updateMember(actor, projectId, actor, updateRole("PROJECT_MEMBER"));
 
-        assertThat(demoted.getRole()).isEqualTo("PROJECT_MEMBER");
+        assertThat(demoted.role()).isEqualTo("PROJECT_MEMBER");
         verify(projectMembers).updateRole(projectId, actor, "PROJECT_MEMBER");
     }
 
@@ -151,10 +150,7 @@ class ProjectServiceTest {
     }
 
     private qg.qgent.project.dto.ProjectMemberUpdateRequest updateRole(String role) {
-        qg.qgent.project.dto.ProjectMemberUpdateRequest request =
-                new qg.qgent.project.dto.ProjectMemberUpdateRequest();
-        request.setRole(role);
-        return request;
+        return new qg.qgent.project.dto.ProjectMemberUpdateRequest(role);
     }
 
     @Test
@@ -166,7 +162,7 @@ class ProjectServiceTest {
         project.setStatus("ACTIVE");
         when(projects.selectByIdForUpdate(project.getId())).thenReturn(project);
 
-        assertThatThrownBy(() -> service.update(actor, project.getId(), new ProjectUpdateRequest()))
+        assertThatThrownBy(() -> service.update(actor, project.getId(), new ProjectUpdateRequest(null, null, null)))
                 .hasMessageContaining("至少需要提供");
     }
 }

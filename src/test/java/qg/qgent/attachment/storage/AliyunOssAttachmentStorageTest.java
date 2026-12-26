@@ -42,9 +42,9 @@ class AliyunOssAttachmentStorageTest {
         assertThat(request.getValue().getContentType()).isEqualTo("image/png");
         assertThat(request.getValue().getExpiration().toInstant())
                 .isBetween(before.plusSeconds(59), Instant.now().plusSeconds(61));
-        assertThat(credential.getUploadUrl()).startsWith("https://oss.example/");
-        assertThat(credential.getHeaders()).containsEntry("Content-Type", "image/png");
-        assertThat(credential.getMethod()).isEqualTo("PUT");
+        assertThat(credential.uploadUrl()).startsWith("https://oss.example/");
+        assertThat(credential.headers()).containsEntry("Content-Type", "image/png");
+        assertThat(credential.method()).isEqualTo("PUT");
     }
 
     @Test

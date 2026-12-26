@@ -84,7 +84,7 @@ public class EvalRunner {
     private final MessageMapper messageMapper;
     private final SkillMapper skillMapper;
     private final ProjectMemoryService projectMemoryService;
-    private final TopicMemoryService groupMemoryService;
+    private final TopicMemoryService topicMemoryService;
     private final AgentMemoryService agentMemoryService;
     private final WorkspaceService workspaceService;
     private final ProjectDirectoryService directoryService;
@@ -672,16 +672,14 @@ public class EvalRunner {
         String tag = UUID.randomUUID().toString().substring(0, 8);
         Long adminId = createUser("eval-admin-" + tag + "@qgents.local", "EvalAdmin");
         Long memberId = createUser("eval-member-" + tag + "@qgents.local", "EvalMember");
-        ProjectCreateRequest projectReq = new ProjectCreateRequest();
-        projectReq.setName("EvalProject-" + evalCase.getId() + "-" + tag);
-        projectReq.setDescription("Automated eval run");
+        ProjectCreateRequest projectReq = new ProjectCreateRequest("EvalProject-" + evalCase.getId() + "-" + tag, "Automated eval run");
         ProjectResponse project = projectService.create(adminId, projectReq);
-        Long projectId = Long.parseLong(project.getId());
+        Long projectId = Long.parseLong(project.id());
         addProjectMember(projectId, memberId);
 
         TopicResponse defaultTopic =
-            topicService.ensureProjectTopic(projectId, adminId, project.getName());
-        Long defaultTopicId = Long.parseLong(defaultTopic.getId());
+            topicService.ensureProjectTopic(projectId, adminId, project.name());
+        Long defaultTopicId = Long.parseLong(defaultTopic.id());
         AgentEntity agent = agentService.defaultAgent(projectId);
         EvalCase.InitialState state = evalCase.getInitialState();
         if (state != null) {
@@ -690,7 +688,7 @@ public class EvalRunner {
                     adminId, projectId, EvalCaseVersioner.resolveText(evalsDir, state.getProjectMemory()));
             }
             if (state.getTopicMemory() != null && !state.getTopicMemory().isBlank()) {
-                groupMemoryService.writeByAgent(
+                topicMemoryService.writeByAgent(
                     projectId,
                     defaultTopicId,
                     EvalCaseVersioner.resolveText(evalsDir, state.getTopicMemory()));
@@ -720,18 +718,14 @@ public class EvalRunner {
         if (state != null && state.getOtherTopics() != null) {
             for (EvalCase.OtherTopicSpec other : state.getOtherTopics()) {
                 Long creator = other.isRequesterInTopic() ? adminId : memberId;
-                TopicCreateRequest req = new TopicCreateRequest();
-                req.setTitle(other.getName());
-                if (other.isAgentInTopic()) {
-                    req.setAgentIds(List.of(agent.getId()));
-                }
-                if (other.isRequesterInTopic() && !creator.equals(adminId)) {
-                    req.setUserIds(List.of(adminId));
-                }
+                List<Long> userIds =
+                    other.isRequesterInTopic() && !creator.equals(adminId) ? List.of(adminId) : List.of();
+                List<Long> agentIds = other.isAgentInTopic() ? List.of(agent.getId()) : List.of();
+                TopicCreateRequest req = new TopicCreateRequest(other.getName(), userIds, agentIds);
                 TopicResponse created = topicService.create(creator, projectId, req);
-                Long otherTopicId = Long.parseLong(created.getId());
+                Long otherTopicId = Long.parseLong(created.id());
                 if (other.getTopicMemory() != null && !other.getTopicMemory().isBlank()) {
-                    groupMemoryService.writeByAgent(
+                    topicMemoryService.writeByAgent(
                         projectId,
                         otherTopicId,
                         EvalCaseVersioner.resolveText(evalsDir, other.getTopicMemory()));
@@ -803,10 +797,10 @@ public class EvalRunner {
         Map<String, String> map = new LinkedHashMap<>();
         map.put(
             "project_memory",
-            projectMemoryService.get(env.adminUserId(), env.projectId()).getContent());
+            projectMemoryService.get(env.adminUserId(), env.projectId()).content());
         map.put(
             "topic_memory",
-            groupMemoryService.read(env.projectId(), env.defaultTopicId()).getContent());
+            topicMemoryService.read(env.projectId(), env.defaultTopicId()).content());
         map.put("agent_memory", agentMemoryService.view(env.projectId(), env.agentId()));
         return map;
     }

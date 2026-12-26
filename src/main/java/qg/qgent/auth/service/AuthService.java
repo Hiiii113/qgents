@@ -60,18 +60,18 @@ public class AuthService {
 
     @Transactional
     public AuthTokensResponse register(RegisterRequest input, String fingerprint) {
-        String email = normalize(input.getEmail());
-        String password = validated(input.getPassword());
+        String email = normalize(input.email());
+        String password = validated(input.password());
         // 注册必须通过邮箱验证码校验，防止假邮箱注册
         verifyCode(
             VerificationCodeStore.Purpose.REGISTER,
             email,
-            input.getVerificationCode(),
+            input.verificationCode(),
             fingerprint);
 
         UserEntity user = new UserEntity();
         user.setEmail(email);
-        user.setDisplayName(input.getDisplayName().trim());
+        user.setDisplayName(input.displayName().trim());
         user.setPasswordHash(passwords.encode(password));
         user.setStatus("ACTIVE");
         try {
@@ -131,12 +131,12 @@ public class AuthService {
 
     @Transactional
     public AuthTokensResponse login(LoginRequest input, String fingerprint) {
-        String email = normalize(input.getEmail());
+        String email = normalize(input.email());
         if (!limiter.allow("login", fingerprint + ":" + email, 10, Duration.ofMinutes(10))) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "登录尝试过于频繁");
         }
 
-        String password = input.getPassword();
+        String password = input.password();
         if (exceedsBcryptLimit(password)) {
             throw badCredentials();
         }
@@ -190,14 +190,14 @@ public class AuthService {
      */
     @Transactional
     public void reset(ResetPasswordRequest input, String fingerprint) {
-        String email = normalize(input.getEmail());
-        String password = validated(input.getNewPassword());
+        String email = normalize(input.email());
+        String password = validated(input.newPassword());
         UserEntity user = userMapper.selectByEmail(email);
         if (user == null || !"ACTIVE".equals(user.getStatus())) {
             throw verificationCodeInvalid();
         }
         verifyCode(
-            VerificationCodeStore.Purpose.PASSWORD_RESET, email, input.getToken(), fingerprint);
+            VerificationCodeStore.Purpose.PASSWORD_RESET, email, input.token(), fingerprint);
         refreshTokens.revokeAll(user.getId());
         userMapper.update(
             null,

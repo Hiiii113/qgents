@@ -118,14 +118,14 @@ public class SkillService {
     public SkillResponse update(
         Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
         SkillEntity skill = requireEditable(actor, projectId, skillId);
-        if (request.getContent() != null) {
-            SkillDocument document = SkillDocument.parse(request.getContent());
+        if (request.content() != null) {
+            SkillDocument document = SkillDocument.parse(request.content());
             skill.setName(document.name());
             skill.setDescription(document.description());
             skill.setContent(document.content());
         }
-        if (request.getTags() != null) {
-            skill.setTags(request.getTags());
+        if (request.tags() != null) {
+            skill.setTags(request.tags());
         }
         skillMapper.updateById(skill);
         publish("skill.updated", projectId, skillId);

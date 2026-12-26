@@ -106,8 +106,8 @@ class AgentStreamServiceTest {
         sink.toolFinished("call-5", "write_file", "ok", null, "{\"ok\":true}");
 
         AgentRunSnapshot active = recent(run, run.getCreatedBy());
-        assertThat(active.getAgentName()).isEqualTo("后端 Agent");
-        assertThat(active.getSteps())
+        assertThat(active.agentName()).isEqualTo("后端 Agent");
+        assertThat(active.steps())
             .extracting(ExecutionStep::summary, ExecutionStep::status, ExecutionStep::fromSubagent)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.FAILED, false),
@@ -117,7 +117,7 @@ class AgentStreamServiceTest {
                 org.assertj.core.groups.Tuple.tuple("写入文件", ExecutionStepStatus.SUCCEEDED, false));
         // 迟到的同 callId 再次开始不能让已结束步骤回退到 RUNNING。
         sink.toolStarted("call-1", "read_file", "{\"path\":\"src/Secret.java\"}");
-        assertThat(recent(run, run.getCreatedBy()).getSteps().getFirst().status())
+        assertThat(recent(run, run.getCreatedBy()).steps().getFirst().status())
             .isEqualTo(ExecutionStepStatus.FAILED);
 
         String serializedActive = JsonMapper.builder().build().writeValueAsString(active);
@@ -140,10 +140,10 @@ class AgentStreamServiceTest {
 
         // 运行结束后不返回工作区或执行步骤。
         AgentRunSnapshot finished = recent(run, run.getCreatedBy());
-        assertThat(finished.getStatus()).isEqualTo("SUCCEEDED");
-        assertThat(finished.getActivity()).isNull();
-        assertThat(finished.getWorkspace()).isNull();
-        assertThat(finished.getSteps()).isEmpty();
+        assertThat(finished.status()).isEqualTo("SUCCEEDED");
+        assertThat(finished.activity()).isNull();
+        assertThat(finished.workspace()).isNull();
+        assertThat(finished.steps()).isEmpty();
     }
 
     @Test
@@ -162,8 +162,8 @@ class AgentStreamServiceTest {
         childSink.toolStarted("child-2", "edit_file", "{\"path\":\"src/App.java\"}");
 
         AgentRunSnapshot running = recent(root, root.getCreatedBy());
-        assertThat(running.getActivity()).isEqualTo("编辑文件 App.java");
-        assertThat(running.getSteps())
+        assertThat(running.activity()).isEqualTo("编辑文件 App.java");
+        assertThat(running.steps())
             .extracting(ExecutionStep::summary, ExecutionStep::status, ExecutionStep::fromSubagent)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("派发子任务", ExecutionStepStatus.SUCCEEDED, false),
@@ -175,9 +175,9 @@ class AgentStreamServiceTest {
         childSink.finished();
 
         AgentRunSnapshot afterChildCancelled = recent(root, root.getCreatedBy());
-        assertThat(afterChildCancelled.getStatus()).isEqualTo("RUNNING");
-        assertThat(afterChildCancelled.getActivity()).isEqualTo("正在工作");
-        assertThat(afterChildCancelled.getSteps().getLast().status()).isEqualTo(ExecutionStepStatus.CANCELLED);
+        assertThat(afterChildCancelled.status()).isEqualTo("RUNNING");
+        assertThat(afterChildCancelled.activity()).isEqualTo("正在工作");
+        assertThat(afterChildCancelled.steps().getLast().status()).isEqualTo(ExecutionStepStatus.CANCELLED);
 
         // 所有广播帧均归属根运行，子运行不单独占状态行。
         assertThat(frames())
@@ -199,11 +199,11 @@ class AgentStreamServiceTest {
         RunStreamSink sink = service.sink(root);
         // 刚启动时：未使用工作区，也未采用旧计划。
         AgentRunSnapshot initial = recent(root, root.getCreatedBy());
-        assertThat(initial.getWorkspace()).isNull();
-        assertThat(initial.isPlanAdopted()).isFalse();
-        assertThat(initial.getCurrentPlanStep()).isNull();
-        assertThat(initial.getPlanTotalCount()).isZero();
-        assertThat(initial.getActivity()).isEqualTo("正在工作");
+        assertThat(initial.workspace()).isNull();
+        assertThat(initial.planAdopted()).isFalse();
+        assertThat(initial.currentPlanStep()).isNull();
+        assertThat(initial.planTotalCount()).isZero();
+        assertThat(initial.activity()).isEqualTo("正在工作");
 
         // 使用会话工作区后才出现工作区信息。
         WorkspaceEntity conversationWs = new WorkspaceEntity();
@@ -211,7 +211,7 @@ class AgentStreamServiceTest {
         conversationWs.setProjectId(root.getProjectId());
         conversationWs.setTopicId(root.getTopicId());
         service.workspaceChanged(root.getId(), conversationWs);
-        assertThat(recent(root, root.getCreatedBy()).getWorkspace())
+        assertThat(recent(root, root.getCreatedBy()).workspace())
             .satisfies(ws -> {
                 assertThat(ws.workspaceId()).isEqualTo(conversationWs.getId().toString());
                 assertThat(ws.name()).isEqualTo("工作区 #" + conversationWs.getId());
@@ -235,10 +235,10 @@ class AgentStreamServiceTest {
                 1L,
                 "2026-12-13T12:00:00Z"));
         AgentRunSnapshot withPlan = recent(root, root.getCreatedBy());
-        assertThat(withPlan.isPlanAdopted()).isTrue();
-        assertThat(withPlan.getCurrentPlanStep()).isEqualTo("修复接口");
-        assertThat(withPlan.getPlanCompletedCount()).isEqualTo(1);
-        assertThat(withPlan.getPlanTotalCount()).isEqualTo(3);
+        assertThat(withPlan.planAdopted()).isTrue();
+        assertThat(withPlan.currentPlanStep()).isEqualTo("修复接口");
+        assertThat(withPlan.planCompletedCount()).isEqualTo(1);
+        assertThat(withPlan.planTotalCount()).isEqualTo(3);
 
         // 清空计划后恢复未采用状态。
         service.planUpdated(
@@ -254,13 +254,13 @@ class AgentStreamServiceTest {
                 0,
                 2L,
                 "2026-12-13T12:01:00Z"));
-        assertThat(recent(root, root.getCreatedBy()).isPlanAdopted()).isFalse();
-        assertThat(recent(root, root.getCreatedBy()).getCurrentPlanStep()).isNull();
+        assertThat(recent(root, root.getCreatedBy()).planAdopted()).isFalse();
+        assertThat(recent(root, root.getCreatedBy()).currentPlanStep()).isNull();
 
         root.setStatus(RunStatus.SUCCEEDED);
         sink.finished();
-        assertThat(recent(root, root.getCreatedBy()).getWorkspace()).isNull();
-        assertThat(recent(root, root.getCreatedBy()).getSteps()).isEmpty();
+        assertThat(recent(root, root.getCreatedBy()).workspace()).isNull();
+        assertThat(recent(root, root.getCreatedBy()).steps()).isEmpty();
     }
 
     @Test
@@ -322,13 +322,13 @@ class AgentStreamServiceTest {
         AgentRunSnapshot forMember =
             service.recentRuns(root.getProjectId(), root.getTopicId(), ordinaryMember, 20, true).getFirst();
 
-        assertThat(forCreator.isCanCancel()).isTrue();
-        assertThat(forAdmin.isCanCancel()).isTrue();
-        assertThat(forMember.isCanCancel()).isFalse();
-        assertThat(forMember.getWorkspace().name()).isEqualTo("工作区 #" + workspaceId);
-        assertThat(forMember.isPlanAdopted()).isTrue();
-        assertThat(forMember.getCurrentPlanStep()).isEqualTo("检查文档");
-        assertThat(forMember.getSteps())
+        assertThat(forCreator.canCancel()).isTrue();
+        assertThat(forAdmin.canCancel()).isTrue();
+        assertThat(forMember.canCancel()).isFalse();
+        assertThat(forMember.workspace().name()).isEqualTo("工作区 #" + workspaceId);
+        assertThat(forMember.planAdopted()).isTrue();
+        assertThat(forMember.currentPlanStep()).isEqualTo("检查文档");
+        assertThat(forMember.steps())
             .extracting(ExecutionStep::summary, ExecutionStep::status, ExecutionStep::fromSubagent)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("更新计划", ExecutionStepStatus.SUCCEEDED, false),
@@ -344,7 +344,7 @@ class AgentStreamServiceTest {
         assertThat(updatesOf(run).getLast())
             .containsEntry("status", "CANCELLING")
             .containsEntry("activity", "正在停止…");
-        assertThat(recent(run, run.getCreatedBy()).getActivity()).isEqualTo("正在停止…");
+        assertThat(recent(run, run.getCreatedBy()).activity()).isEqualTo("正在停止…");
 
         sink.toolFinished("call", "run_command", "ok", null, null);
         assertThat(updatesOf(run).getLast()).containsEntry("activity", "正在停止…");
@@ -354,7 +354,7 @@ class AgentStreamServiceTest {
         assertThat(updatesOf(run).getLast())
             .containsEntry("status", "CANCELLED")
             .containsEntry("activity", null);
-        assertThat(recent(run, run.getCreatedBy()).getActivity()).isNull();
+        assertThat(recent(run, run.getCreatedBy()).activity()).isNull();
     }
 
     @Test
@@ -373,10 +373,10 @@ class AgentStreamServiceTest {
             service.recentRuns(cached.getProjectId(), cached.getTopicId(), cached.getCreatedBy(), 20);
         assertThat(snapshots)
             .extracting(
-                AgentRunSnapshot::getPromptTokens,
-                AgentRunSnapshot::getCachedTokens,
-                AgentRunSnapshot::getCacheHitRate,
-                AgentRunSnapshot::getFailureCode)
+                AgentRunSnapshot::promptTokens,
+                AgentRunSnapshot::cachedTokens,
+                AgentRunSnapshot::cacheHitRate,
+                AgentRunSnapshot::failureCode)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple(200L, 150L, 0.75, null),
                 org.assertj.core.groups.Tuple.tuple(0L, 0L, 0.0, "UPSTREAM_TIMEOUT"));
@@ -417,7 +417,7 @@ class AgentStreamServiceTest {
         sink.finished();
         verify(realtime, org.mockito.Mockito.atLeastOnce())
             .broadcastToUsers(eq(Set.of()), any(RealtimeFrame.class));
-        assertThat(recent(run, run.getCreatedBy()).getStatus()).isEqualTo("SUCCEEDED");
+        assertThat(recent(run, run.getCreatedBy()).status()).isEqualTo("SUCCEEDED");
     }
 
     @Test

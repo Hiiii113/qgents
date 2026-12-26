@@ -133,8 +133,8 @@ public class ProjectMemoryDiscoveryService {
                 return;
             }
             TopicMemoryResponse source = topicMemories.read(projectId, topicId);
-            String version = document.version(source.getContent());
-            if (source.getContent().isBlank()
+            String version = document.version(source.content());
+            if (source.content().isBlank()
                 || version.equals(topicMemories.meta(projectId, topicId).discoveredVersion())) {
                 topicMemories.markDiscovered(projectId, topicId, version, Instant.now());
                 failures.remove(topicId);
@@ -142,7 +142,7 @@ public class ProjectMemoryDiscoveryService {
             }
             String suggestion =
                 askModel(
-                    projectMemories.read(projectId), sourceTopic.getName(), source.getContent());
+                    projectMemories.read(projectId), sourceTopic.getName(), source.content());
             if (suggestion != null) {
                 publish(projectId, sourceTopic.getName(), suggestion);
             }
@@ -180,7 +180,7 @@ public class ProjectMemoryDiscoveryService {
             .isAfter(now)) {
             return false;
         }
-        String content = topicMemories.read(topic.getProjectId(), topicId).getContent();
+        String content = topicMemories.read(topic.getProjectId(), topicId).content();
         return !content.isBlank() && !document.version(content).equals(meta.discoveredVersion());
     }
 
@@ -204,16 +204,14 @@ public class ProjectMemoryDiscoveryService {
      * 建议由默认 Agent 在默认 Topic发出，消息里写明来源 Topic：写入必须来自管理员后续的真实对话，而不是这条提醒。
      */
     private void publish(Long projectId, String sourceTopicName, String suggestion) {
-        MessageSendRequest message = new MessageSendRequest();
-        message.setType("TEXT");
-        message.setContent(
+        MessageSendRequest message = new MessageSendRequest("TEXT", 
             Map.of(
                 "text",
                 "从 Topic「"
                     + sourceTopicName
                     + "」的Topic 记忆中发现可以写入项目记忆的内容，请项目管理员确认后 @我 更新；"
                     + "未确认不会写入。\n\n"
-                    + suggestion));
+                    + suggestion), null, null, null);
         // shortcut: 建议消息本身也进入Topic 消息，下次提炼可能把它当成讨论内容；提炼提示只保留议题与结论，
         // 若出现明显噪音再按消息来源过滤
         chat.sendAsAgent(agents.defaultAgent(projectId).getId(), defaultTopic(projectId), message);
@@ -242,9 +240,9 @@ public class ProjectMemoryDiscoveryService {
         ProjectMemoryResponse projectMemory, String sourceTopicName, String topicMemory) {
         String input =
             "当前项目记忆（memory.md 全文）：\n"
-                + (projectMemory.getContent().isBlank()
+                + (projectMemory.content().isBlank()
                 ? "（空）"
-                : projectMemory.getContent())
+                : projectMemory.content())
                 + "\n\n来源 Topic「"
                 + sourceTopicName
                 + "」的Topic 记忆（由后台从该 Topic消息提炼）：\n"

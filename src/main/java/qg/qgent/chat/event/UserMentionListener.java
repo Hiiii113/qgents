@@ -25,7 +25,7 @@ public class UserMentionListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onMessageSent(MessageSentEvent event) {
         if (event.mentions() == null
-            || event.mentions().stream().noneMatch(m -> "USER".equals(m.getType()))) return;
+            || event.mentions().stream().noneMatch(m -> "USER".equals(m.type()))) return;
         try {
             var message = messages.selectById(event.messageId());
             var topic = topics.selectById(event.topicId());

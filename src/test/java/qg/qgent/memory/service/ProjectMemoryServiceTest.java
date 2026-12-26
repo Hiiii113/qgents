@@ -61,9 +61,9 @@ class ProjectMemoryServiceTest {
 
         ProjectMemoryResponse memory = service.get(actor, projectId);
 
-        assertThat(memory.getContent()).isEmpty();
-        assertThat(memory.getProjectId()).isEqualTo(projectId.toString());
-        assertThat(memory.getUpdatedAt()).isNull();
+        assertThat(memory.content()).isEmpty();
+        assertThat(memory.projectId()).isEqualTo(projectId.toString());
+        assertThat(memory.updatedAt()).isNull();
         assertThat(root.resolve(projectId.toString()).resolve("memory.md")).doesNotExist();
         verify(access).requireProjectMember(projectId, actor);
     }
@@ -75,9 +75,9 @@ class ProjectMemoryServiceTest {
 
         ProjectMemoryResponse saved = service.update(actor, projectId, "# 登录约定\n- 统一邮箱登录");
 
-        assertThat(saved.getContent()).isEqualTo("# 登录约定\n- 统一邮箱登录");
-        assertThat(saved.getUpdatedAt()).isNotNull();
-        assertThat(service.get(actor, projectId).getContent()).isEqualTo("# 登录约定\n- 统一邮箱登录");
+        assertThat(saved.content()).isEqualTo("# 登录约定\n- 统一邮箱登录");
+        assertThat(saved.updatedAt()).isNotNull();
+        assertThat(service.get(actor, projectId).content()).isEqualTo("# 登录约定\n- 统一邮箱登录");
         verify(access).requireProjectAdmin(projectId, actor);
         verify(projects).selectByIdForUpdate(projectId);
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
@@ -99,7 +99,7 @@ class ProjectMemoryServiceTest {
 
         ProjectMemoryResponse saved = service.edit(actor, projectId, "- 密码 8 位", "- 密码 12 位");
 
-        assertThat(saved.getContent()).isEqualTo("# 登录约定\n- 统一邮箱登录\n- 密码 12 位");
+        assertThat(saved.content()).isEqualTo("# 登录约定\n- 统一邮箱登录\n- 密码 12 位");
         verify(access, times(2)).requireProjectAdmin(projectId, actor);
         verify(projects, times(2)).selectByIdForUpdate(projectId);
         verify(events, times(2)).publish(any(), any(), any(), any(), any());
@@ -115,7 +115,7 @@ class ProjectMemoryServiceTest {
                 .isInstanceOf(ApiException.class)
                 .hasFieldOrPropertyWithValue("code", "MEMORY_EDIT_ANCHOR_NOT_FOUND");
 
-        assertThat(service.get(actor, projectId).getContent()).isEqualTo("# 登录约定");
+        assertThat(service.get(actor, projectId).content()).isEqualTo("# 登录约定");
     }
 
     @Test
@@ -126,8 +126,8 @@ class ProjectMemoryServiceTest {
 
         ProjectMemoryResponse again = service.update(actor, projectId, "同一版");
 
-        assertThat(again.getContent()).isEqualTo(first.getContent());
-        assertThat(again.getUpdatedAt()).isEqualTo(first.getUpdatedAt());
+        assertThat(again.content()).isEqualTo(first.content());
+        assertThat(again.updatedAt()).isEqualTo(first.updatedAt());
         verify(events, times(1)).publish(any(), any(), any(), any(), any());
     }
 
@@ -143,7 +143,7 @@ class ProjectMemoryServiceTest {
                 .isInstanceOf(ApiException.class)
                 .hasFieldOrPropertyWithValue("code", "PROJECT_ADMIN_REQUIRED");
 
-        assertThat(service.get(member, projectId).getContent()).isEmpty();
+        assertThat(service.get(member, projectId).content()).isEmpty();
         verify(projects, never()).selectByIdForUpdate(any());
     }
 
@@ -174,7 +174,7 @@ class ProjectMemoryServiceTest {
 
         service.update(actor, first, "项目一");
 
-        assertThat(service.get(actor, second).getContent()).isEmpty();
+        assertThat(service.get(actor, second).content()).isEmpty();
     }
 
     @Test

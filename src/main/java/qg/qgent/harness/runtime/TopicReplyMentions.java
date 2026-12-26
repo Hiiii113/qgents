@@ -32,10 +32,10 @@ final class TopicReplyMentions {
         }
         Map<String, TopicMemberResponse> byKey = new HashMap<>();
         for (TopicMemberResponse member : members) {
-            if (member == null || member.getMemberType() == null || member.getId() == null) {
+            if (member == null || member.memberType() == null || member.id() == null) {
                 continue;
             }
-            byKey.put(key(member.getMemberType(), member.getId()), member);
+            byKey.put(key(member.memberType(), member.id()), member);
         }
         if (byKey.isEmpty()) {
             return new Resolved(rawText, List.of());
@@ -64,16 +64,14 @@ final class TopicReplyMentions {
                 continue;
             }
             String label =
-                member.getDisplayName() != null && !member.getDisplayName().isBlank()
-                    ? member.getDisplayName().trim()
+                member.displayName() != null && !member.displayName().isBlank()
+                    ? member.displayName().trim()
                     : id;
             matcher.appendReplacement(rendered, Matcher.quoteReplacement("@" + label));
             deduped.computeIfAbsent(
                 memberKey,
                 ignored -> {
-                    Mention mention = new Mention();
-                    mention.setType(type);
-                    mention.setId(parsedId);
+                    Mention mention = new Mention(type, parsedId);
                     return mention;
                 });
         }

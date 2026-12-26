@@ -1,14 +1,12 @@
 package qg.qgent.memory.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.memory.dto.ProjectMemoryResponse;
 import qg.qgent.memory.service.TopicMemoryService;
@@ -34,9 +32,8 @@ public class MemoryController {
     @GetMapping("/projects/{projectId}/memory")
     public ApiResponse<ProjectMemoryResponse> get(
         @AuthenticationPrincipal Long userId,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(memories.get(userId, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(memories.get(userId, projectId));
     }
 
     @Operation(summary = "读取Topic记忆", description = "仅项目管理员且属于来源 Topic时可读；Topic 记忆由后台提炼维护，Topic 内 Agent 可直接读取和修正。")
@@ -44,12 +41,7 @@ public class MemoryController {
     public ApiResponse<TopicMemoryResponse> getTopic(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long topicId,
-        HttpServletRequest request) {
-        return ok(topicMemories.get(userId, projectId, topicId), request);
-    }
-
-    private <T> ApiResponse<T> ok(T data, HttpServletRequest request) {
-        return ApiResponse.ok(data, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @PathVariable Long topicId) {
+        return ApiResponse.ok(topicMemories.get(userId, projectId, topicId));
     }
 }

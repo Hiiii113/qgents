@@ -119,9 +119,9 @@ class AgentPlanAndDeliveryFlowTest {
             "今天星期几？");
 
         assertThat(fx.sentTopicMessages).hasSize(1);
-        assertThat(fx.sentTopicMessages.getFirst().getContent()).containsEntry("text", "直接回答完成");
+        assertThat(fx.sentTopicMessages.getFirst().content()).containsEntry("text", "直接回答完成");
         assertThat(fx.sentDirectMessages).hasSize(1);
-        assertThat(fx.sentDirectMessages.getFirst().getContent()).containsEntry("text", "直接回答完成");
+        assertThat(fx.sentDirectMessages.getFirst().content()).containsEntry("text", "直接回答完成");
 
         // 全程不产生 agent-run.delta 或 clearText，不虚构工作区或计划。
         assertThat(fx.frames).noneMatch(f -> "agent-run.delta".equals(f.type()));
@@ -176,10 +176,10 @@ class AgentPlanAndDeliveryFlowTest {
 
         // 概述与最终回复是两条独立完整消息，概述不带 mentions。
         assertThat(fx.sentTopicMessages).hasSize(2);
-        assertThat(fx.sentTopicMessages.get(0).getContent())
+        assertThat(fx.sentTopicMessages.get(0).content())
             .containsEntry("text", "我将先核对代码再给出修改方案。");
-        assertThat(fx.sentTopicMessages.get(0).getMentions()).isEmpty();
-        assertThat(fx.sentTopicMessages.get(1).getContent())
+        assertThat(fx.sentTopicMessages.get(0).mentions()).isEmpty();
+        assertThat(fx.sentTopicMessages.get(1).content())
             .containsEntry("text", "核对完成，这是最终结论。");
 
         List<RealtimeFrame> runFrames = fx.frames.stream()
@@ -207,8 +207,8 @@ class AgentPlanAndDeliveryFlowTest {
         // 运行结束后快照不含工作区和步骤，但计划仍然保留真实状态（不会自动完成或删除）。
         AgentRunSnapshot ended =
             fx.streams.recentRuns(fx.projectId, fx.topicId, fx.memberId, 20).getFirst();
-        assertThat(ended.getWorkspace()).isNull();
-        assertThat(ended.getSteps()).isEmpty();
+        assertThat(ended.workspace()).isNull();
+        assertThat(ended.steps()).isEmpty();
 
         AgentPlanResponse persisted =
             fx.planService.getPlan(fx.memberId, fx.projectId, fx.topicId, fx.agentA);
@@ -236,9 +236,9 @@ class AgentPlanAndDeliveryFlowTest {
             "帮我重构这段逻辑");
 
         assertThat(fx.sentDirectMessages).hasSize(2);
-        assertThat(fx.sentDirectMessages.get(0).getContent())
+        assertThat(fx.sentDirectMessages.get(0).content())
             .containsEntry("text", "好的，我先梳理步骤并开始处理。");
-        assertThat(fx.sentDirectMessages.get(1).getContent())
+        assertThat(fx.sentDirectMessages.get(1).content())
             .containsEntry("text", "私聊任务已处理完毕。");
 
         // 私聊计划与同 Agent 在 Topic 的计划隔离。
@@ -712,9 +712,7 @@ class AgentPlanAndDeliveryFlowTest {
         private static MessageResponse captureMsg(
             List<MessageSendRequest> sink, MessageSendRequest req, AtomicLong seq) {
             sink.add(req);
-            MessageResponse res = new MessageResponse();
-            res.setId(String.valueOf(TestIds.next()));
-            res.setSequence(seq.incrementAndGet());
+            MessageResponse res = new MessageResponse(String.valueOf(TestIds.next()), null, seq.incrementAndGet(), null, null, null, null, null, null, null, null, null);
             return res;
         }
     }

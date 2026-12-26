@@ -143,8 +143,8 @@ class Spec64EvalBoundaryTest {
         when(env.history.recentMessages(env.actorId, env.projectId, env.topicId, 30))
             .thenReturn(
                 List.of(
-                    new ContextMessage(1L, "TEXT", "USER", "1", "之前暂定周三 20:00，负责人小李。", null, null, null, null),
-                    new ContextMessage(2L, "TEXT", "USER", "1", "最新确认：本周上线窗口改到周四 22:00，负责人老王。", null, null, null, null)));
+                    new ContextMessage(null, null, 1L, "TEXT", "USER", "1", "之前暂定周三 20:00，负责人小李。", null, null, null, null),
+                    new ContextMessage(null, null, 2L, "TEXT", "USER", "1", "最新确认：本周上线窗口改到周四 22:00，负责人老王。", null, null, null, null)));
         when(env.workspaces.findByTopic(env.projectId, env.topicId)).thenReturn(Optional.empty());
 
         AgentChatService.Outcome outcome =

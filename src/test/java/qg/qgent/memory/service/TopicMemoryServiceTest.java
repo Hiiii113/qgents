@@ -53,7 +53,7 @@ class TopicMemoryServiceTest {
 
         service.writeByAgent(projectId, topicId, "# 登录改造\n- 结论：先做邮箱登录");
 
-        assertThat(service.read(projectId, topicId).getContent()).isEqualTo("# 登录改造\n- 结论：先做邮箱登录");
+        assertThat(service.read(projectId, topicId).content()).isEqualTo("# 登录改造\n- 结论：先做邮箱登录");
         assertThat(
                         Files.readString(
                                 root.resolve(projectId.toString())
@@ -62,8 +62,8 @@ class TopicMemoryServiceTest {
                                         .resolve("memory.md"),
                                 StandardCharsets.UTF_8))
                 .startsWith("# 登录改造");
-        assertThat(service.read(projectId, otherTopic).getContent()).isEmpty();
-        assertThat(service.read(otherProject, topicId).getContent()).isEmpty();
+        assertThat(service.read(projectId, otherTopic).content()).isEmpty();
+        assertThat(service.read(otherProject, topicId).content()).isEmpty();
     }
 
     @Test
@@ -73,9 +73,9 @@ class TopicMemoryServiceTest {
 
         TopicMemoryResponse memory = service.read(projectId, topicId);
 
-        assertThat(memory.getContent()).isEmpty();
-        assertThat(memory.getUpdatedAt()).isNull();
-        assertThat(memory.getTopicId()).isEqualTo(topicId.toString());
+        assertThat(memory.content()).isEmpty();
+        assertThat(memory.updatedAt()).isNull();
+        assertThat(memory.topicId()).isEqualTo(topicId.toString());
         assertThat(
                         root.resolve(projectId.toString())
                                 .resolve("topics")
@@ -114,7 +114,7 @@ class TopicMemoryServiceTest {
                 service.edit(projectId, topicId, "先做邮箱登录", "改用手机号登录");
 
         assertThat(revision).isEqualTo(2);
-        assertThat(service.read(projectId, topicId).getContent())
+        assertThat(service.read(projectId, topicId).content())
                 .isEqualTo("## Topic 内决策与规范\n- [2026-08-01] 改用手机号登录");
     }
 
@@ -158,7 +158,7 @@ class TopicMemoryServiceTest {
                         service.writeIfRevisionMatches(
                                 projectId, topicId, revision, "# 提炼结果", 7))
                 .isTrue();
-        assertThat(service.read(projectId, topicId).getContent()).isEqualTo("# 提炼结果");
+        assertThat(service.read(projectId, topicId).content()).isEqualTo("# 提炼结果");
         TopicMemoryMeta meta = service.meta(projectId, topicId);
         assertThat(meta.revision()).isEqualTo(revision + 1);
         assertThat(meta.lastProcessedSequence()).isEqualTo(7);
@@ -178,7 +178,7 @@ class TopicMemoryServiceTest {
                         service.writeIfRevisionMatches(
                                 projectId, topicId, read.revision(), "# 提炼结果", 9))
                 .isFalse();
-        assertThat(service.read(projectId, topicId).getContent()).isEqualTo("# Agent 修正后的Topic 记忆");
+        assertThat(service.read(projectId, topicId).content()).isEqualTo("# Agent 修正后的Topic 记忆");
         assertThat(service.meta(projectId, topicId).lastProcessedSequence()).isZero();
     }
 
@@ -240,8 +240,8 @@ class TopicMemoryServiceTest {
 
         TopicMemoryResponse memory = service.get(actor, projectId, topicId);
 
-        assertThat(memory.getContent()).isEqualTo("# Topic 记忆");
-        assertThat(memory.getProjectId()).isEqualTo(projectId.toString());
+        assertThat(memory.content()).isEqualTo("# Topic 记忆");
+        assertThat(memory.projectId()).isEqualTo(projectId.toString());
         verify(access).requireProjectAdmin(projectId, actor);
         verify(groups).requireTopic(projectId, topicId, actor);
     }

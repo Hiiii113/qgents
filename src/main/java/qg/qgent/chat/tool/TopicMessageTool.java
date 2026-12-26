@@ -66,8 +66,8 @@ public final class TopicMessageTool {
                     members == null
                         ? Set.of()
                         : members.stream()
-                            .filter(m -> m.getMemberType() != null && m.getId() != null)
-                            .map(m -> key(m.getMemberType(), m.getId()))
+                            .filter(m -> m.memberType() != null && m.id() != null)
+                            .map(m -> key(m.memberType(), m.id()))
                             .collect(Collectors.toSet());
                 Map<String, Mention> deduped = new LinkedHashMap<>();
                 for (MentionTarget target : mentions) {
@@ -89,17 +89,12 @@ public final class TopicMessageTool {
                         return ToolOutput.error(
                             "MENTION_NOT_IN_TOPIC", "Can only mention members of the current Topic");
                     }
-                    Mention mention = new Mention();
-                    mention.setType(normalizedType);
-                    mention.setId(parsedId);
+                    Mention mention = new Mention(normalizedType, parsedId);
                     deduped.putIfAbsent(memberKey, mention);
                 }
                 validated = new ArrayList<>(deduped.values());
             }
-            MessageSendRequest request = new MessageSendRequest();
-            request.setType("TEXT");
-            request.setContent(Map.of("text", text.trim()));
-            request.setMentions(validated);
+            MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", text.trim()), validated, null, null);
             MessageResponse sent = messages.sendAsAgent(agentId, topicId, actorId, request);
             return ToolOutput.ok(ChatToolOutput.formatSent("Sent topic message", sent));
         });

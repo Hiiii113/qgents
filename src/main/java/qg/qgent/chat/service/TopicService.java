@@ -153,17 +153,17 @@ public class TopicService {
         if (!topic.getCreatedBy().equals(actor)) {
             access.requireProjectAdmin(projectId, actor);
         }
-        if (body.getTitle() != null && body.getTitle().isBlank()) {
+        if (body.title() != null && body.title().isBlank()) {
             throw new ApiException(
                 HttpStatus.UNPROCESSABLE_ENTITY, "TOPIC_TITLE_REQUIRED", "Topic 名称不能为空");
         }
-        if (body.getTitle() == null) {
+        if (body.title() == null) {
             return get(actor, projectId, topicId);
         }
         topicMapper.update(
             null,
             Wrappers.<TopicEntity>lambdaUpdate()
-                .set(TopicEntity::getName, body.getTitle().trim())
+                .set(TopicEntity::getName, body.title().trim())
                 .eq(TopicEntity::getId, topicId));
         eventService.publish(
             projectId,
@@ -334,13 +334,13 @@ public class TopicService {
         topic.setProjectId(projectId);
         topic.setCreatedBy(actor);
         topic.setDefaultTopic(false);
-        topic.setName(body.getTitle().trim());
+        topic.setName(body.title().trim());
         topic.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
-        validateInvites(projectId, body.getUserIds(), body.getAgentIds());
+        validateInvites(projectId, body.userIds(), body.agentIds());
         topicMapper.insert(topic);
         topicUserMapper.insertUser(topic.getId(), actor);
-        addMembers(topic.getId(), body.getUserIds());
-        body.getAgentIds().forEach(agentId -> topicAgentMapper.insertAgent(topic.getId(), agentId));
+        addMembers(topic.getId(), body.userIds());
+        body.agentIds().forEach(agentId -> topicAgentMapper.insertAgent(topic.getId(), agentId));
         eventService.publish(
             projectId,
             topic.getId(),
@@ -354,10 +354,10 @@ public class TopicService {
     public List<TopicMemberResponse> invite(
         Long actor, Long projectId, Long topicId, TopicInviteRequest body) {
         TopicEntity topic = requireTopic(projectId, topicId, actor);
-        validateInvites(projectId, body.getUserIds(), body.getAgentIds());
+        validateInvites(projectId, body.userIds(), body.agentIds());
         // 默认 Topic的用户随项目同步，只需追加 Agent。
-        addMembers(topicId, isDefault(topic) ? List.of() : body.getUserIds());
-        body.getAgentIds().forEach(agentId -> topicAgentMapper.insertAgent(topicId, agentId));
+        addMembers(topicId, isDefault(topic) ? List.of() : body.userIds());
+        body.agentIds().forEach(agentId -> topicAgentMapper.insertAgent(topicId, agentId));
         eventService.publish(
             projectId,
             topicId,

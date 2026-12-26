@@ -168,9 +168,9 @@ class ToolOutputBoundaryFlowTest {
         root.setStatus(RunStatus.RUNNING);
         AgentRunSnapshot recovered =
             fx.streams.recentRuns(fx.projectId, fx.topicId, fx.actorId, 10, true).getFirst();
-        assertThat(recovered.isPlanAdopted()).isTrue();
-        assertThat(recovered.getCurrentPlanStep()).isEqualTo("核对输出边界");
-        assertThat(recovered.getSteps())
+        assertThat(recovered.planAdopted()).isTrue();
+        assertThat(recovered.currentPlanStep()).isEqualTo("核对输出边界");
+        assertThat(recovered.steps())
             .extracting(ExecutionStep::summary, ExecutionStep::status)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("读取项目记忆", ExecutionStepStatus.SUCCEEDED),
@@ -266,11 +266,7 @@ class ToolOutputBoundaryFlowTest {
     void paginationAndImageAttachmentsProvideExecutableOffsetsAndStageImageInNextRequest() {
         Fixture fx = new Fixture(tempDir, childExecutor, true);
 
-        ContextMessage match = new ContextMessage(12L, "TEXT", "USER", fx.actorId.toString(), "登录接口报错详情");
-        match.setId("501");
-        match.setReplyToId("500");
-        match.setAttachmentId("901");
-        match.setFileName("log.txt");
+        ContextMessage match = new ContextMessage("501", "500", 12L, "TEXT", "USER", fx.actorId.toString(), "登录接口报错详情", "901", "log.txt", null, null);
         when(fx.history.searchChatHistory(
                         fx.actorId, fx.projectId, fx.topicId, "登录", null, null, 10))
             .thenReturn(new ChatHistoryService.SearchResult(List.of(match), true));

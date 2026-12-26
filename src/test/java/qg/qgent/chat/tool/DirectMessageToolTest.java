@@ -22,9 +22,7 @@ class DirectMessageToolTest {
     void sendsCompleteTextMessageIntoCurrentDirectConversationWithoutMentions() {
         MessageService messages = mock(MessageService.class);
         Long conversationId = TestIds.next(), agentId = TestIds.next();
-        MessageResponse response = new MessageResponse();
-        response.setId("99");
-        response.setSequence(3L);
+        MessageResponse response = new MessageResponse("99", null, 3L, null, null, null, null, null, null, null, null, null);
         when(messages.replyInConversation(eq(agentId), eq(conversationId), any())).thenReturn(response);
 
         DirectMessageTool tool = new DirectMessageTool(messages, conversationId, agentId);
@@ -34,9 +32,9 @@ class DirectMessageToolTest {
         assertThat(result.text()).contains("messageId=99", "seq=3").doesNotContain("\"ok\"");
         ArgumentCaptor<MessageSendRequest> sent = ArgumentCaptor.forClass(MessageSendRequest.class);
         verify(messages).replyInConversation(eq(agentId), eq(conversationId), sent.capture());
-        assertThat(sent.getValue().getType()).isEqualTo("TEXT");
-        assertThat(sent.getValue().getContent()).containsEntry("text", "我会先检查配置，再修改代码并跑测试。");
-        assertThat(sent.getValue().getMentions()).isNullOrEmpty();
+        assertThat(sent.getValue().type()).isEqualTo("TEXT");
+        assertThat(sent.getValue().content()).containsEntry("text", "我会先检查配置，再修改代码并跑测试。");
+        assertThat(sent.getValue().mentions()).isNullOrEmpty();
     }
 
     @Test
