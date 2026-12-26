@@ -2,7 +2,7 @@ package qg.qgent.harness.runtime;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
@@ -11,8 +11,6 @@ import qg.qgent.harness.dto.AgentPlanResponse;
 import qg.qgent.harness.dto.AgentRunSnapshot;
 import qg.qgent.harness.dto.ExecutionStep;
 import qg.qgent.harness.dto.ExecutionStepStatus;
-import qg.qgent.harness.dto.PlanStep;
-import qg.qgent.harness.dto.PlanStepStatus;
 import qg.qgent.harness.dto.RunWorkspace;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
@@ -20,11 +18,15 @@ import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.service.AgentPlanService;
+import qg.qgent.harness.runtime.AgentRunSnapshotQuery.LiveSnapshot;
+import qg.qgent.harness.runtime.AgentRunSnapshotQuery.PlanAdoption;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.realtime.service.RealtimeHub;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
+
+import static qg.qgent.harness.runtime.AgentRunSnapshotQuery.*;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -32,8 +34,6 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * 一次 Agent 根运行的可展示进度与实时事件出口。
@@ -46,42 +46,32 @@ import java.util.stream.Collectors;
 public class AgentStreamService {
     private static final Logger log = LoggerFactory.getLogger(AgentStreamService.class);
 
-    // Topic 成员推送目标缓存：每条事件都查库会成为热点，短暂缓存足以覆盖成员变动。
-    private static final long MEMBER_CACHE_MS = 10_000;
     private static final int TOOL_NAME_LIMIT = 64;
     private static final int ERROR_CODE_LIMIT = 64;
     // 工具入参与结果只保留前 2000 字，截断时末尾加省略号。
     private static final int TOOL_TEXT_LIMIT = 2000;
 
-    private final AgentRunMapper runs;
     private final AgentRunToolMapper toolRuns;
-    private final TopicService groups;
+    private final TopicService topics;
     private final RealtimeHub realtime;
     private final AgentMapper agents;
-    private final WorkspaceMapper workspaces;
-    private final ProjectAccessService access;
-    private final AgentPlanService plans;
+    private final AgentRunSnapshotQuery snapshots;
     private final Map<Long, LiveRun> live = new ConcurrentHashMap<>();
-    private final Map<Long, TopicMembers> groupMembers = new ConcurrentHashMap<>();
 
-    @Autowired
     public AgentStreamService(
         AgentRunMapper runs,
         AgentRunToolMapper toolRuns,
-        TopicService groups,
+        TopicService topics,
         RealtimeHub realtime,
         AgentMapper agents,
         WorkspaceMapper workspaces,
         ProjectAccessService access,
         AgentPlanService plans) {
-        this.runs = runs;
         this.toolRuns = toolRuns;
-        this.groups = groups;
+        this.topics = topics;
         this.realtime = realtime;
         this.agents = agents;
-        this.workspaces = workspaces;
-        this.access = access;
-        this.plans = plans;
+        this.snapshots = new AgentRunSnapshotQuery(runs, toolRuns, topics, agents, workspaces, access, plans);
     }
 
     /**
@@ -92,7 +82,7 @@ public class AgentStreamService {
             return new ChildSink(run);
         }
         AgentEntity agent = agents.selectById(run.getAgentId());
-        RunWorkspace initialWorkspace = resolveWorkspace(run.getWorkspaceId());
+        RunWorkspace initialWorkspace = snapshots.resolveWorkspace(run.getWorkspaceId());
         LiveRun state =
             live.computeIfAbsent(
                 run.getId(),
@@ -143,7 +133,7 @@ public class AgentStreamService {
             if (state.closed) {
                 return;
             }
-            applyPlan(state, plan);
+            state.planAdoption = PlanAdoption.of(plan);
             long revision = state.revision.incrementAndGet();
             emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
         }
@@ -178,17 +168,17 @@ public class AgentStreamService {
      */
     public List<AgentRunSnapshot> recentRuns(
         Long projectId, Long topicId, Long userId, int limit, boolean activeOnly) {
-        groups.requireTopicMember(projectId, topicId, userId);
-        List<AgentRunEntity> roots = runs.selectRecentRoots(projectId, topicId, activeOnly, limit);
-        if (roots == null || roots.isEmpty()) {
-            return List.of();
+        return snapshots.recentRuns(projectId, topicId, userId, limit, activeOnly, this::liveSnapshot);
+    }
+
+    private LiveSnapshot liveSnapshot(Long runId) {
+        LiveRun state = live.get(runId);
+        if (state == null) return null;
+        synchronized (state) {
+            return new LiveSnapshot(
+                state.status, state.round, state.revision.get(),
+                state.planAdoption, state.workspace, snapshotSteps(state));
         }
-        boolean isAdmin = access.isProjectAdmin(projectId, userId);
-        Map<Long, AgentEntity> agentsById = loadAgents(roots);
-        DbActiveContext dbContext = loadDbActiveContext(roots);
-        return roots.stream()
-            .map(root -> snapshot(root, userId, isAdmin, agentsById.get(root.getAgentId()), dbContext))
-            .toList();
     }
 
     private void beginRound(LiveRun state) {
@@ -294,16 +284,10 @@ public class AgentStreamService {
         }
     }
 
-    private void applyPlan(LiveRun state, AgentPlanResponse plan) {
-        PlanAdoption adoption = PlanAdoption.of(plan);
-        state.planAdopted = adoption.adopted();
-        state.currentPlanStep = adoption.currentStep();
-        state.planCompletedCount = adoption.completedCount();
-        state.planTotalCount = adoption.totalCount();
-    }
-
     private Map<String, Object> updatedPayload(LiveRun state, RunStatus status, long revision) {
         boolean active = isActive(status);
+        PlanAdoption adoption = active ? state.planAdoption : PlanAdoption.NONE;
+        List<ExecutionStep> steps = active ? snapshotSteps(state) : List.of();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("runId", state.run.getId().toString());
         payload.put("parentRunId", null);
@@ -325,173 +309,17 @@ public class AgentStreamService {
         payload.put("cachedTokens", orZero(state.run.getCachedTokens()));
         payload.put("cacheHitRate", cacheHitRate(state.run));
         payload.put("revision", revision);
-        payload.put("activity", active ? liveActivity(state, status) : null);
-        payload.put("planAdopted", active && state.planAdopted);
-        payload.put("currentPlanStep", active && state.planAdopted ? state.currentPlanStep : null);
-        payload.put("planCompletedCount", active && state.planAdopted ? state.planCompletedCount : 0);
-        payload.put("planTotalCount", active && state.planAdopted ? state.planTotalCount : 0);
+        payload.put("activity", activity(status, steps));
+        payload.put("planAdopted", adoption.adopted());
+        payload.put("currentPlanStep", adoption.currentStep());
+        payload.put("planCompletedCount", adoption.completedCount());
+        payload.put("planTotalCount", adoption.totalCount());
         payload.put("workspace", active ? workspaceMap(state.workspace) : null);
-        payload.put("steps", active ? stepMaps(snapshotSteps(state)) : List.of());
+        payload.put("steps", stepMaps(steps));
         payload.put("result", state.run.getResult());
         payload.put("createdAt", iso(state.run.getCreatedAt()));
         payload.put("finishedAt", iso(state.run.getFinishedAt()));
         return payload;
-    }
-
-    private AgentRunSnapshot snapshot(
-        AgentRunEntity run,
-        Long userId,
-        boolean isAdmin,
-        AgentEntity agent,
-        DbActiveContext dbContext) {
-        LiveRun state = live.get(run.getId());
-        RunStatus status = run.getStatus();
-        int round = 0;
-        long revision = 0L;
-        String agentName = agentName(agent, run.getAgentId());
-        String agentAvatarUrl = agentAvatar(agent);
-        String activity = null;
-        boolean planAdopted = false;
-        String currentPlanStep = null;
-        int planCompletedCount = 0;
-        int planTotalCount = 0;
-        RunWorkspace workspace = null;
-        List<ExecutionStep> steps = List.of();
-
-        if (state != null) {
-            synchronized (state) {
-                round = state.round;
-                revision = state.revision.get();
-                if (status == RunStatus.RUNNING && state.status == RunStatus.CANCELLING) {
-                    status = state.status;
-                }
-                if (isActive(status)) {
-                    activity = liveActivity(state, status);
-                    planAdopted = state.planAdopted;
-                    currentPlanStep = planAdopted ? state.currentPlanStep : null;
-                    planCompletedCount = planAdopted ? state.planCompletedCount : 0;
-                    planTotalCount = planAdopted ? state.planTotalCount : 0;
-                    workspace = state.workspace;
-                    steps = snapshotSteps(state);
-                }
-            }
-        } else if (isActive(status)) {
-            steps = dbContext.stepsFor(run);
-            activity = activity(status, steps);
-            workspace = dbContext.workspaceFor(run);
-            PlanAdoption adoption = dbContext.planAdoptionFor(run, plans);
-            planAdopted = adoption.adopted();
-            currentPlanStep = adoption.currentStep();
-            planCompletedCount = adoption.completedCount();
-            planTotalCount = adoption.totalCount();
-        }
-
-        boolean canCancel = isAdmin || (userId != null && userId.equals(run.getCreatedBy()));
-        return new AgentRunSnapshot(
-            run.getId().toString(),
-            null,
-            run.getId().toString(),
-            id(run.getProjectId()),
-            id(run.getTopicId()),
-            id(run.getAgentId()),
-            agentName,
-            agentAvatarUrl,
-            id(run.getTriggerMessageId()),
-            id(run.getCreatedBy()),
-            canCancel,
-            status.name(),
-            run.getFailureCode() == null ? null : run.getFailureCode().name(),
-            round,
-            rounds(run),
-            orZero(run.getPromptTokens()),
-            orZero(run.getCachedTokens()),
-            cacheHitRate(run),
-            revision,
-            activity,
-            planAdopted,
-            currentPlanStep,
-            planCompletedCount,
-            planTotalCount,
-            workspace,
-            steps,
-            run.getResult(),
-            iso(run.getCreatedAt()),
-            iso(run.getFinishedAt()));
-    }
-
-    private DbActiveContext loadDbActiveContext(List<AgentRunEntity> roots) {
-        List<AgentRunEntity> activeDbRoots =
-            roots.stream()
-                .filter(r -> isActive(r.getStatus()) && !live.containsKey(r.getId()))
-                .toList();
-        if (activeDbRoots.isEmpty()) {
-            return DbActiveContext.EMPTY;
-        }
-        List<Long> rootIds = activeDbRoots.stream().map(AgentRunEntity::getId).toList();
-        List<AgentRunEntity> children = runs.selectChildrenByParentIds(rootIds);
-        if (children == null) {
-            children = List.of();
-        }
-        Map<Long, List<AgentRunEntity>> childrenByRoot = new HashMap<>();
-        Map<Long, AgentRunEntity> runById = new HashMap<>();
-        for (AgentRunEntity root : activeDbRoots) {
-            runById.put(root.getId(), root);
-        }
-        for (AgentRunEntity child : children) {
-            runById.put(child.getId(), child);
-            childrenByRoot.computeIfAbsent(child.getParentRunId(), ignored -> new ArrayList<>()).add(child);
-        }
-        List<Long> allRunIds = new ArrayList<>(runById.keySet());
-        List<AgentRunToolEntity> toolRows = allRunIds.isEmpty() ? List.of() : toolRuns.byRunIds(allRunIds);
-        if (toolRows == null) {
-            toolRows = List.of();
-        }
-        Map<Long, List<AgentRunToolEntity>> toolsByRoot = new HashMap<>();
-        for (AgentRunToolEntity row : toolRows) {
-            AgentRunEntity owner = runById.get(row.getRunId());
-            if (owner == null) {
-                continue;
-            }
-            Long rootId = owner.getParentRunId() == null ? owner.getId() : owner.getParentRunId();
-            toolsByRoot.computeIfAbsent(rootId, ignored -> new ArrayList<>()).add(row);
-        }
-        Set<Long> workspaceIds = new HashSet<>();
-        for (AgentRunEntity run : runById.values()) {
-            if (run.getWorkspaceId() != null) {
-                workspaceIds.add(run.getWorkspaceId());
-            }
-        }
-        Map<Long, WorkspaceEntity> workspacesById = Map.of();
-        if (!workspaceIds.isEmpty()) {
-            List<WorkspaceEntity> loaded = workspaces.selectBatchIds(workspaceIds);
-            if (loaded != null) {
-                workspacesById =
-                    loaded.stream().collect(Collectors.toMap(WorkspaceEntity::getId, Function.identity()));
-            }
-        }
-        return new DbActiveContext(runById, childrenByRoot, toolsByRoot, workspacesById);
-    }
-
-    private Map<Long, AgentEntity> loadAgents(List<AgentRunEntity> roots) {
-        if (roots.isEmpty()) {
-            return Map.of();
-        }
-        Set<Long> ids = roots.stream().map(AgentRunEntity::getAgentId).filter(Objects::nonNull).collect(Collectors.toSet());
-        if (ids.isEmpty()) {
-            return Map.of();
-        }
-        List<AgentEntity> found = agents.selectBatchIds(ids);
-        if (found == null) {
-            return Map.of();
-        }
-        return found.stream().collect(Collectors.toMap(AgentEntity::getId, Function.identity()));
-    }
-
-    private RunWorkspace resolveWorkspace(Long workspaceId) {
-        if (workspaceId == null) {
-            return null;
-        }
-        return RunWorkspace.of(workspaces.selectById(workspaceId));
     }
 
     private void emit(LiveRun state, String type, Map<String, Object> payload) {
@@ -515,7 +343,7 @@ public class AgentStreamService {
 
     private void broadcast(AgentRunEntity run, String type, Map<String, Object> payload) {
         realtime.broadcastToUsers(
-            members(run.getTopicId()),
+            topicMembers(run.getTopicId()),
             RealtimeFrame.of(
                 type,
                 "project",
@@ -526,25 +354,13 @@ public class AgentStreamService {
                 payload));
     }
 
-    private Set<Long> members(Long topicId) {
-        long now = System.currentTimeMillis();
-        TopicMembers cached = groupMembers.get(topicId);
-        if (cached != null && now - cached.loadedAt() < MEMBER_CACHE_MS) {
-            return cached.userIds();
-        }
-        Set<Long> resolved;
+    private Set<Long> topicMembers(Long topicId) {
         try {
-            Set<Long> userIds = groups.memberUserIds(topicId);
-            resolved = userIds == null ? Set.of() : Set.copyOf(userIds);
-        } catch (RuntimeException failure) {
-            log.warn(
-                "agent run fan-out members unavailable, topicId={}: {}",
-                topicId,
-                failure.getMessage());
-            return cached == null ? Set.of() : cached.userIds();
+            return topics.memberUserIds(topicId);
+        } catch (DataAccessException failure) {
+            log.warn("agent run fan-out members unavailable, topicId={}", topicId, failure);
+            return Set.of();
         }
-        groupMembers.put(topicId, new TopicMembers(resolved, now));
-        return resolved;
     }
 
     private static List<ExecutionStep> snapshotSteps(LiveRun state) {
@@ -587,59 +403,6 @@ public class AgentStreamService {
         return map;
     }
 
-    private static String liveActivity(LiveRun state, RunStatus status) {
-        return activity(status, snapshotSteps(state));
-    }
-
-    private static String activity(RunStatus status, List<ExecutionStep> steps) {
-        if (status == RunStatus.CANCELLING) {
-            return "正在停止…";
-        }
-        if (status != RunStatus.RUNNING) {
-            return null;
-        }
-        String latestRunning = null;
-        for (ExecutionStep step : steps) {
-            if (step.status() == ExecutionStepStatus.RUNNING) {
-                latestRunning = step.summary();
-            }
-        }
-        return latestRunning != null ? latestRunning : "正在工作";
-    }
-
-    private static boolean isActive(RunStatus status) {
-        return status == RunStatus.RUNNING || status == RunStatus.CANCELLING;
-    }
-
-    private static String stepId(Long runId, String toolCallId) {
-        return runId + ":" + toolCallId;
-    }
-
-    private static String agentName(AgentEntity agent, Long agentId) {
-        if (agent != null && agent.getName() != null && !agent.getName().isBlank()) {
-            return agent.getName();
-        }
-        return agentId == null ? "Agent" : "Agent " + agentId;
-    }
-
-    private static String agentAvatar(AgentEntity agent) {
-        return agent == null ? null : agent.getAvatarUrl();
-    }
-
-    private static int rounds(AgentRunEntity run) {
-        return run.getRounds() == null ? 0 : run.getRounds();
-    }
-
-    private static long orZero(Long value) {
-        return value == null ? 0L : value;
-    }
-
-    private static double cacheHitRate(AgentRunEntity run) {
-        long prompt = orZero(run.getPromptTokens());
-        long cached = orZero(run.getCachedTokens());
-        return prompt > 0 ? (double) cached / prompt : 0.0;
-    }
-
     private static String toolName(String name) {
         return name != null && name.length() > TOOL_NAME_LIMIT
             ? name.substring(0, TOOL_NAME_LIMIT)
@@ -660,114 +423,7 @@ public class AgentStreamService {
             : text.substring(0, TOOL_TEXT_LIMIT) + "…";
     }
 
-    private static String id(Long value) {
-        return value == null ? null : value.toString();
-    }
-
-    private static String iso(LocalDateTime value) {
-        return value == null ? null : value.toInstant(ZoneOffset.UTC).toString();
-    }
-
     private record PendingFrame(String type, Map<String, Object> payload) {
-    }
-
-    private record TopicMembers(Set<Long> userIds, long loadedAt) {
-    }
-
-    private record PlanAdoption(
-        boolean adopted, String currentStep, int completedCount, int totalCount) {
-        private static final PlanAdoption NONE = new PlanAdoption(false, null, 0, 0);
-
-        static PlanAdoption of(AgentPlanResponse plan) {
-            if (plan.steps().isEmpty()) return NONE;
-            String currentStep = plan.steps().stream()
-                .filter(s -> s.status() == PlanStepStatus.IN_PROGRESS)
-                .map(PlanStep::content)
-                .findFirst()
-                .orElse(null);
-            return new PlanAdoption(true, currentStep, plan.completedCount(), plan.totalCount());
-        }
-    }
-
-    private static final class DbActiveContext {
-        private static final DbActiveContext EMPTY =
-            new DbActiveContext(Map.of(), Map.of(), Map.of(), Map.of());
-
-        private final Map<Long, AgentRunEntity> runById;
-        private final Map<Long, List<AgentRunEntity>> childrenByRoot;
-        private final Map<Long, List<AgentRunToolEntity>> toolsByRoot;
-        private final Map<Long, WorkspaceEntity> workspacesById;
-
-        DbActiveContext(
-            Map<Long, AgentRunEntity> runById,
-            Map<Long, List<AgentRunEntity>> childrenByRoot,
-            Map<Long, List<AgentRunToolEntity>> toolsByRoot,
-            Map<Long, WorkspaceEntity> workspacesById) {
-            this.runById = runById;
-            this.childrenByRoot = childrenByRoot;
-            this.toolsByRoot = toolsByRoot;
-            this.workspacesById = workspacesById;
-        }
-
-        List<ExecutionStep> stepsFor(AgentRunEntity root) {
-            List<AgentRunToolEntity> rows = toolsByRoot.get(root.getId());
-            if (rows == null || rows.isEmpty()) {
-                return List.of();
-            }
-            List<ExecutionStep> steps = new ArrayList<>(rows.size());
-            int seq = 1;
-            for (AgentRunToolEntity row : rows) {
-                AgentRunEntity owner = runById.getOrDefault(row.getRunId(), root);
-                steps.add(
-                    new ExecutionStep(
-                        stepId(row.getRunId(), row.getToolCallId()),
-                        seq++,
-                        ToolStepSummary.summary(row.getTool(), row.getInput()),
-                        ToolStepSummary.stepStatus(row.getState(), owner.getStatus()),
-                        !root.getId().equals(row.getRunId()),
-                        iso(row.getStartedAt()),
-                        iso(row.getFinishedAt())));
-            }
-            return steps;
-        }
-
-        RunWorkspace workspaceFor(AgentRunEntity root) {
-            Long workspaceId = root.getWorkspaceId();
-            if (workspaceId == null) {
-                List<AgentRunEntity> children = childrenByRoot.getOrDefault(root.getId(), List.of());
-                for (int i = children.size() - 1; i >= 0; i--) {
-                    if (children.get(i).getWorkspaceId() != null) {
-                        workspaceId = children.get(i).getWorkspaceId();
-                        break;
-                    }
-                }
-            }
-            if (workspaceId == null) {
-                return null;
-            }
-            WorkspaceEntity entity = workspacesById.get(workspaceId);
-            if (entity != null) {
-                return RunWorkspace.of(entity);
-            }
-            return new RunWorkspace(workspaceId.toString(), "工作区 #" + workspaceId);
-        }
-
-        PlanAdoption planAdoptionFor(AgentRunEntity root, AgentPlanService planService) {
-            List<AgentRunToolEntity> rows = toolsByRoot.get(root.getId());
-            boolean updatedInRun =
-                rows != null
-                    && rows.stream()
-                        .anyMatch(
-                            r ->
-                                root.getId().equals(r.getRunId())
-                                    && "update_plan".equals(r.getTool())
-                                    && "ok".equalsIgnoreCase(r.getState()));
-            if (!updatedInRun) {
-                return PlanAdoption.NONE;
-            }
-            return PlanAdoption.of(
-                planService.currentPlan(root.getProjectId(), root.getTopicId(), root.getAgentId()));
-        }
     }
 
     private static final class MutableStep {
@@ -817,10 +473,7 @@ public class AgentStreamService {
         private int nextStepSequence = 1;
         private RunStatus status;
         private RunWorkspace workspace;
-        private boolean planAdopted;
-        private String currentPlanStep;
-        private int planCompletedCount;
-        private int planTotalCount;
+        private PlanAdoption planAdoption = PlanAdoption.NONE;
         private volatile int round;
         private volatile boolean closed;
 

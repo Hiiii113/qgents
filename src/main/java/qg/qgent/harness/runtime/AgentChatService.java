@@ -30,13 +30,12 @@ import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.model.ModelMessage;
+import qg.qgent.harness.runtime.MentionQueue.PendingMention;
+import qg.qgent.harness.runtime.MentionQueue.TopicAgent;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.harness.tool.ReadAgentPlanTool;
-import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolCallback;
-import qg.qgent.harness.tool.ToolOutput;
-import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.harness.tool.UpdatePlanTool;
 import qg.qgent.mcp.tool.McpToolCallbacks;
@@ -57,11 +56,7 @@ import qg.qgent.workspace.service.WorkspaceService;
 import qg.qgent.workspace.tool.WorkspaceTools;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Starts the run of one project Agent and coordinates its temporary, one-level child conversations.
@@ -69,14 +64,6 @@ import java.util.concurrent.atomic.AtomicReference;
 @Service
 public class AgentChatService {
     private static final Logger log = LoggerFactory.getLogger(AgentChatService.class);
-    private static final Set<String> CHILD_CONTROL_TOOLS =
-        Set.of(
-            "start_subagent",
-            "wait_subagent",
-            "get_subagent_result",
-            "message_subagent",
-            "stop_subagent",
-            "cancel_agent");
     // 审批工具只在真实发送者是项目管理员时挂载；子 Agent 不挂载任何申请审批工具。
     private static final Set<String> ADMIN_APPLICATION_TOOLS =
         Set.of(
@@ -99,7 +86,7 @@ public class AgentChatService {
     private final SandboxFiles files;
     private final AttachmentService attachments;
     private final ProjectMemoryService memories;
-    private final TopicMemoryService groupMemory;
+    private final TopicMemoryService topicMemory;
     private final AgentMemoryService agentMemories;
     private final AgentService agents;
     private final AgentApplicationService agentApplications;
@@ -109,33 +96,7 @@ public class AgentChatService {
     private final int maxSubagents;
     private final HarnessMetrics metrics;
     private final AgentPlanService plans;
-    private final Map<TopicAgent, MentionSlot> mentionSlots = new ConcurrentHashMap<>();
-    private final AtomicLong mentionArrivalSeq = new AtomicLong();
-
-    private record TopicAgent(Long topicId, Long agentId) {}
-
-    private enum SlotState {
-        RUNNING,
-        FINISHING
-    }
-
-    private record PendingMention(
-        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder) {
-        private static final Comparator<PendingMention> ORDER =
-            Comparator.comparing(
-                    (PendingMention m) -> m.event().sequenceNo(),
-                    Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparingLong(PendingMention::arrivalOrder);
-    }
-
-    private static final class MentionSlot {
-        private SlotState state = SlotState.RUNNING;
-        private final Set<Long> seenMessageIds = new HashSet<>();
-        private final PriorityQueue<PendingMention> inRunQueue =
-            new PriorityQueue<>(PendingMention.ORDER);
-        private final PriorityQueue<PendingMention> nextRunQueue =
-            new PriorityQueue<>(PendingMention.ORDER);
-    }
+    private final MentionQueue mentions = new MentionQueue();
 
     @Autowired
     public AgentChatService(
@@ -155,7 +116,7 @@ public class AgentChatService {
         SandboxFiles files,
         AttachmentService attachments,
         ProjectMemoryService memories,
-        TopicMemoryService groupMemory,
+        TopicMemoryService topicMemory,
         AgentMemoryService agentMemories,
         AgentService agents,
         AgentApplicationService agentApplications,
@@ -182,7 +143,7 @@ public class AgentChatService {
         this.files = files;
         this.attachments = attachments;
         this.memories = memories;
-        this.groupMemory = groupMemory;
+        this.topicMemory = topicMemory;
         this.agentMemories = agentMemories;
         this.agents = agents;
         this.agentApplications = agentApplications;
@@ -209,63 +170,20 @@ public class AgentChatService {
      * 仅首个占槽的调用返回可执行任务，其余同键消息直接入队由当前运行消费。
      */
     public Runnable admitMention(MessageSentEvent event, Long agentId, String instruction) {
-        TopicAgent key = new TopicAgent(event.topicId(), agentId);
-        PendingMention incoming =
-            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
-        if (!claimOrEnqueue(key, incoming)) {
-            return null;
-        }
-        return () -> runClaimed(key, incoming);
+        return mentions.admit(event, agentId, instruction, this::replyToClaimedMention);
     }
 
-    private void runClaimed(TopicAgent key, PendingMention incoming) {
-        PendingMention current = incoming;
-        RuntimeException firstFailure = null;
-        try {
-            while (current != null) {
-                try {
-                    Long triggerSenderId =
-                        current.event().senderId() != null
-                            ? current.event().senderId()
-                            : (current.event().isAgentSender() ? null : current.event().actor());
-                    reply(
-                        new TaskRun(
-                            current.agentId(),
-                            current.event().projectId(),
-                            current.event().topicId(),
-                            current.event().actor(),
-                            current.event().messageId(),
-                            false,
-                            current.event().isAgentSender(),
-                            triggerSenderId,
-                            current.event().sequenceNo()),
-                        current.instruction(),
-                        key);
-                } catch (RuntimeException exception) {
-                    log.error(
-                        "topic agent run failed, topicId={}, agentId={}, messageId={}",
-                        current.event().topicId(),
-                        current.agentId(),
-                        current.event().messageId(),
-                        exception);
-                    if (firstFailure == null) {
-                        firstFailure = exception;
-                    } else {
-                        firstFailure.addSuppressed(exception);
-                    }
-                    enterFinishing(key);
-                    settleInRunQueue(key, false);
-                }
-                current = nextRunOrRelease(key);
-            }
-        } finally {
-            if (current != null) {
-                mentionSlots.remove(key);
-            }
-        }
-        if (firstFailure != null) {
-            throw firstFailure;
-        }
+    private void replyToClaimedMention(PendingMention mention, TopicAgent key) {
+        MessageSentEvent event = mention.event();
+        Long triggerSenderId = event.senderId() != null
+            ? event.senderId()
+            : (event.isAgentSender() ? null : event.actor());
+        reply(
+            new TaskRun(
+                mention.agentId(), event.projectId(), event.topicId(), event.actor(),
+                event.messageId(), false, event.isAgentSender(), triggerSenderId, event.sequenceNo()),
+            mention.instruction(),
+            key);
     }
 
     /**
@@ -400,7 +318,7 @@ public class AgentChatService {
             ChildRuns.Execution execution = new ChildRuns.Execution(root, conversation, null);
             ConversationTools tools = conversationTools(work, execution, true);
             AgentLoop.UpdateSource updateSource =
-                slotKey == null ? children.updates() : combinedUpdates(children.updates(), slotKey);
+                slotKey == null ? children.updates() : mentions.combinedUpdates(children.updates(), slotKey);
             AgentLoop.Result result =
                 loop.run(
                     root.getId(),
@@ -425,9 +343,9 @@ public class AgentChatService {
                 root.addMetrics(failure.snapshot().metrics(), loop.modelName());
             }
         } finally {
-            if (slotKey != null) enterFinishing(slotKey);
+            if (slotKey != null) mentions.enterFinishing(slotKey);
             RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
-            if (slotKey != null) settleInRunQueue(slotKey, finalStatus == RunStatus.CANCELLED);
+            if (slotKey != null) mentions.settleInRunQueue(slotKey, finalStatus == RunStatus.CANCELLED);
             metrics.runFinished(
                 true,
                 finalStatus,
@@ -520,169 +438,6 @@ public class AgentChatService {
             task.triggerSequenceNo());
     }
 
-    private boolean claimOrEnqueue(TopicAgent key, PendingMention mention) {
-        AtomicBoolean claimed = new AtomicBoolean();
-        mentionSlots.compute(
-            key,
-            (ignored, current) -> {
-                if (current == null) {
-                    MentionSlot slot = new MentionSlot();
-                    if (mention.event().messageId() != null) {
-                        slot.seenMessageIds.add(mention.event().messageId());
-                    }
-                    claimed.set(true);
-                    return slot;
-                }
-                if (mention.event().messageId() != null
-                    && !current.seenMessageIds.add(mention.event().messageId())) {
-                    return current;
-                }
-                if (current.state == SlotState.RUNNING) {
-                    current.inRunQueue.add(mention);
-                } else {
-                    current.nextRunQueue.add(mention);
-                }
-                return current;
-            });
-        return claimed.get();
-    }
-
-    private AgentLoop.UpdateSource combinedUpdates(
-        AgentLoop.UpdateSource childUpdates, TopicAgent slotKey) {
-        return new AgentLoop.UpdateSource() {
-            @Override
-            public List<ModelMessage> drain() {
-                List<ModelMessage> combined = new ArrayList<>(childUpdates.drain());
-                combined.addAll(drainInRunMentions(slotKey));
-                return combined;
-            }
-
-            @Override
-            public List<ModelMessage> awaitNext() {
-                return childUpdates.awaitNext();
-            }
-
-            @Override
-            public List<ModelMessage> tryFinishOrDrain() {
-                List<ModelMessage> childMessages = childUpdates.drain();
-                if (!childMessages.isEmpty()) {
-                    List<ModelMessage> combined = new ArrayList<>(childMessages);
-                    combined.addAll(drainInRunMentions(slotKey));
-                    return combined;
-                }
-                return tryFinishOrDrainMentions(slotKey);
-            }
-        };
-    }
-
-    private List<ModelMessage> drainInRunMentions(TopicAgent key) {
-        List<PendingMention> drained = new ArrayList<>();
-        mentionSlots.computeIfPresent(
-            key,
-            (ignored, slot) -> {
-                while (!slot.inRunQueue.isEmpty()) {
-                    drained.add(slot.inRunQueue.poll());
-                }
-                return slot;
-            });
-        return formatAppendedMentions(drained);
-    }
-
-    private List<ModelMessage> tryFinishOrDrainMentions(TopicAgent key) {
-        List<PendingMention> drained = new ArrayList<>();
-        mentionSlots.computeIfPresent(
-            key,
-            (ignored, slot) -> {
-                if (slot.state != SlotState.RUNNING) return slot;
-                if (!slot.inRunQueue.isEmpty()) {
-                    while (!slot.inRunQueue.isEmpty()) {
-                        drained.add(slot.inRunQueue.poll());
-                    }
-                    return slot;
-                }
-                slot.state = SlotState.FINISHING;
-                return slot;
-            });
-        return formatAppendedMentions(drained);
-    }
-
-    private void enterFinishing(TopicAgent key) {
-        mentionSlots.computeIfPresent(
-            key,
-            (ignored, slot) -> {
-                if (slot.state == SlotState.RUNNING) {
-                    slot.state = SlotState.FINISHING;
-                }
-                return slot;
-            });
-    }
-
-    /**
-     * 正常结束时把收尾前尚未消费的 inRunQueue 转入 nextRunQueue，确保并发到达的提及不丢失；
-     * 主动取消时直接丢弃属于本次被停止运行的待消费追加，避免停止后立刻重启。
-     */
-    private void settleInRunQueue(TopicAgent key, boolean cancelled) {
-        mentionSlots.computeIfPresent(
-            key,
-            (ignored, slot) -> {
-                if (cancelled) {
-                    slot.inRunQueue.clear();
-                } else {
-                    while (!slot.inRunQueue.isEmpty()) {
-                        slot.nextRunQueue.add(slot.inRunQueue.poll());
-                    }
-                }
-                return slot;
-            });
-    }
-
-    private PendingMention nextRunOrRelease(TopicAgent key) {
-        AtomicReference<PendingMention> next = new AtomicReference<>();
-        mentionSlots.computeIfPresent(
-            key,
-            (ignored, slot) -> {
-                if (slot.nextRunQueue.isEmpty()) {
-                    return null;
-                }
-                PendingMention first = slot.nextRunQueue.poll();
-                while (!slot.nextRunQueue.isEmpty()) {
-                    slot.inRunQueue.add(slot.nextRunQueue.poll());
-                }
-                slot.state = SlotState.RUNNING;
-                next.set(first);
-                return slot;
-            });
-        return next.get();
-    }
-
-    private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {
-        if (mentions.isEmpty()) return List.of();
-        StringBuilder text =
-            new StringBuilder(
-                "<appended_mentions source=\"topic_mention\">\n"
-                    + "New @ mentions received during this run (in send order):\n");
-        for (PendingMention mention : mentions) {
-            if (mention.event().sequenceNo() != null) {
-                text.append('[').append(mention.event().sequenceNo()).append("] ");
-            }
-            text.append(mentionSenderLabel(mention.event()));
-            if (mention.event().messageId() != null) {
-                text.append(" (message ID ").append(mention.event().messageId()).append(')');
-            }
-            text.append(": ").append(mention.instruction()).append('\n');
-        }
-        text.append("</appended_mentions>");
-        return List.of(new ModelMessage.UserMessage(text.toString()));
-    }
-
-    private String mentionSenderLabel(MessageSentEvent event) {
-        if (event.isAgentSender()) {
-            return event.senderId() == null ? "AGENT" : "AGENT " + event.senderId();
-        }
-        Long userId = event.senderId() != null ? event.senderId() : event.actor();
-        return userId == null ? "USER" : "USER " + userId;
-    }
-
     private String answer(AgentRunEntity root) {
         return root.getResult() == null ? "Agent 本次运行未返回文本" : root.getResult();
     }
@@ -692,37 +447,11 @@ public class AgentChatService {
         return "Agent 执行失败：" + (message == null || message.isBlank() ? "请稍后重试" : message);
     }
 
-    private Long requiredId(String value) {
-        try {
-            return Long.valueOf(value == null ? "" : value);
-        } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("Invalid ID");
-        }
-    }
-
-    private int bounded(Integer value, int fallback, int min, int max) {
-        int result = value == null ? fallback : value;
-        if (result < min || result > max)
-            throw new IllegalArgumentException("Argument out of range: " + min + "-" + max);
-        return result;
-    }
-
     /**
      * Per-run tools keep workspace selection, directory and delegation capability local to that conversation.
      */
-    public class ConversationTools {
+    private class ConversationTools {
         private final WorkContext work;
-        private final ChildRuns.Execution execution;
-        private final boolean canDelegate;
-        private final ActivateSkillTool skills;
-        private final ChatHistorySearchTool history;
-        private final ReadAttachmentTool attachmentTools;
-        private final MemoryTools memory;
-        private final AgentApplicationTools applicationTools;
-        private final GitHubTools githubTools;
-        private final CodingTools codingTools;
-        private final WorkspaceTools workspaceTools;
-        private final WorkSession session;
         private final List<ToolCallback> baseTools;
         private List<ToolCallback> availableTools;
         private long mcpEpoch;
@@ -730,31 +459,29 @@ public class AgentChatService {
         private ConversationTools(
             WorkContext work, ChildRuns.Execution execution, boolean canDelegate) {
             this.work = work;
-            this.execution = execution;
-            this.canDelegate = canDelegate;
-            this.skills =
+            ActivateSkillTool skillTool =
                 new ActivateSkillTool(
-                    AgentChatService.this.skills,
+                    skills,
                     work.actorId,
                     work.projectId);
-            this.history =
+            ChatHistorySearchTool historyTool =
                 new ChatHistorySearchTool(
-                    AgentChatService.this.history,
+                    history,
                     work.actorId,
                     work.projectId,
                     work.topicId);
-            this.attachmentTools =
+            ReadAttachmentTool attachmentTools =
                 new ReadAttachmentTool(
-                    AgentChatService.this.attachments,
+                    attachments,
                     work.actorId,
                     work.projectId,
                     execution.conversation::stageImage);
-            this.memory = new MemoryTools(
-                memories, groupMemory, agentMemories,
+            MemoryTools memory = new MemoryTools(
+                memories, topicMemory, agentMemories,
                 work.actorId, work.projectId, work.direct ? null : work.topicId,
                 work.agentId, canDelegate && !work.direct);
             // 申请只装配给主 Agent：子 Agent 不能替用户提交申请；审批工具再按真实发送者的管理员身份过滤。
-            this.applicationTools =
+            AgentApplicationTools applicationTools =
                 canDelegate
                     ? new AgentApplicationTools(
                     agentApplications, work.actorId, work.projectId)
@@ -785,7 +512,7 @@ public class AgentChatService {
                 !work.direct
                     ? new ReadAgentPlanTool(plans, work.projectId, work.topicId)
                     : null;
-            this.session =
+            WorkSession session =
                 new WorkspaceSession(
                     work,
                     execution,
@@ -793,8 +520,8 @@ public class AgentChatService {
                     sessions,
                     runService,
                     workspace -> streams.workspaceChanged(work.rootRunId, workspace));
-            this.githubTools = github.tools(work.actorId, work.projectId, session);
-            this.workspaceTools =
+            GitHubTools githubTools = github.tools(work.actorId, work.projectId, session);
+            WorkspaceTools workspaceTools =
                 new WorkspaceTools(
                     work.actorId,
                     work.projectId,
@@ -803,12 +530,15 @@ public class AgentChatService {
                     repositories,
                     workspaceCommands,
                     session);
-            this.codingTools = new CodingTools(session, files);
+            CodingTools codingTools = new CodingTools(session, files);
             ToolRegistry registry = new ToolRegistry(json);
+            if (canDelegate) {
+                registry.register(
+                    new SubagentTools(work, execution, session, workspaces, briefing, loop, runService));
+            }
             registry.register(
-                this,
-                skills,
-                history,
+                skillTool,
+                historyTool,
                 attachmentTools,
                 memory,
                 workspaceTools,
@@ -823,8 +553,6 @@ public class AgentChatService {
             if (!work.projectAdmin)
                 available.removeIf(
                     callback -> ADMIN_APPLICATION_TOOLS.contains(callback.name()));
-            if (!canDelegate)
-                available.removeIf(callback -> CHILD_CONTROL_TOOLS.contains(callback.name()));
             this.baseTools = List.copyOf(available);
             this.mcpEpoch = mcp.catalogEpoch();
             List<ToolCallback> initial = new ArrayList<>(baseTools);
@@ -841,111 +569,6 @@ public class AgentChatService {
                 mcpEpoch = epoch;
             }
             return availableTools;
-        }
-
-        @Tool(
-            name = "start_subagent",
-            description =
-                "Start an independent background subagent and return its runId immediately. "
-                    + "Root Agent only; provide clear scope, context, and expected outcome.")
-        public ToolOutput startSubagent(
-            @ToolParam(description = "Subtask instruction and required context") String instruction,
-            @ToolParam(
-                description = "Optional initial workspaceId; inherits current selection if omitted",
-                required = false)
-            String workspaceId) {
-            if (!canDelegate) {
-                return ToolOutput.error("DELEGATION_NOT_ALLOWED", "Subagents cannot delegate further");
-            }
-            if (instruction == null || instruction.isBlank()) {
-                return ToolOutput.error("INVALID_ARGUMENT", "instruction must not be blank");
-            }
-            Long selected =
-                workspaceId == null || workspaceId.isBlank()
-                    ? session.workspaceId()
-                    : workspaces
-                    .require(work.projectId, requiredId(workspaceId))
-                    .getId();
-            return work.children.start(
-                execution.run,
-                instruction,
-                selected,
-                text ->
-                    loop.conversation(
-                        briefing.systemPrompt(
-                            work.agent,
-                            work.actorId,
-                            work.projectId,
-                            Scope.CHILD,
-                            work.direct,
-                            false),
-                        List.of(
-                            new ModelMessage.UserMessage(
-                                briefing.userMessage(
-                                    new BriefingService.UserBriefingRequest(
-                                        work.actorId,
-                                        work.projectId,
-                                        work.topicId,
-                                        work.agentId,
-                                        Scope.CHILD,
-                                        work.direct,
-                                        null,
-                                        loop.modelName(),
-                                        selected,
-                                        BriefingService.TaskSource.subagent(work.agentId),
-                                        text))))));
-        }
-
-        @Tool(
-            name = "wait_subagent",
-            description =
-                "Wait up to 30 seconds for a subagent; returns current status on timeout so you can wait again.")
-        public ToolOutput waitSubagent(
-            @ToolParam(description = "Subagent runId from start_subagent") String runId,
-            @ToolParam(description = "Wait seconds (0-30, default 10)", required = false)
-                Integer waitSeconds) {
-            return work.children.waitFor(runId, bounded(waitSeconds, 10, 0, 30));
-        }
-
-        @Tool(
-            name = "get_subagent_result",
-            description = "Read a subagent's current status and latest result without waiting.")
-        public ToolOutput getSubagentResult(
-            @ToolParam(description = "Subagent runId") String runId) {
-            return work.children.status(runId, false);
-        }
-
-        @Tool(
-            name = "message_subagent",
-            description =
-                "Send additional instructions to a subagent; queues into the active turn if busy, "
-                    + "or resumes the prior conversation and tool context if finished.")
-        public ToolOutput messageSubagent(
-            @ToolParam(description = "Subagent runId") String runId,
-            @ToolParam(description = "Follow-up instruction or context") String message) {
-            return work.children.handoff(runId, message);
-        }
-
-        @Tool(
-            name = "stop_subagent",
-            description = "Stop a specific subagent without cancelling the root run or sibling subagents.")
-        public ToolOutput stopSubagent(@ToolParam(description = "Subagent runId") String runId) {
-            return work.children.stop(runId);
-        }
-
-        @Tool(
-            name = "cancel_agent",
-            description =
-                "Cancel the root run started by a user message; cancellation propagates to its subagents.")
-        public ToolOutput cancelAgent(
-            @ToolParam(description = "Trigger user messageId") String messageId) {
-            int cancelled =
-                runService.cancel(
-                    work.actorId,
-                    work.projectId,
-                    work.topicId,
-                    requiredId(messageId));
-            return ToolOutput.ok("Cancelled " + cancelled + " run(s).");
         }
     }
 }
