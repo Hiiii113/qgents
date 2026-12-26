@@ -756,6 +756,38 @@ class MessageServiceTest {
         verifyNoMoreInteractions(publisher);
     }
 
+    @Test
+    void notificationPreviewAndAgentInstructionUseDifferentTextRules() {
+        MessageService service =
+                new MessageService(
+                        mock(MessageMapper.class),
+                        mock(TopicMapper.class),
+                        mock(DirectConversationMapper.class),
+                        mock(UserMapper.class),
+                        mock(TopicService.class),
+                        new ObjectMapper(),
+                        mock(EventService.class),
+                        mock(NotificationService.class),
+                        mock(MessageViews.class),
+                        mock(ApplicationEventPublisher.class));
+        String preview = "a".repeat(60);
+        MessageEntity message = message(TestIds.next(), 1L, preview + "remaining text");
+
+        assertThat(service.extractTextPreview(message)).isEqualTo(preview + "…");
+        assertThat(service.agentInstruction(message)).isEqualTo(preview + "remaining text");
+
+        String attachment = "{\"attachmentId\":\"42\"}";
+        message.setContent(attachment);
+        assertThat(service.extractTextPreview(message)).isEmpty();
+        assertThat(service.agentInstruction(message)).isEqualTo(attachment);
+
+        message.setContent("{");
+        assertThat(service.extractTextPreview(message)).isEmpty();
+        assertThatThrownBy(() -> service.agentInstruction(message))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("消息内容解析失败");
+    }
+
     private MessageEntity message(Long topicId, long sequence, String text) {
         MessageEntity entity = new MessageEntity();
         entity.setId(TestIds.next());
