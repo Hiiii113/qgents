@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.harness.model.ModelMessage;
 
@@ -28,7 +29,7 @@ final class MentionQueue {
     }
 
     record PendingMention(
-        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder) {
+        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder, boolean reviewCommand) {
         private static final Comparator<PendingMention> ORDER =
             Comparator.comparing(
                     (PendingMention m) -> m.event().sequenceNo(),
@@ -38,11 +39,16 @@ final class MentionQueue {
 
     private static final class MentionSlot {
         private SlotState state = SlotState.RUNNING;
+        private PendingMention trigger;
         private final Set<Long> seenMessageIds = new HashSet<>();
         private final PriorityQueue<PendingMention> inRunQueue =
             new PriorityQueue<>(PendingMention.ORDER);
         private final PriorityQueue<PendingMention> nextRunQueue =
             new PriorityQueue<>(PendingMention.ORDER);
+
+        private MentionSlot(PendingMention trigger) {
+            this.trigger = trigger;
+        }
     }
 
     Runnable admit(
@@ -50,7 +56,8 @@ final class MentionQueue {
         BiConsumer<PendingMention, TopicAgent> reply) {
         TopicAgent key = new TopicAgent(event.topicId(), agentId);
         PendingMention incoming =
-            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
+            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet(),
+                !event.isAgentSender() && AgentApplicationService.isReviewCommand(instruction));
         if (!claimOrEnqueue(key, incoming)) {
             return null;
         }
@@ -98,7 +105,7 @@ final class MentionQueue {
             key,
             (ignored, current) -> {
                 if (current == null) {
-                    MentionSlot slot = new MentionSlot();
+                    MentionSlot slot = new MentionSlot(mention);
                     if (mention.event().messageId() != null) {
                         slot.seenMessageIds.add(mention.event().messageId());
                     }
@@ -109,7 +116,10 @@ final class MentionQueue {
                     && !current.seenMessageIds.add(mention.event().messageId())) {
                     return current;
                 }
-                if (current.state == SlotState.RUNNING) {
+                if (current.state == SlotState.RUNNING
+                    && canBatch(current.trigger, mention)
+                    && (current.nextRunQueue.isEmpty()
+                        || PendingMention.ORDER.compare(mention, current.nextRunQueue.peek()) < 0)) {
                     current.inRunQueue.add(mention);
                 } else {
                     current.nextRunQueue.add(mention);
@@ -152,9 +162,7 @@ final class MentionQueue {
         mentionSlots.computeIfPresent(
             key,
             (ignored, slot) -> {
-                while (!slot.inRunQueue.isEmpty()) {
-                    drained.add(slot.inRunQueue.poll());
-                }
+                drainCurrentBatch(slot, drained);
                 return slot;
             });
         return formatAppendedMentions(drained);
@@ -166,12 +174,8 @@ final class MentionQueue {
             key,
             (ignored, slot) -> {
                 if (slot.state != SlotState.RUNNING) return slot;
-                if (!slot.inRunQueue.isEmpty()) {
-                    while (!slot.inRunQueue.isEmpty()) {
-                        drained.add(slot.inRunQueue.poll());
-                    }
-                    return slot;
-                }
+                drainCurrentBatch(slot, drained);
+                if (!drained.isEmpty()) return slot;
                 slot.state = SlotState.FINISHING;
                 return slot;
             });
@@ -217,7 +221,9 @@ final class MentionQueue {
                     return null;
                 }
                 PendingMention first = slot.nextRunQueue.poll();
-                while (!slot.nextRunQueue.isEmpty()) {
+                slot.trigger = first;
+                while (!slot.nextRunQueue.isEmpty()
+                    && canBatch(slot.trigger, slot.nextRunQueue.peek())) {
                     slot.inRunQueue.add(slot.nextRunQueue.poll());
                 }
                 slot.state = SlotState.RUNNING;
@@ -225,6 +231,25 @@ final class MentionQueue {
                 return slot;
             });
         return next.get();
+    }
+
+    private static void drainCurrentBatch(MentionSlot slot, List<PendingMention> drained) {
+        while (!slot.inRunQueue.isEmpty()
+            && (slot.nextRunQueue.isEmpty()
+                || PendingMention.ORDER.compare(slot.inRunQueue.peek(), slot.nextRunQueue.peek()) < 0)) {
+            drained.add(slot.inRunQueue.poll());
+        }
+        while (!slot.inRunQueue.isEmpty()) {
+            slot.nextRunQueue.add(slot.inRunQueue.poll());
+        }
+    }
+
+    private static boolean canBatch(PendingMention first, PendingMention next) {
+        // 审批确认必须作为独立触发消息，不能出现在模型收到的追加上下文里。
+        return !first.reviewCommand() && !next.reviewCommand()
+            && Objects.equals(first.event().actor(), next.event().actor())
+            && Objects.equals(first.event().senderType(), next.event().senderType())
+            && Objects.equals(first.event().senderId(), next.event().senderId());
     }
 
     private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {

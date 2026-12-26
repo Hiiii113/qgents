@@ -118,6 +118,8 @@ class ProjectServiceTest {
         admin.setRole("PROJECT_ADMIN");
         when(projectMembers.selectMemberView(projectId, target)).thenReturn(admin);
 
+        when(projectMembers.countAdmins(projectId)).thenReturn(2L);
+
         var demoted = service.updateMember(actor, projectId, target, updateRole("PROJECT_MEMBER"));
         var removed = service.removeMember(actor, projectId, target);
 
@@ -128,13 +130,15 @@ class ProjectServiceTest {
     }
 
     @Test
-    void projectAdminCanDemoteOwnRole() {
+    void projectAdminCanDemoteOwnRoleWhenAnotherAdminRemains() {
         Long actor = TestIds.next(), projectId = TestIds.next();
         lockProject(projectId);
         var admin = new ProjectMemberView();
         admin.setUserId(actor);
         admin.setRole("PROJECT_ADMIN");
         when(projectMembers.selectMemberView(projectId, actor)).thenReturn(admin);
+
+        when(projectMembers.countAdmins(projectId)).thenReturn(2L);
 
         var demoted = service.updateMember(actor, projectId, actor, updateRole("PROJECT_MEMBER"));
 

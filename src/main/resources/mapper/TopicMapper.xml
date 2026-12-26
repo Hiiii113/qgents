@@ -18,8 +18,15 @@
         LIMIT #{limit}
     </select>
 
-    <select id="selectUserIds" resultType="long">
-        SELECT user_id FROM topic_users WHERE topic_id = #{topicId}
+    <select id="selectVisibleUserIds" resultType="long">
+        SELECT pm.user_id
+        FROM topics t
+        JOIN projects p ON p.id = t.project_id AND p.status = 'ACTIVE'
+        JOIN project_members pm ON pm.project_id = t.project_id
+        WHERE t.id = #{topicId}
+          AND (t.default_topic = 1 OR EXISTS (
+              SELECT 1 FROM topic_users tu WHERE tu.topic_id = t.id AND tu.user_id = pm.user_id
+          ))
     </select>
 
     <select id="listVisibleByProject" resultType="qg.qgent.chat.entity.TopicEntity">

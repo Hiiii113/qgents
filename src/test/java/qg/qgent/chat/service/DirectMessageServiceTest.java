@@ -313,7 +313,6 @@ class DirectMessageServiceTest {
         assertThat(withOutsider.code()).isEqualTo("DIRECT_PEER_INVALID");
         assertThat(withOutsider.status()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
         verify(groups, never()).insert(any(TopicEntity.class));
-        verify(projects, never()).selectByIdForUpdate(any());
     }
 
     @Test

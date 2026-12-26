@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import qg.qgent.agent.dto.AgentApplicationRequest;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
+import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
@@ -30,8 +31,10 @@ class AgentApplicationServiceTest {
     private final AgentMapper agents = mock(AgentMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final ProjectMapper projects = mock(ProjectMapper.class);
+    private final MessageMapper messages = mock(MessageMapper.class);
+    private final Long confirmationId = TestIds.next();
     private final AgentApplicationService service =
-            new AgentApplicationService(agents, access, projects, MAX_AGENTS);
+            new AgentApplicationService(agents, access, projects, messages, MAX_AGENTS);
 
     @Test
     void memberApplicationIsStoredAsPendingAgentWithItsOwnPrompt() {
@@ -145,10 +148,30 @@ class AgentApplicationServiceTest {
         AgentEntity activated = agent(application.getId(), project, AgentEntity.STATUS_ACTIVE);
         when(agents.selectById(application.getId())).thenReturn(application, activated);
         when(agents.activate(application.getId(), admin)).thenReturn(1);
+        when(messages.selectDefaultTopicUserText(project, confirmationId, admin))
+            .thenReturn("@Qgent /agent-application approve " + application.getId());
 
-        assertThat(service.approve(admin, project, application.getId())).isSameAs(activated);
+        assertThat(service.approve(admin, project, application.getId(), confirmationId)).isSameAs(activated);
         verify(access).requireProjectAdmin(project, admin);
         verify(agents).activate(application.getId(), admin);
+    }
+
+    @Test
+    void approvalRequiresTheTriggerMessageToConfirmTheSameActionAndApplication() {
+        Long admin = TestIds.next(), project = TestIds.next();
+        AgentEntity application = pendingApplication(project);
+        when(agents.selectById(application.getId())).thenReturn(application);
+        when(messages.selectDefaultTopicUserText(project, confirmationId, admin)).thenReturn(
+            "Please handle the pending applications",
+            "/agent-application approve " + TestIds.next(),
+            "/agent-application reject " + application.getId(),
+            "Is this syntax correct? /agent-application approve " + application.getId());
+
+        for (int i = 0; i < 4; i++) {
+            assertThat(assertThatApiError(() -> service.approve(admin, project, application.getId(), confirmationId)).code())
+                .isEqualTo("AGENT_APPLICATION_CONFIRMATION_REQUIRED");
+        }
+        verify(agents, never()).activate(any(), any());
     }
 
     @Test
@@ -159,7 +182,7 @@ class AgentApplicationServiceTest {
                 .requireProjectAdmin(project, member);
 
         assertThat(
-                        assertThatApiError(() -> service.approve(member, project, TestIds.next()))
+                        assertThatApiError(() -> service.approve(member, project, TestIds.next(), confirmationId))
                                 .code())
                 .isEqualTo("PROJECT_ADMIN_REQUIRED");
         verify(agents, never()).activate(any(), any());
@@ -171,9 +194,9 @@ class AgentApplicationServiceTest {
         Long unknown = TestIds.next();
         when(agents.selectById(unknown)).thenReturn(null);
 
-        assertThat(assertThatApiError(() -> service.approve(admin, project, unknown)).code())
+        assertThat(assertThatApiError(() -> service.approve(admin, project, unknown, confirmationId)).code())
                 .isEqualTo("AGENT_APPLICATION_NOT_FOUND");
-        assertThat(assertThatApiError(() -> service.reject(admin, project, unknown)).code())
+        assertThat(assertThatApiError(() -> service.reject(admin, project, unknown, confirmationId)).code())
                 .isEqualTo("AGENT_APPLICATION_NOT_FOUND");
         verify(agents, never()).activate(any(), any());
         verify(agents, never()).reject(any(), any());
@@ -186,7 +209,7 @@ class AgentApplicationServiceTest {
         when(agents.selectById(foreign.getId())).thenReturn(foreign);
 
         assertThat(
-                        assertThatApiError(() -> service.approve(admin, project, foreign.getId()))
+                        assertThatApiError(() -> service.approve(admin, project, foreign.getId(), confirmationId))
                                 .code())
                 .isEqualTo("AGENT_APPLICATION_NOT_FOUND");
         verify(agents, never()).activate(any(), any());
@@ -201,7 +224,7 @@ class AgentApplicationServiceTest {
 
         assertThat(
                         assertThatApiError(
-                                        () -> service.approve(admin, project, application.getId()))
+                                        () -> service.approve(admin, project, application.getId(), confirmationId))
                                 .code())
                 .isEqualTo("AGENT_APPLICATION_NOT_PENDING");
         verify(agents, never()).activate(any(), any());
@@ -214,10 +237,12 @@ class AgentApplicationServiceTest {
         when(agents.selectById(application.getId())).thenReturn(application);
         // 另一个审批先提交：条件更新影响 0 行，本次不能再次激活。
         when(agents.activate(application.getId(), admin)).thenReturn(0);
+        when(messages.selectDefaultTopicUserText(project, confirmationId, admin))
+            .thenReturn("/agent-application approve " + application.getId());
 
         assertThat(
                         assertThatApiError(
-                                        () -> service.approve(admin, project, application.getId()))
+                                        () -> service.approve(admin, project, application.getId(), confirmationId))
                                 .code())
                 .isEqualTo("AGENT_APPLICATION_NOT_PENDING");
     }
@@ -229,8 +254,10 @@ class AgentApplicationServiceTest {
         AgentEntity rejected = agent(application.getId(), project, AgentEntity.STATUS_REJECTED);
         when(agents.selectById(application.getId())).thenReturn(application, rejected);
         when(agents.reject(application.getId(), admin)).thenReturn(1);
+        when(messages.selectDefaultTopicUserText(project, confirmationId, admin))
+            .thenReturn("/agent-application reject " + application.getId());
 
-        assertThat(service.reject(admin, project, application.getId())).isSameAs(rejected);
+        assertThat(service.reject(admin, project, application.getId(), confirmationId)).isSameAs(rejected);
         verify(agents).reject(application.getId(), admin);
         verify(agents, never()).activate(any(), any());
     }
@@ -244,12 +271,12 @@ class AgentApplicationServiceTest {
 
         assertThat(
                         assertThatApiError(
-                                        () -> service.approve(admin, project, application.getId()))
+                                        () -> service.approve(admin, project, application.getId(), confirmationId))
                                 .code())
                 .isEqualTo("AGENT_APPLICATION_NOT_PENDING");
         assertThat(
                         assertThatApiError(
-                                        () -> service.reject(admin, project, application.getId()))
+                                        () -> service.reject(admin, project, application.getId(), confirmationId))
                                 .code())
                 .isEqualTo("AGENT_APPLICATION_NOT_PENDING");
         verify(agents, never()).activate(any(), any());

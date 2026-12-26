@@ -27,6 +27,9 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
      */
     Long nextSequence(@Param("topicId") Long topicId);
 
+    String selectDefaultTopicUserText(
+        @Param("projectId") Long projectId, @Param("messageId") Long messageId, @Param("userId") Long userId);
+
     MessageEntity selectByClientMessageId(
         @Param("topicId") Long topicId, @Param("clientMessageId") String clientMessageId);
 

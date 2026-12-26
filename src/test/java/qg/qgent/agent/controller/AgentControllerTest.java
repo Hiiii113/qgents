@@ -31,7 +31,8 @@ class AgentControllerTest {
     private final AgentMapper agents = mock(AgentMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final AgentApplicationService service =
-            new AgentApplicationService(agents, access, mock(ProjectMapper.class), 10);
+            new AgentApplicationService(agents, access, mock(ProjectMapper.class),
+                mock(qg.qgent.chat.mapper.MessageMapper.class), 10);
     private final MockMvc mvc =
             MockMvcBuilders.standaloneSetup(new AgentController(service))
                     .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())

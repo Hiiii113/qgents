@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
@@ -48,8 +49,9 @@ public class AgentPlanService {
 
     /**
      * 完整替换指定 Agent 在指定会话的当前计划；空清单表示擦除。
+     * 推送寻址使用该语句开始时的成员关系。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AgentPlanResponse replacePlan(
         Long projectId, Long topicId, Long agentId, List<PlanStep> rawSteps) {
         List<PlanStep> normalized = validateSteps(rawSteps);

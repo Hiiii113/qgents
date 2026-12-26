@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 写入消息并发布事件，由调用方持有会话行锁和事务。
@@ -33,6 +34,7 @@ final class MessageWriter {
     private final MessageViews views;
     private final ApplicationEventPublisher eventPublisher;
     private final MessageContent content;
+    private final TopicService topicService;
 
     MessageWriter(
         MessageMapper messageMapper,
@@ -41,7 +43,8 @@ final class MessageWriter {
         EventService eventService,
         MessageViews views,
         ApplicationEventPublisher eventPublisher,
-        MessageContent content) {
+        MessageContent content,
+        TopicService topicService) {
         this.messageMapper = messageMapper;
         this.topicMapper = topicMapper;
         this.directConversations = directConversations;
@@ -49,6 +52,7 @@ final class MessageWriter {
         this.views = views;
         this.eventPublisher = eventPublisher;
         this.content = content;
+        this.topicService = topicService;
     }
 
     MessageResponse write(
@@ -79,6 +83,7 @@ final class MessageWriter {
                 return views.assemble(List.of(existing), projectId).getFirst();
             }
         }
+        validateMentions(projectId, topicId, mentions);
         if (body.replyToId() != null) {
             MessageEntity reply = messageMapper.selectById(body.replyToId());
             if (reply == null || !reply.getTopicId().equals(topicId)) {
@@ -148,6 +153,20 @@ final class MessageWriter {
                     mentions));
         }
         return views.assemble(List.of(message), projectId).getFirst();
+    }
+
+    private void validateMentions(Long projectId, Long topicId, List<Mention> mentions) {
+        Set<Long> visibleUsers = mentions.stream().anyMatch(m -> "USER".equals(m.type()))
+            ? topicService.memberUserIds(topicId)
+            : Set.of();
+        for (Mention mention : mentions) {
+            if ("AGENT".equals(mention.type())) {
+                topicService.requireActiveTopicAgent(projectId, topicId, mention.id());
+            } else if ("USER".equals(mention.type()) && !visibleUsers.contains(mention.id())) {
+                throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "USER_NOT_IN_TOPIC", "用户未加入当前 Topic");
+            }
+        }
     }
 
     private void publishMessageCreated(Long projectId, Long topicId, MessageEntity message) {
