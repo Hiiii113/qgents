@@ -40,7 +40,6 @@ class SkillServiceTest {
         assertThat(result.name()).isEqualTo("revised");
         assertThat(result.description()).isEqualTo("更新后的用途");
         assertThat(result.status()).isEqualTo(status);
-        verify(mapper).updateById(skill);
         verify(events)
                 .publish(
                         eq(projectId),
@@ -103,7 +102,8 @@ class SkillServiceTest {
                 .isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> service.archive(other, projectId, skill.getId()))
                 .isInstanceOf(ApiException.class);
-        verify(mapper, never()).updateById(any(SkillEntity.class));
+        verify(mapper, never()).updateContent(any(), any(), any());
+        verify(mapper, never()).transition(any(), any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -135,7 +135,8 @@ class SkillServiceTest {
         SkillUpdateRequest request = new SkillUpdateRequest(" ", null);
         assertThatThrownBy(() -> service.update(owner, projectId, skill.getId(), request))
                 .isInstanceOf(ApiException.class);
-        verify(mapper, never()).updateById(any(SkillEntity.class));
+        verify(mapper, never()).updateContent(any(), any(), any());
+        verify(mapper, never()).transition(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -234,6 +235,21 @@ class SkillServiceTest {
         skill.setStatus(status);
         skill.setVisibility(visibility);
         when(mapper.selectById(skill.getId())).thenReturn(skill);
+        when(mapper.updateContent(same(skill), any(), any())).thenAnswer(invocation -> {
+            SkillDocument doc = invocation.getArgument(1);
+            java.util.List<String> tags = invocation.getArgument(2);
+            if (doc != null) {
+                skill.setName(doc.name());
+                skill.setDescription(doc.description());
+                skill.setContent(doc.content());
+            }
+            if (tags != null) skill.setTags(tags);
+            return 1;
+        });
+        when(mapper.transition(same(skill), any(), any(), any(), any())).thenAnswer(invocation -> {
+            skill.setStatus(invocation.getArgument(1));
+            return 1;
+        });
         return skill;
     }
 }
