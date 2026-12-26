@@ -9,7 +9,6 @@ public class ProjectEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    private Long teamId;
     private Long createdBy;
     private String name;
     private String description;

@@ -11,7 +11,6 @@ public record RealtimeFrame(
     String scope,
     String projectId,
     String topicId,
-    String teamId,
     String recipientUserId,
     String resourceId,
     Map<String, Object> payload,
@@ -25,7 +24,6 @@ public record RealtimeFrame(
         String scope,
         String projectId,
         String topicId,
-        String teamId,
         String recipientUserId,
         String resourceId,
         Map<String, Object> payload) {
@@ -34,7 +32,6 @@ public record RealtimeFrame(
             scope,
             projectId,
             topicId,
-            teamId,
             recipientUserId,
             resourceId,
             payload == null ? Map.of() : payload,

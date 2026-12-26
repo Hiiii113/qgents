@@ -2,9 +2,8 @@
 .git
 .env
 .env.*
-# 排除本地密钥，仅保留需要打包的登录公钥。
+# 排除本地密钥。
 **/*.pem
-!src/main/resources/rsa/public_key.pem
 # 编译在镜像内完成，不复制宿主机产物或 Maven 缓存。
 target
 **/target

@@ -126,12 +126,8 @@ app:
   # 邮件中的页面入口；web/mobile 地址还用于 GitHub App 授权后的跳转。
   frontend-url: ${FRONTEND_URL:http://localhost:5173}
   frontend-url-web: ${FRONTEND_URL_WEB:${FRONTEND_URL:http://localhost:5173}}
-  frontend-url-mobile: ${FRONTEND_URL_MOBILE:${FRONTEND_URL:http://localhost:5173}}
   # 浏览器跨域来源，多个来源用逗号分隔。
   cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
-  # RSA 解密登录密码；key-id、公钥与前端配置保持一致。JWT 用于登录后的会话令牌。
-  rsa-private-key: ${RSA_PRIVATE_KEY_PATH:file:./src/main/resources/rsa/private_key.pem}
-  rsa-key-id: ${RSA_KEY_ID:rsa-2026-08}
   jwt-secret: ${JWT_SECRET}
   # access/reset 令牌有效期以分钟计，refresh 令牌以天计。
   access-token-minutes: ${ACCESS_TOKEN_MINUTES:15}

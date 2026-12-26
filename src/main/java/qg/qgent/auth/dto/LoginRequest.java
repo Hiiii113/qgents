@@ -13,10 +13,6 @@ public class LoginRequest {
     private String email;
 
     @NotBlank
-    @Size(max = 128)
-    private String passwordKeyId;
-
-    @NotBlank
-    @Size(max = 4096)
+    @Size(max = 72)
     private String password;
 }

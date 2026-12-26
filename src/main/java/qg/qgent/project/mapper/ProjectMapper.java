@@ -13,9 +13,7 @@ public interface ProjectMapper extends BaseMapper<ProjectEntity> {
     ProjectEntity selectByIdForUpdate(@Param("projectId") Long projectId);
 
     List<ProjectMembershipView> selectAccessiblePage(
-        @Param("teamId") Long teamId,
         @Param("userId") Long userId,
-        @Param("teamOwner") boolean teamOwner,
         @Param("anchor") Long anchor,
         @Param("limit") int limit);
 

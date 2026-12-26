@@ -1,12 +1,16 @@
 package qg.qgent.project.dto;
 
-import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 @Data
 public class ProjectMemberAddRequest {
-    @NotNull
-    @Schema(type = "string")
-    private Long userId;
+    @NotBlank
+    @Email
+    @Size(max = 320)
+    private String email;
+
+    private String role;
 }

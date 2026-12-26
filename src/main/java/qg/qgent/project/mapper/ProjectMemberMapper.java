@@ -6,20 +6,21 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import qg.qgent.chat.mapper.view.TopicMemberRow;
 import qg.qgent.project.entity.ProjectMemberEntity;
+import qg.qgent.project.mapper.view.ProjectMemberView;
 
 import java.util.List;
 
 @Mapper
 public interface ProjectMemberMapper extends BaseMapper<ProjectMemberEntity> {
-    int deleteByTeamAndUser(@Param("teamId") Long teamId, @Param("userId") Long userId);
-
     default ProjectMemberEntity selectByProjectAndUser(Long projectId, Long userId) {
         return selectOne(Wrappers.<ProjectMemberEntity>lambdaQuery()
             .eq(ProjectMemberEntity::getProjectId, projectId)
             .eq(ProjectMemberEntity::getUserId, userId));
     }
 
-    List<ProjectMemberEntity> selectMemberPage(
+    ProjectMemberView selectMemberView(@Param("projectId") Long projectId, @Param("userId") Long userId);
+
+    List<ProjectMemberView> selectMemberPage(
         @Param("projectId") Long projectId,
         @Param("anchor") Long anchor,
         @Param("limit") int limit);

@@ -75,8 +75,8 @@ public class McpOAuthFlow {
         String fragment = "mcpState=" + state;
         if (code != null && code.length() <= 4096) fragment += "&mcpCode=" + URLEncoder.encode(code, StandardCharsets.UTF_8);
         return URI.create(UriComponentsBuilder.fromUriString(frontendBase)
-            .pathSegment("app", "projects", attempt.projectId().toString(), "settings")
-            .queryParam("tab", "mcp").build().toUriString() + "#" + fragment);
+            .pathSegment("projects", attempt.projectId().toString(), "mcp")
+            .build().toUriString() + "#" + fragment);
     }
 
     public void complete(Long projectId, Long actor, String state, String code) {

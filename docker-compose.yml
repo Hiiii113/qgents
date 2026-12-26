@@ -67,7 +67,6 @@ services:
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       # 下列路径位于 API 容器内，与 volumes 的挂载目标对应。
-      RSA_PRIVATE_KEY_PATH: file:/run/qgents/rsa/private_key.pem
       GITHUB_APP_PRIVATE_KEY_PATH: /run/qgents/github/private-key.pem
       ATTACHMENT_LOCAL_ROOT: /app/data/attachments
       # 项目持久目录（memory.md、共享 Git 数据、各 Workspace 工作树）随数据卷持久化。
@@ -83,12 +82,6 @@ services:
       SANDBOX_WORKSPACE_METADATA_ROOT: /var/lib/qgents/workspace-metadata
       SANDBOX_INSTANCE_ID: ${SANDBOX_INSTANCE_ID:-production-1}
     volumes:
-      - type: bind
-        source: ${RSA_PRIVATE_KEY_FILE:-./src/main/resources/rsa/private_key.pem}
-        target: /run/qgents/rsa/private_key.pem
-        read_only: true
-        # 私钥必须是已有文件；路径写错时直接失败，不自动创建同名目录。
-        bind: {create_host_path: false}
       - ${QGENTS_DATA_ROOT:-/srv/qgents}/github-app:/run/qgents/github:ro
       - ${QGENTS_DATA_ROOT:-/srv/qgents}/workspace-metadata:/var/lib/qgents/workspace-metadata
       - ${QGENTS_DATA_ROOT:-/srv/qgents}/projects:/var/lib/qgents/projects
@@ -119,8 +112,6 @@ services:
       context: ${FRONTEND_DIRECTORY:-../qgents-frontend}
       args:
         VITE_API_BASE_URL: /api
-        VITE_RSA_KEY_ID: ${RSA_KEY_ID:-rsa-2026-08}
-        VITE_RSA_PUBLIC_KEY: ${FRONTEND_RSA_PUBLIC_KEY:-}
     restart: unless-stopped
     ports: ["${WEB_HOST_PORT:-80}:80"]
     depends_on:

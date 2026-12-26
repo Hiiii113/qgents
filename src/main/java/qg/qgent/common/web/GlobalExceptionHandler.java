@@ -62,7 +62,7 @@ public class GlobalExceptionHandler {
         log.warn(
             "Unreadable body [{}]: {}",
             request.getRequestURI(),
-            ex.getMostSpecificCause().getMessage());
+            ex.getMostSpecificCause().getClass().getSimpleName());
         return ResponseEntity.badRequest()
             .body(error("INVALID_ARGUMENT", "请求体格式不正确", List.of(), request));
     }

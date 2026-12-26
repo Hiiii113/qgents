@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 按用户持久化的通知，包含消息提及、团队邀请及项目成员变更。
+ * 按用户持久化的通知，包含消息提及与项目成员变更。
  */
 @Data
 @TableName("notifications")
@@ -27,7 +27,7 @@ public class NotificationEntity {
     // 关联项目Topic ID；非群来源的通知为空。
     private Long topicId;
 
-    // 通知类型：MESSAGE_MENTION/INVITED/TEAM_JOINED/PROJECT_ADDED。
+    // 通知类型：MESSAGE_MENTION/PROJECT_ADDED。
     private String kind;
 
     // 一行通知标题（≤255 字符）。

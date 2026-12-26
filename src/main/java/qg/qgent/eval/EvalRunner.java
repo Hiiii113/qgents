@@ -57,11 +57,6 @@ import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
-import qg.qgent.team.dto.TeamCreateRequest;
-import qg.qgent.team.dto.TeamResponse;
-import qg.qgent.team.entity.TeamMemberEntity;
-import qg.qgent.team.mapper.TeamMemberMapper;
-import qg.qgent.team.service.TeamService;
 import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 import qg.qgent.workspace.entity.WorkspaceEntity;
@@ -82,8 +77,6 @@ public class EvalRunner {
     private static final Set<Integer> UPSTREAM_HTTP_STATUSES = Set.of(401, 402, 403, 429);
 
     private final UserMapper userMapper;
-    private final TeamService teamService;
-    private final TeamMemberMapper teamMemberMapper;
     private final ProjectService projectService;
     private final ProjectMemberMapper projectMemberMapper;
     private final TopicService groupService;
@@ -679,17 +672,12 @@ public class EvalRunner {
         String tag = UUID.randomUUID().toString().substring(0, 8);
         Long adminId = createUser("eval-admin-" + tag + "@qgents.local", "EvalAdmin");
         Long memberId = createUser("eval-member-" + tag + "@qgents.local", "EvalMember");
-        TeamCreateRequest teamReq = new TeamCreateRequest();
-        teamReq.setName("EvalTeam-" + tag);
-        TeamResponse team = teamService.create(adminId, teamReq);
-        Long teamId = Long.parseLong(team.getId());
-
         ProjectCreateRequest projectReq = new ProjectCreateRequest();
         projectReq.setName("EvalProject-" + evalCase.getId() + "-" + tag);
         projectReq.setDescription("Automated eval run");
-        ProjectResponse project = projectService.create(adminId, teamId, projectReq);
+        ProjectResponse project = projectService.create(adminId, projectReq);
         Long projectId = Long.parseLong(project.getId());
-        addTeamAndProjectMember(teamId, projectId, memberId);
+        addProjectMember(projectId, memberId);
 
         TopicResponse defaultTopic =
             groupService.ensureProjectTopic(projectId, adminId, project.getName());
@@ -856,13 +844,7 @@ public class EvalRunner {
         messageMapper.insert(msg);
     }
 
-    private void addTeamAndProjectMember(Long teamId, Long projectId, Long userId) {
-        TeamMemberEntity teamMember = new TeamMemberEntity();
-        teamMember.setTeamId(teamId);
-        teamMember.setUserId(userId);
-        teamMember.setRole("TEAM_MEMBER");
-        teamMemberMapper.insert(teamMember);
-
+    private void addProjectMember(Long projectId, Long userId) {
         ProjectMemberEntity projectMember = new ProjectMemberEntity();
         projectMember.setProjectId(projectId);
         projectMember.setUserId(userId);

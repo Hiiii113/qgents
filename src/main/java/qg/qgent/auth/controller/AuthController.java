@@ -13,7 +13,7 @@ import java.util.Map;
 
 /**
  * 认证接口
- * 注册/登录/刷新/重置密码无需已认证 Token；password 字段为平台 RSA 公钥加密的 Base64 密文。
+ * 注册/登录/刷新/重置密码无需已认证 Token。
  * 当前账户资料接口位于 {@code /api/v1/me}，由 user 包的 UserController 提供。
  */
 @RestController

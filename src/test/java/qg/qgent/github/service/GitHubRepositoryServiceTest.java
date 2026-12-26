@@ -19,19 +19,15 @@ import qg.qgent.github.client.GitHubAppClient;
 import qg.qgent.github.config.GitHubAppProperties;
 import qg.qgent.github.entity.*;
 import qg.qgent.github.mapper.*;
-import qg.qgent.project.entity.ProjectEntity;
-import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.support.TestIds;
 
 class GitHubRepositoryServiceTest {
     private final Long actor = TestIds.next();
-    private final Long team = TestIds.next();
     private final Long project = TestIds.next();
     private final GitHubInstallationMapper installations = mock(GitHubInstallationMapper.class);
     private final GitHubInstallationStateMapper states = mock(GitHubInstallationStateMapper.class);
     private final ProjectRepositoryMapper repositories = mock(ProjectRepositoryMapper.class);
-    private final ProjectMapper projects = mock(ProjectMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final GitHubAppClient app = mock(GitHubAppClient.class);
     private final GitHubAppProperties properties = new GitHubAppProperties();
@@ -46,19 +42,14 @@ class GitHubRepositoryServiceTest {
         directories = new ProjectDirectoryService(root.toString(), root.toString());
         var sandboxProperties = new qg.qgent.sandbox.config.SandboxProperties();
         sandboxProperties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
-        service = new GitHubRepositoryService(installations, states, repositories, projects, access, app,
+        service = new GitHubRepositoryService(installations, states, repositories, access, app,
             properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties));
-        when(access.isCanonicalTeamOwner(team, actor)).thenReturn(true);
-        var entity = new ProjectEntity();
-        entity.setId(project);
-        entity.setTeamId(team);
-        when(projects.selectById(project)).thenReturn(entity);
         properties.setSlug("qgents");
     }
 
     @Test
-    void installationStartsWithExpiringOpaqueStateAndRequiresOwner() {
-        var result = service.createInstallationUrl(actor, team, "MOBILE");
+    void installationStartsWithExpiringProjectStateAndRequiresAdmin() {
+        var result = service.createInstallationUrl(actor, project);
         assertThat(result.installationUrl())
                 .startsWith("https://github.com/apps/qgents/installations/new?")
                 .contains("state=")
@@ -67,41 +58,43 @@ class GitHubRepositoryServiceTest {
         verify(states).insert(state.capture());
         assertThat(state.getValue().getStateHash()).hasSize(32);
         assertThat(state.getValue().getActorId()).isEqualTo(actor);
-        assertThat(state.getValue().getClient()).isEqualTo("MOBILE");
-        assertThat(result.expiresAt()).isAfter(LocalDateTime.now(ZoneOffset.UTC));
-        when(access.isCanonicalTeamOwner(team, actor)).thenReturn(false);
-        assertThatThrownBy(() -> service.createInstallationUrl(actor, team, "WEB"))
-                .hasMessage("需要团队所有者权限");
+        assertThat(state.getValue().getProjectId()).isEqualTo(project);
+        assertThat(state.getValue().getExpiresAt()).isAfter(LocalDateTime.now(ZoneOffset.UTC));
+        var denied = new qg.qgent.common.web.ApiException(
+            org.springframework.http.HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限");
+        doThrow(denied).when(access).requireProjectAdmin(project, actor);
+        assertThatThrownBy(() -> service.createInstallationUrl(actor, project)).isSameAs(denied);
     }
 
     @Test
     void callbackConsumesStateAndRepeatedCallbackDoesNotRelink() {
         var state = state();
-        when(states.selectOne(any())).thenReturn(state);
+        when(states.selectByStateHashForUpdate(any())).thenReturn(state);
         when(app.installation(12L))
                 .thenReturn(new GitHubAppClient.Installation(12L, "owner", "Organization", false));
         var result = service.callback(12L, "state", null);
-        assertThat(result.teamId()).isEqualTo(team);
-        assertThat(result.client()).isEqualTo("MOBILE");
+        assertThat(result).isEqualTo(project);
         assertThat(state.getUsedAt()).isNotNull();
-        verify(installations).insert(any(GitHubInstallationEntity.class));
+        var saved = org.mockito.ArgumentCaptor.forClass(GitHubInstallationEntity.class);
+        verify(installations).insert(saved.capture());
+        assertThat(saved.getValue().getProjectId()).isEqualTo(project);
         assertThatThrownBy(() -> service.callback(12L, "state", null))
                 .hasMessageContaining("已使用或过期");
         verify(app).installation(12L);
     }
 
     @Test
-    void expiredStateAndCrossTeamInstallationAreRejected() {
+    void expiredStateAndCrossProjectInstallationAreRejected() {
         var state = state();
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1));
-        when(states.selectOne(any())).thenReturn(state);
+        when(states.selectByStateHashForUpdate(any())).thenReturn(state);
         assertThatThrownBy(() -> service.callback(12L, "state", null)).hasMessageContaining("过期");
         verifyNoInteractions(app);
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
         var connected = installation();
-        connected.setTeamId(TestIds.next());
+        connected.setProjectId(TestIds.next());
         when(installations.selectOne(any())).thenReturn(connected);
-        assertThatThrownBy(() -> service.callback(12L, "state", null)).hasMessage("此安装已连接其他团队");
+        assertThatThrownBy(() -> service.callback(12L, "state", null)).hasMessage("此安装已连接其他项目");
         verifyNoInteractions(app);
     }
 
@@ -122,15 +115,15 @@ class GitHubRepositoryServiceTest {
     }
 
     @Test
-    void importingRejectsCrossTeamAndUnauthorisedRepositories() {
+    void importingRejectsCrossProjectAndUnauthorisedRepositories() {
         var installation = installation();
-        installation.setTeamId(TestIds.next());
+        installation.setProjectId(TestIds.next());
         when(installations.selectById(installation.getId())).thenReturn(installation);
         assertThatThrownBy(
                         () -> service.importRepository(actor, project, installation.getId(), 34L))
-                .hasMessageContaining("不属于团队");
+                .hasMessageContaining("不属于项目");
         verifyNoInteractions(app);
-        installation.setTeamId(team);
+        installation.setProjectId(project);
         when(app.repositories(12L)).thenReturn(List.of());
         assertThatThrownBy(
                         () -> service.importRepository(actor, project, installation.getId(), 34L))
@@ -173,7 +166,7 @@ class GitHubRepositoryServiceTest {
         revoked.setId(TestIds.next());
         revoked.setProviderRepositoryId(35L);
         when(repositories.selectList(any())).thenReturn(List.of(keep, revoked));
-        service.sync(actor, team, installation.getId());
+        service.sync(actor, project, installation.getId());
         assertThat(keep.getFullName()).isEqualTo("owner/repo");
         verify(repositories).updateById(keep);
         verify(repositories).deleteById(revoked.getId());
@@ -210,12 +203,11 @@ class GitHubRepositoryServiceTest {
                 .containsExactly(34L, 35L);
         assertThat(catalog.items()).allMatch(GitHubRepositoryService.CatalogRepository::imported);
         verify(access).requireProjectMember(project, actor);
-        verify(access, never()).requireTeamMember(any(), any());
         verifyNoInteractions(app);
     }
 
     @Test
-    void catalogNeverExposesUnimportedTeamRepositoriesEvenWhenAppHasAccess() {
+    void catalogNeverExposesUnimportedProjectRepositoriesEvenWhenAppHasAccess() {
         when(installations.selectList(any())).thenReturn(List.of(installation()));
         when(repositories.selectList(any())).thenReturn(List.of());
         when(app.repositories(12L)).thenReturn(List.of(remote()));
@@ -433,7 +425,7 @@ class GitHubRepositoryServiceTest {
     private GitHubInstallationEntity installation() {
         var result = new GitHubInstallationEntity();
         result.setId(TestIds.next());
-        result.setTeamId(team);
+        result.setProjectId(project);
         result.setProviderInstallationId(12L);
         result.setSuspended(false);
         return result;
@@ -443,8 +435,7 @@ class GitHubRepositoryServiceTest {
         var state = new GitHubInstallationStateEntity();
         state.setId(TestIds.next());
         state.setActorId(actor);
-        state.setTeamId(team);
-        state.setClient("MOBILE");
+        state.setProjectId(project);
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
         return state;
     }

@@ -98,19 +98,4 @@
         GROUP BY m.topic_id
     </select>
 
-    <delete id="deleteUnreferencedMessages">
-        DELETE FROM messages
-        WHERE topic_id IN
-        <foreach collection="topicIds" item="gid" open="(" separator="," close=")">#{gid}</foreach>
-          AND id NOT IN (
-            SELECT rid FROM (
-                SELECT reply_to_message_id AS rid
-                FROM messages
-                WHERE topic_id IN
-                <foreach collection="topicIds" item="rid" open="(" separator="," close=")">#{rid}</foreach>
-                  AND reply_to_message_id IS NOT NULL
-            ) AS tmp
-          )
-    </delete>
-
 </mapper>

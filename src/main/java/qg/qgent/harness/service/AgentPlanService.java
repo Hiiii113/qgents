@@ -218,7 +218,6 @@ public class AgentPlanService {
                 response.projectId(),
                 response.topicId(),
                 null,
-                null,
                 response.agentId(),
                 payload));
     }

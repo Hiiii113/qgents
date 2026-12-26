@@ -6,7 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 /**
- * 团队已连接的 App 安装，不存储访问 Token。
+ * 项目关联的 GitHub App 安装。
  */
 @Data
 @TableName("github_installations")
@@ -14,7 +14,7 @@ public class GitHubInstallationEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    private Long teamId;
+    private Long projectId;
     private Long providerInstallationId;
     private String accountLogin;
     private String accountType;

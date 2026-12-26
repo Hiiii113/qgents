@@ -32,7 +32,6 @@ public class FrontendOpenApiConfiguration {
         openApi.setTags(
             List.of(
                     "认证与账户",
-                    "团队与邀请",
                     "项目与项目成员",
                     "GitHub App 与仓库导入",
                     "Topic 与消息",
@@ -54,7 +53,6 @@ public class FrontendOpenApiConfiguration {
         if (path.contains("/memories")) return "共享 Memory";
         if (path.contains("/auth/") || path.equals("/api/v1/me") || path.startsWith("/api/v1/me/"))
             return "认证与账户";
-        if (path.contains("/projects")) return "项目与项目成员";
-        return "团队与邀请";
+        return "项目与项目成员";
     }
 }

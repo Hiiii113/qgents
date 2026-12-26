@@ -17,7 +17,6 @@ import qg.qgent.github.entity.ProjectRepositoryEntity;
 import qg.qgent.github.mapper.GitHubInstallationMapper;
 import qg.qgent.github.mapper.GitHubInstallationStateMapper;
 import qg.qgent.github.mapper.ProjectRepositoryMapper;
-import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.workspace.service.WorkspaceOperationLock;
@@ -28,7 +27,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 
 /**
- * 团队连接 App、项目导入仓库，以及 Agent 操作所需的安装凭证。
+ * 项目连接 GitHub App、项目导入仓库，以及 Agent 操作所需的安装凭证。
  */
 @Service
 @RequiredArgsConstructor
@@ -36,7 +35,6 @@ public class GitHubRepositoryService {
     private final GitHubInstallationMapper installations;
     private final GitHubInstallationStateMapper states;
     private final ProjectRepositoryMapper repositories;
-    private final ProjectMapper projects;
     private final ProjectAccessService access;
     private final GitHubAppClient app;
     private final GitHubAppProperties properties;
@@ -48,16 +46,14 @@ public class GitHubRepositoryService {
      * 安装回调地址由 GitHub App 设置里的 Setup URL 决定，代码无法覆盖。
      */
     @Transactional
-    public InstallationUrl createInstallationUrl(Long actor, Long teamId, String client) {
-        requireOwner(actor, teamId);
+    public InstallationUrl createInstallationUrl(Long actor, Long projectId) {
+        access.requireProjectAdmin(projectId, actor);
         app.requireConfigured();
-        if (!List.of("WEB", "MOBILE").contains(client)) throw invalid("client 必须为 WEB 或 MOBILE");
         String raw = tokens.opaque();
         var state = new GitHubInstallationStateEntity();
         state.setActorId(actor);
-        state.setTeamId(teamId);
+        state.setProjectId(projectId);
         state.setStateHash(tokens.hash(raw));
-        state.setClient(client);
         state.setExpiresAt(now().plusMinutes(10));
         states.insert(state);
         String url =
@@ -69,58 +65,58 @@ public class GitHubRepositoryService {
                 .build()
                 .encode()
                 .toUriString();
-        return new InstallationUrl(url, state.getExpiresAt());
+        return new InstallationUrl(url);
     }
 
     @Transactional
-    public CallbackResult callback(long providerId, String raw, String setupAction) {
+    public Long callback(long providerId, String raw, String setupAction) {
         if (providerId <= 0) throw invalid("安装 ID 不合法");
-        // GitHub 配置页更新回调不携带初始 state；只刷新已有连接，不建立新的团队归属。
+        // GitHub 配置页更新回调不携带初始 state；只刷新已有连接，不建立新的项目归属。
         if ((raw == null || raw.isBlank()) && "update".equals(setupAction)) {
             var installation = byProviderId(providerId);
-            if (installation == null) throw invalid("安装尚未连接团队，请从团队安装入口发起");
+            if (installation == null) throw invalid("安装尚未连接项目，请从项目安装入口发起");
             refresh(installation);
-            return new CallbackResult(installation.getTeamId(), "WEB");
+            return installation.getProjectId();
         }
         if (raw == null || raw.isBlank() || raw.length() > 512) throw invalid("安装回调凭据无效");
-        var state =
-            states.selectOne(
-                Wrappers.<GitHubInstallationStateEntity>lambdaQuery()
-                    .eq(GitHubInstallationStateEntity::getStateHash, tokens.hash(raw))
-                    .last("FOR UPDATE"));
+        var state = states.selectByStateHashForUpdate(tokens.hash(raw));
         if (state == null || state.getUsedAt() != null || !state.getExpiresAt().isAfter(now()))
             throw invalid("安装回调已使用或过期，请重新发起安装");
-        requireOwner(state.getActorId(), state.getTeamId());
+        access.requireProjectAdmin(state.getProjectId(), state.getActorId());
         var installation = byProviderId(providerId);
-        if (installation != null && !state.getTeamId().equals(installation.getTeamId()))
+        if (installation != null && !state.getProjectId().equals(installation.getProjectId()))
             throw new ApiException(
-                HttpStatus.CONFLICT, "GITHUB_INSTALLATION_TEAM_CONFLICT", "此安装已连接其他团队");
+                HttpStatus.CONFLICT, "GITHUB_INSTALLATION_PROJECT_CONFLICT", "此安装已连接其他项目");
         if (installation == null) {
             installation = new GitHubInstallationEntity();
-            installation.setTeamId(state.getTeamId());
+            installation.setProjectId(state.getProjectId());
             installation.setProviderInstallationId(providerId);
             apply(installation, app.installation(providerId));
             try {
                 installations.insert(installation);
             } catch (DuplicateKeyException e) {
                 throw new ApiException(
-                    HttpStatus.CONFLICT, "GITHUB_INSTALLATION_TEAM_CONFLICT", "此安装已连接团队");
+                    HttpStatus.CONFLICT, "GITHUB_INSTALLATION_PROJECT_CONFLICT", "此安装已连接项目");
             }
         } else refresh(installation);
         state.setUsedAt(now());
         states.updateById(state);
-        return new CallbackResult(state.getTeamId(), state.getClient());
+        return state.getProjectId();
     }
 
-    public List<GitHubInstallationEntity> listInstallations(Long actor, Long teamId) {
-        access.requireTeamMember(teamId, actor);
+    public List<GitHubInstallationEntity> listInstallations(Long actor, Long projectId) {
+        access.requireProjectMember(projectId, actor);
+        return installationsForProject(projectId);
+    }
+
+    private List<GitHubInstallationEntity> installationsForProject(Long projectId) {
         return installations.selectList(
             Wrappers.<GitHubInstallationEntity>lambdaQuery()
-                .eq(GitHubInstallationEntity::getTeamId, teamId));
+                .eq(GitHubInstallationEntity::getProjectId, projectId));
     }
 
-    public List<AvailableRepository> listTeamRepositories(Long actor, Long teamId) {
-        return listInstallations(actor, teamId).stream()
+    public List<AvailableRepository> listAvailableRepositories(Long actor, Long projectId) {
+        return listInstallations(actor, projectId).stream()
             .filter(i -> !Boolean.TRUE.equals(i.getSuspended()))
             .flatMap(i ->
                 app.repositories(i.getProviderInstallationId()).stream()
@@ -136,17 +132,14 @@ public class GitHubRepositoryService {
     }
 
     @Transactional
-    public GitHubInstallationEntity sync(Long actor, Long teamId, Long installationId) {
-        requireOwner(actor, teamId);
-        var installation = requireInstallation(teamId, installationId);
+    public GitHubInstallationEntity sync(Long actor, Long projectId, Long installationId) {
+        access.requireProjectAdmin(projectId, actor);
+        var installation = requireInstallation(projectId, installationId);
         refresh(installation);
         if (!Boolean.TRUE.equals(installation.getSuspended())) refreshImports(installation);
         return installation;
     }
 
-    /**
-     * 解除本系统的团队连接并移除对应导入记录，不卸载 GitHub 账号上的 App。
-     */
     public List<ProjectRepositoryEntity> listProjectRepositories(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
         return repositories.selectList(
@@ -155,15 +148,11 @@ public class GitHubRepositoryService {
     }
 
     /**
-     * Agent 仅可列出当前项目已导入仓库，按 GitHub 仓库 ID 排序，不读取团队远端清单。
+     * Agent 仅可列出当前项目已导入仓库，按 GitHub 仓库 ID 排序。
      */
     public Catalog catalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
-        var project = projects.selectById(projectId);
-        var teamInstallations =
-            installations.selectList(
-                Wrappers.<GitHubInstallationEntity>lambdaQuery()
-                    .eq(GitHubInstallationEntity::getTeamId, project.getTeamId()));
+        var projectInstallations = installationsForProject(projectId);
         var imported =
             repositories.selectList(
                 Wrappers.<ProjectRepositoryEntity>lambdaQuery()
@@ -180,16 +169,16 @@ public class GitHubRepositoryService {
                         true))
                 .sorted(Comparator.comparingLong(CatalogRepository::providerRepositoryId))
                 .toList();
-        return new Catalog(connectionStatus(teamInstallations), items);
+        return new Catalog(connectionStatus(projectInstallations), items);
     }
 
-    private String connectionStatus(List<GitHubInstallationEntity> teamInstallations) {
-        if (teamInstallations.isEmpty()) return "NOT_CONNECTED";
+    private String connectionStatus(List<GitHubInstallationEntity> projectInstallations) {
+        if (projectInstallations.isEmpty()) return "NOT_CONNECTED";
         long suspended =
-            teamInstallations.stream()
+            projectInstallations.stream()
                 .filter(i -> Boolean.TRUE.equals(i.getSuspended()))
                 .count();
-        if (suspended == teamInstallations.size()) return "ALL_SUSPENDED";
+        if (suspended == projectInstallations.size()) return "ALL_SUSPENDED";
         return suspended > 0 ? "PARTIALLY_SUSPENDED" : "ACTIVE";
     }
 
@@ -197,8 +186,7 @@ public class GitHubRepositoryService {
     public ProjectRepositoryEntity importRepository(
         Long actor, Long projectId, Long installationId, long repositoryId) {
         access.requireProjectAdmin(projectId, actor);
-        var installation =
-            requireInstallation(projects.selectById(projectId).getTeamId(), installationId);
+        var installation = requireInstallation(projectId, installationId);
         if (Boolean.TRUE.equals(installation.getSuspended())) throw invalid("GitHub App 安装已暂停");
         var remote =
             app.repositories(installation.getProviderInstallationId()).stream()
@@ -265,9 +253,7 @@ public class GitHubRepositoryService {
                         ProjectRepositoryEntity::getProviderRepositoryId,
                         providerRepositoryId));
         if (repository == null) throw notImported();
-        var installation =
-            requireInstallation(
-                projects.selectById(projectId).getTeamId(), repository.getInstallationId());
+        var installation = requireInstallation(projectId, repository.getInstallationId());
         if (Boolean.TRUE.equals(installation.getSuspended())) throw suspended();
         return app.installationToken(
             installation.getProviderInstallationId(), providerRepositoryId);
@@ -297,14 +283,13 @@ public class GitHubRepositoryService {
      */
     public RepositoryToken repositoryToken(Long actor, Long projectId, String fullName) {
         access.requireProjectMember(projectId, actor);
-        var teamId = projects.selectById(projectId).getTeamId();
         var repository =
             repositories.selectOne(
                 Wrappers.<ProjectRepositoryEntity>lambdaQuery()
                     .eq(ProjectRepositoryEntity::getProjectId, projectId)
                     .eq(ProjectRepositoryEntity::getFullName, fullName));
         if (repository == null) throw notImported();
-        var installation = requireInstallation(teamId, repository.getInstallationId());
+        var installation = requireInstallation(projectId, repository.getInstallationId());
         if (Boolean.TRUE.equals(installation.getSuspended())) throw suspended();
         return new RepositoryToken(
             app.installationToken(
@@ -372,20 +357,14 @@ public class GitHubRepositoryService {
                 .eq(GitHubInstallationEntity::getProviderInstallationId, id));
     }
 
-    private GitHubInstallationEntity requireInstallation(Long teamId, Long id) {
+    private GitHubInstallationEntity requireInstallation(Long projectId, Long id) {
         var installation = installations.selectById(id);
-        if (installation == null || !teamId.equals(installation.getTeamId()))
+        if (installation == null || !projectId.equals(installation.getProjectId()))
             throw new ApiException(
                 HttpStatus.NOT_FOUND,
                 "GITHUB_INSTALLATION_NOT_FOUND",
-                "GitHub App 安装不存在或不属于团队");
+                "GitHub App 安装不存在或不属于项目");
         return installation;
-    }
-
-    private void requireOwner(Long actor, Long teamId) {
-        access.requireTeamMember(teamId, actor);
-        if (!access.isCanonicalTeamOwner(teamId, actor))
-            throw new ApiException(HttpStatus.FORBIDDEN, "TEAM_OWNER_REQUIRED", "需要团队所有者权限");
     }
 
     private ApiException invalid(String message) {
@@ -404,10 +383,7 @@ public class GitHubRepositoryService {
         return LocalDateTime.now(ZoneOffset.UTC);
     }
 
-    public record InstallationUrl(String installationUrl, LocalDateTime expiresAt) {
-    }
-
-    public record CallbackResult(Long teamId, String client) {
+    public record InstallationUrl(String installationUrl) {
     }
 
     public record AvailableRepository(

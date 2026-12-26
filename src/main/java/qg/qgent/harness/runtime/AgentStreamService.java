@@ -522,7 +522,6 @@ public class AgentStreamService {
                 run.getProjectId().toString(),
                 run.getTopicId().toString(),
                 null,
-                null,
                 run.getId().toString(),
                 payload));
     }

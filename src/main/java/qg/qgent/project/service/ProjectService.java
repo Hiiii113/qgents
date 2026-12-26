@@ -17,16 +17,14 @@ import qg.qgent.project.entity.ProjectMemberEntity;
 import qg.qgent.project.event.ProjectCreatedEvent;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
+import qg.qgent.project.mapper.view.ProjectMemberView;
 import qg.qgent.project.mapper.view.ProjectMembershipView;
 import qg.qgent.realtime.service.EventService;
-import qg.qgent.team.entity.TeamEntity;
-import qg.qgent.team.entity.TeamMemberEntity;
-import qg.qgent.team.mapper.TeamMapper;
-import qg.qgent.team.mapper.TeamMemberMapper;
 import qg.qgent.user.dto.AvatarConfirmResponse;
+import qg.qgent.user.mapper.UserMapper;
 
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Service
@@ -34,8 +32,7 @@ import java.util.Map;
 public class ProjectService {
     private final ProjectMapper projectMapper;
     private final ProjectMemberMapper memberMapper;
-    private final TeamMapper teamMapper;
-    private final TeamMemberMapper teamMemberMapper;
+    private final UserMapper userMapper;
     private final ProjectAccessService access;
     private final ApplicationEventPublisher eventPublisher;
     private final NotificationService notificationService;
@@ -44,35 +41,22 @@ public class ProjectService {
     private final AgentService agentService;
 
     /**
-     * 创建项目并初始化项目成员关系；团队所有者和管理员均可创建。
+     * 创建项目并初始化默认 Agent、默认 Topic 和创建者的管理员关系。
      */
     @Transactional
-    public ProjectResponse create(Long actor, Long teamId, ProjectCreateRequest request) {
-        TeamEntity team = requireTeamForUpdate(teamId);
-        access.requireTeamManager(team, actor);
+    public ProjectResponse create(Long actor, ProjectCreateRequest request) {
         ProjectEntity project = new ProjectEntity();
-        project.setTeamId(teamId);
         project.setCreatedBy(actor);
         project.setName(request.getName().trim());
         project.setDescription(request.getDescription());
         project.setStatus("ACTIVE");
         projectMapper.insert(project);
-        // 每个项目拥有自己的默认 Agent；默认 Topic在同一事务里把它加为成员。
+        // 每个项目拥有自己的默认 Agent；默认 Topic 在同一事务里把它加为成员。
         agentService.createDefaultAgent(project.getId());
 
         insertMember(project.getId(), actor, "PROJECT_ADMIN");
-        for (Long userId :
-            new LinkedHashSet<>(
-                request.getMemberIds() == null ? List.of() : request.getMemberIds())) {
-            if (actor.equals(userId)) {
-                continue;
-            }
-            requireTeamMember(teamId, userId);
-            insertMember(project.getId(), userId, "PROJECT_MEMBER");
-        }
         eventPublisher.publishEvent(
             new ProjectCreatedEvent(project.getId(), project.getName(), actor));
-        // 项目创建事务提交后保存事件，供团队最近动态展示。
         eventService.publish(
             project.getId(),
             null,
@@ -80,24 +64,21 @@ public class ProjectService {
             project.getId().toString(),
             Map.of(
                 "projectId",
-                id(project.getId()),
+                project.getId().toString(),
                 "name",
                 project.getName(),
                 "createdBy",
-                id(actor)));
+                actor.toString()));
         return ProjectViews.response(
             project, "PROJECT_ADMIN", memberMapper.countMembers(project.getId()));
     }
 
-    public PageSlice<ProjectResponse> list(Long actor, Long teamId, String cursor, Integer limit) {
-        requireTeam(teamId);
-        requireTeamMember(teamId, actor);
-        boolean teamOwner = access.isCanonicalTeamOwner(teamId, actor);
+    public PageSlice<ProjectResponse> list(Long actor, String cursor, Integer limit) {
         int size = KeysetPagination.pageSize(limit);
-        String scope = "team-projects:" + teamId + ":" + actor;
+        String scope = "projects:" + actor;
         Long anchor = KeysetPagination.decodeCursor(cursor, scope);
         List<ProjectMembershipView> rows =
-            projectMapper.selectAccessiblePage(teamId, actor, teamOwner, anchor, size + 1);
+            projectMapper.selectAccessiblePage(actor, anchor, size + 1);
         return KeysetPagination.keysetPage(
             rows, size, scope, ProjectMembershipView::getId, ProjectViews::response);
     }
@@ -113,7 +94,7 @@ public class ProjectService {
     @Transactional
     public ProjectResponse update(Long actor, Long projectId, ProjectUpdateRequest request) {
         ProjectEntity project = requireProjectForUpdate(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        access.requireAdmin(project, actor);
         requireActive(project);
         // PATCH 语义：name/description/avatarUrl 均可单独更新；全 null 时拒绝空更新
         if (request.getName() == null
@@ -150,7 +131,7 @@ public class ProjectService {
     public AvatarStorageService.AvatarCredential avatarCredential(
         Long actor, Long projectId, String mediaType, Long sizeBytes) {
         ProjectEntity project = requireProjectForUpdate(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        access.requireAdmin(project, actor);
         requireActive(project);
         return avatarStorage.createCredential("projects", projectId, mediaType, sizeBytes);
     }
@@ -161,7 +142,7 @@ public class ProjectService {
     @Transactional
     public AvatarConfirmResponse updateAvatar(Long actor, Long projectId, String objectKey) {
         ProjectEntity project = requireProjectForUpdate(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        access.requireAdmin(project, actor);
         requireActive(project);
         String publicUrl = avatarStorage.confirm("projects", projectId, objectKey);
         String previousAvatar = project.getAvatarUrl();
@@ -188,83 +169,78 @@ public class ProjectService {
         int size = KeysetPagination.pageSize(limit);
         String scope = "project-members:" + projectId;
         Long anchor = KeysetPagination.decodeCursor(cursor, scope);
-        List<ProjectMemberEntity> rows = memberMapper.selectMemberPage(projectId, anchor, size + 1);
+        List<ProjectMemberView> rows = memberMapper.selectMemberPage(projectId, anchor, size + 1);
         return KeysetPagination.keysetPage(
-            rows,
-            size,
-            scope,
-            ProjectMemberEntity::getUserId,
-            member ->
-                new ProjectMemberResponse(member.getUserId().toString(), member.getRole()));
+            rows, size, scope, ProjectMemberView::getUserId, ProjectService::memberResponse);
     }
 
     @Transactional
     public ProjectMemberResponse addMember(
         Long actor, Long projectId, ProjectMemberAddRequest request) {
-        ProjectEntity project = lockTeamThenProject(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        ProjectEntity project = requireProjectForUpdate(projectId);
+        access.requireAdmin(project, actor);
         requireActive(project);
-        requireTeamMember(project.getTeamId(), request.getUserId());
-        if (memberMapper.selectByProjectAndUser(projectId, request.getUserId()) != null) {
+        String role = request.getRole() == null ? "PROJECT_MEMBER" : requireMemberRole(request.getRole());
+        var user = userMapper.selectByEmail(request.getEmail().trim().toLowerCase(Locale.ROOT));
+        if (user == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "该邮箱尚未注册");
+        }
+        Long userId = user.getId();
+        if (memberMapper.selectByProjectAndUser(projectId, userId) != null) {
             throw conflict("PROJECT_MEMBER_ALREADY_EXISTS", "用户已是项目成员");
         }
-        insertMember(projectId, request.getUserId(), "PROJECT_MEMBER");
-        // 通知被加入项目的成员
+        insertMember(projectId, userId, role);
         notificationService.notify(
-            request.getUserId(),
+            userId,
             projectId,
             null,
             "PROJECT_ADDED",
             "你被加入项目 " + project.getName(),
             null,
             projectId.toString());
-        // 告知团队在线客户端有新项目成员。
-        eventService.publishTeamEvent(
-            project.getTeamId(),
+        eventService.publish(
+            projectId,
+            null,
             "project.member.added",
-            id(projectId),
-            Map.of("teamId", id(project.getTeamId()), "projectId", id(projectId)));
-        return new ProjectMemberResponse(request.getUserId().toString(), "PROJECT_MEMBER");
-    }
-
-    private String id(Long value) {
-        return value == null ? null : value.toString();
+            projectId.toString(),
+            Map.of("projectId", projectId.toString(), "userId", userId.toString()));
+        return new ProjectMemberResponse(
+            userId.toString(), user.getDisplayName(), user.getEmail(), user.getAvatarUrl(), role);
     }
 
     @Transactional
     public ProjectMemberResponse updateMember(
         Long actor, Long projectId, Long userId, ProjectMemberUpdateRequest request) {
-        ProjectEntity project = lockTeamThenProject(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        ProjectEntity project = requireProjectForUpdate(projectId);
+        access.requireAdmin(project, actor);
         requireActive(project);
-        if (!List.of("PROJECT_ADMIN", "PROJECT_MEMBER").contains(request.getRole())) {
-            throw invalid("项目角色仅支持 PROJECT_ADMIN 或 PROJECT_MEMBER");
-        }
-        requireProjectMember(projectId, userId);
-        if (access.isCanonicalTeamOwner(project.getTeamId(), userId)) {
-            throw new ApiException(
-                HttpStatus.CONFLICT,
-                "TEAM_OWNER_PROJECT_ROLE_INHERITED",
-                "团队所有者通过团队身份拥有项目管理员权限，不能通过项目成员接口调整");
-        }
-        memberMapper.updateRole(projectId, userId, request.getRole());
-        return new ProjectMemberResponse(userId.toString(), request.getRole());
+        String role = requireMemberRole(request.getRole());
+        ProjectMemberView member = requireMemberView(projectId, userId);
+        memberMapper.updateRole(projectId, userId, role);
+        member.setRole(role);
+        return memberResponse(member);
     }
 
     @Transactional
     public ProjectMemberResponse removeMember(Long actor, Long projectId, Long userId) {
-        ProjectEntity project = lockTeamThenProject(projectId);
-        access.requireProjectAdminAnyState(project, actor);
+        ProjectEntity project = requireProjectForUpdate(projectId);
+        access.requireAdmin(project, actor);
         requireActive(project);
-        ProjectMemberEntity target = requireProjectMember(projectId, userId);
-        if (access.isCanonicalTeamOwner(project.getTeamId(), userId)) {
-            throw new ApiException(
-                HttpStatus.CONFLICT,
-                "TEAM_OWNER_PROJECT_ROLE_INHERITED",
-                "团队所有者通过团队身份拥有项目管理员权限，不能通过项目成员接口移除");
-        }
+        ProjectMemberView member = requireMemberView(projectId, userId);
         memberMapper.deleteByProjectAndUser(projectId, userId);
-        return new ProjectMemberResponse(userId.toString(), target.getRole());
+        return memberResponse(member);
+    }
+
+    private String requireMemberRole(String role) {
+        if (!"PROJECT_ADMIN".equals(role) && !"PROJECT_MEMBER".equals(role)) {
+            throw invalid("项目角色仅支持 PROJECT_ADMIN 或 PROJECT_MEMBER");
+        }
+        return role;
+    }
+
+    private static ProjectMemberResponse memberResponse(ProjectMemberView member) {
+        return new ProjectMemberResponse(member.getUserId().toString(), member.getDisplayName(),
+            member.getEmail(), member.getAvatarUrl(), member.getRole());
     }
 
     private ProjectResponse transition(Long actor, Long projectId, String targetStatus) {
@@ -290,37 +266,12 @@ public class ProjectService {
         memberMapper.insert(member);
     }
 
-    private TeamMemberEntity requireTeamMember(Long teamId, Long userId) {
-        TeamMemberEntity member = teamMemberMapper.selectByTeamAndUser(teamId, userId);
-        if (member == null) {
-            throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY, "TEAM_MEMBER_REQUIRED", "用户必须属于该团队");
-        }
-        return member;
-    }
-
-    private ProjectMemberEntity requireProjectMember(Long projectId, Long userId) {
-        ProjectMemberEntity member = memberMapper.selectByProjectAndUser(projectId, userId);
+    private ProjectMemberView requireMemberView(Long projectId, Long userId) {
+        ProjectMemberView member = memberMapper.selectMemberView(projectId, userId);
         if (member == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "PROJECT_MEMBER_NOT_FOUND", "项目成员不存在");
         }
         return member;
-    }
-
-    private TeamEntity requireTeam(Long teamId) {
-        TeamEntity team = teamMapper.selectById(teamId);
-        if (team == null || !"ACTIVE".equals(team.getStatus())) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "TEAM_NOT_FOUND", "团队不存在或不可见");
-        }
-        return team;
-    }
-
-    private TeamEntity requireTeamForUpdate(Long teamId) {
-        TeamEntity team = teamMapper.selectByIdForUpdate(teamId);
-        if (team == null || !"ACTIVE".equals(team.getStatus())) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "TEAM_NOT_FOUND", "团队不存在或不可见");
-        }
-        return team;
     }
 
     private ProjectEntity requireActiveProject(Long projectId) {
@@ -337,22 +288,6 @@ public class ProjectService {
             throw new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或不可见");
         }
         return project;
-    }
-
-    /**
-     * 先锁团队再锁项目，与团队成员删除保持相同顺序。
-     */
-    private ProjectEntity lockTeamThenProject(Long projectId) {
-        ProjectEntity observed = projectMapper.selectById(projectId);
-        if (observed == null) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或不可见");
-        }
-        TeamEntity team = requireTeamForUpdate(observed.getTeamId());
-        ProjectEntity locked = requireProjectForUpdate(projectId);
-        if (!team.getId().equals(locked.getTeamId())) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或不可见");
-        }
-        return locked;
     }
 
     private void requireActive(ProjectEntity project) {

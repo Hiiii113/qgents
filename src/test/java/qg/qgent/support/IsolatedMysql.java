@@ -55,8 +55,7 @@ public final class IsolatedMysql implements AutoCloseable {
         try (var statement = session.getConnection().createStatement()) {
             statement.execute("""
                 INSERT INTO users(id,email,display_name,password_hash) VALUES (1,'a@example.org','A','unused');
-                INSERT INTO teams(id,owner_user_id,name) VALUES (1,1,'team');
-                INSERT INTO projects(id,team_id,created_by,name) VALUES (1,1,1,'project');
+                INSERT INTO projects(id,created_by,name) VALUES (1,1,'project');
                 INSERT INTO topics(id,project_id,created_by,name) VALUES (1,1,1,'A'),(2,1,1,'B');
                 INSERT INTO agents(id,project_id,name) VALUES (1,1,'A'),(2,1,'B');
                 """);

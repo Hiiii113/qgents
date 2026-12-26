@@ -29,8 +29,6 @@ import qg.qgent.chat.mapper.view.TopicMemberRow;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.support.TestIds;
-import qg.qgent.team.entity.TeamMemberEntity;
-import qg.qgent.team.mapper.TeamMemberMapper;
 
 /** WebSocket fan-out at the realtime domain boundary. */
 class EventServiceTest {
@@ -143,39 +141,25 @@ class EventServiceTest {
     }
 
     @Test
-    void notificationAndTeamFramesAreDeliveredAfterTheirTransactionCommits() {
+    void notificationFrameIsDeliveredAfterItsTransactionCommits() {
         Fixture fixture = new Fixture();
         Long userId = TestIds.next();
         Long notificationId = TestIds.next();
-        Long teamId = TestIds.next();
-        Long teammate = TestIds.next();
-        when(fixture.teamMembers.selectByTeamId(teamId))
-                .thenReturn(List.of(teamMember(userId), teamMember(teammate)));
         fixture.startBusinessTransaction();
         try {
             EventService service = fixture.service();
             service.publishNotification(
                     userId, notificationId, "notification.created", Map.of("title", "Hello"));
-            service.publishTeamEvent(
-                    teamId, "activity.created", "resource-1", Map.of("ok", true));
 
             verifyNoInteractions(fixture.realtime);
 
             fixture.commitBusinessTransaction();
 
-            ArgumentCaptor<Set<Long>> recipients = recipientCaptor();
-            ArgumentCaptor<RealtimeFrame> frames = ArgumentCaptor.forClass(RealtimeFrame.class);
-            verify(fixture.realtime, org.mockito.Mockito.times(2))
-                    .broadcastToUsers(recipients.capture(), frames.capture());
-            assertEquals(
-                    List.of(Set.of(userId), Set.of(userId, teammate)), recipients.getAllValues());
-            assertEquals(
-                    List.of("notification", "team"),
-                    frames.getAllValues().stream().map(RealtimeFrame::scope).toList());
-            assertEquals(userId.toString(), frames.getAllValues().getFirst().recipientUserId());
-            assertEquals(notificationId.toString(), frames.getAllValues().getFirst().resourceId());
-            assertEquals(teamId.toString(), frames.getAllValues().get(1).teamId());
-            assertEquals("resource-1", frames.getAllValues().get(1).resourceId());
+            ArgumentCaptor<RealtimeFrame> frame = ArgumentCaptor.forClass(RealtimeFrame.class);
+            verify(fixture.realtime).broadcastToUsers(eq(Set.of(userId)), frame.capture());
+            assertEquals("notification", frame.getValue().scope());
+            assertEquals(userId.toString(), frame.getValue().recipientUserId());
+            assertEquals(notificationId.toString(), frame.getValue().resourceId());
         } finally {
             fixture.clearBusinessTransaction();
         }
@@ -186,7 +170,6 @@ class EventServiceTest {
         Fixture fixture = new Fixture();
 
         fixture.service().publishNotification(null, TestIds.next(), "notification.created", Map.of());
-        fixture.service().publishTeamEvent(null, "activity.created", "resource-1", Map.of());
 
         verifyNoInteractions(fixture.realtime);
         assertFalse(TransactionSynchronizationManager.isSynchronizationActive());
@@ -226,7 +209,6 @@ class EventServiceTest {
         EventService service =
                 new EventService(
                         projectMembers,
-                        mock(TeamMemberMapper.class),
                         mock(TopicMapper.class),
                         hub);
 
@@ -237,6 +219,7 @@ class EventServiceTest {
         JsonNode json = new ObjectMapper().readTree(sent.getValue().getPayload());
         assertEquals("message.created", json.get("type").asText());
         assertEquals("project", json.get("scope").asText());
+        assertFalse(json.has("teamId"));
         assertEquals(projectId.toString(), json.get("projectId").asText());
         assertEquals("message-1", json.get("resourceId").asText());
         assertEquals("m-1", json.get("payload").get("messageId").asText());
@@ -253,20 +236,13 @@ class EventServiceTest {
         return member;
     }
 
-    private static TeamMemberEntity teamMember(Long userId) {
-        TeamMemberEntity member = new TeamMemberEntity();
-        member.setUserId(userId);
-        return member;
-    }
-
     private static final class Fixture {
         private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
-        private final TeamMemberMapper teamMembers = mock(TeamMemberMapper.class);
         private final TopicMapper groups = mock(TopicMapper.class);
         private final RealtimeHub realtime = mock(RealtimeHub.class);
 
         private EventService service() {
-            return new EventService(projectMembers, teamMembers, groups, realtime);
+            return new EventService(projectMembers, groups, realtime);
         }
 
         private void startBusinessTransaction() {
