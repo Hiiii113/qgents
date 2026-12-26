@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -28,7 +29,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.agent.service.AgentApplicationService;
@@ -100,7 +100,7 @@ class AgentPlanAndDeliveryFlowTest {
     @Test
     void topicAndDirectSmallTasksDeliverOnceWithoutStreamingLeakWorkspaceOrPlanAdoption() {
         HarnessFixture fx = new HarnessFixture(childExecutor);
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> {
                 java.util.function.Consumer<String> onDelta = inv.getArgument(1);
                 onDelta.accept("第一片");
@@ -138,7 +138,7 @@ class AgentPlanAndDeliveryFlowTest {
     void topicLargeTaskSendsOverviewUpdatesPlanUsesWorkspaceAndClearsRunDetailsAfterFinish() {
         HarnessFixture fx = new HarnessFixture(childExecutor);
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> {
                 java.util.function.Consumer<String> onDelta = inv.getArgument(1);
                 return switch (round.incrementAndGet()) {
@@ -222,7 +222,7 @@ class AgentPlanAndDeliveryFlowTest {
     void directLargeTaskSendsOverviewAndFinalReplyIndependentlyWithIsolatedPlan() {
         HarnessFixture fx = new HarnessFixture(childExecutor);
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> switch (round.incrementAndGet()) {
                 case 1 -> toolCall("send_direct_message", "{\"text\":\"好的，我先梳理步骤并开始处理。\"}");
                 case 2 -> toolCall(
@@ -264,7 +264,7 @@ class AgentPlanAndDeliveryFlowTest {
 
         List<ModelClient.Request> observedRequests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> {
                 observedRequests.add(inv.getArgument(0));
                 return switch (round.incrementAndGet()) {
@@ -310,7 +310,7 @@ class AgentPlanAndDeliveryFlowTest {
             List.of(new PlanStep("旧任务执行中步骤", PlanStepStatus.IN_PROGRESS)));
 
         List<ModelClient.Request> followupRequests = new CopyOnWriteArrayList<>();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> {
                 followupRequests.add(inv.getArgument(0));
                 return reply("这是一个简单问题的直接回答");
@@ -338,7 +338,7 @@ class AgentPlanAndDeliveryFlowTest {
 
         // 下一次运行调用 update_plan([]) 清空后无法回看旧版。
         AtomicInteger clearRound = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> clearRound.incrementAndGet() == 1
                 ? toolCall("update_plan", "{\"steps\":[]}")
                 : reply("已清空旧计划"));
@@ -356,7 +356,7 @@ class AgentPlanAndDeliveryFlowTest {
         HarnessFixture fx = new HarnessFixture(childExecutor);
         AtomicInteger round = new AtomicInteger();
         List<String> responses = new CopyOnWriteArrayList<>();
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             ModelClient.Request request = inv.getArgument(0);
             if (request.messages().getLast() instanceof ModelMessage.ToolResponseMessage tools) {
                 responses.add(tools.responses().getFirst().responseData());
@@ -385,7 +385,7 @@ class AgentPlanAndDeliveryFlowTest {
         HarnessFixture fx = new HarnessFixture(childExecutor);
         AtomicInteger rootRound = new AtomicInteger();
         AtomicInteger childRound = new AtomicInteger();
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             ModelClient.Request request = inv.getArgument(0);
             boolean child = ((ModelMessage.SystemMessage) request.messages().getFirst()).text().contains("temporary subagent");
             if (child) {
@@ -416,23 +416,21 @@ class AgentPlanAndDeliveryFlowTest {
         });
     }
 
-    private static Mono<ModelClient.Reply> reply(String text) {
-        return Mono.just(
-            new ModelClient.Reply(
-                new ModelMessage.AssistantMessage(text, List.of(), null),
-                "stop",
-                ModelClient.Usage.ZERO));
+    private static ModelClient.Reply reply(String text) {
+        return new ModelClient.Reply(
+            new ModelMessage.AssistantMessage(text, List.of(), null),
+            "stop",
+            ModelClient.Usage.ZERO);
     }
 
-    private static Mono<ModelClient.Reply> toolCall(String toolName, String argsJson) {
-        return Mono.just(
-            new ModelClient.Reply(
-                new ModelMessage.AssistantMessage(
-                    "",
-                    List.of(new ModelMessage.ToolCall("call-" + TestIds.next(), toolName, argsJson)),
-                    null),
-                "tool_calls",
-                ModelClient.Usage.ZERO));
+    private static ModelClient.Reply toolCall(String toolName, String argsJson) {
+        return new ModelClient.Reply(
+            new ModelMessage.AssistantMessage(
+                "",
+                List.of(new ModelMessage.ToolCall("call-" + TestIds.next(), toolName, argsJson)),
+                null),
+            "tool_calls",
+            ModelClient.Usage.ZERO);
     }
 
     private static final class HarnessFixture {
@@ -444,7 +442,7 @@ class AgentPlanAndDeliveryFlowTest {
         final Long agentB = TestIds.next();
         final Long defaultWorkspaceId = TestIds.next();
 
-        final ModelClient model = mock(ModelClient.class);
+        final ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         final TopicService topics = mock(TopicService.class);
         final MessageService messages = mock(MessageService.class);
         final RealtimeHub realtime = mock(RealtimeHub.class);
@@ -687,7 +685,7 @@ class AgentPlanAndDeliveryFlowTest {
                     mock(SandboxCommands.class),
                     workspaceService,
                     mock(WorkspaceRepositoryService.class),
-                    new AgentLoop(model, json, 10, 4, Duration.ofSeconds(15)),
+                    new AgentLoop(model, HarnessMetrics.noop(), 10, 4, Duration.ofSeconds(15)),
                     json,
                     briefing,
                     skills,

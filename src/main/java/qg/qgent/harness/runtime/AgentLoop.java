@@ -1,9 +1,9 @@
 package qg.qgent.harness.runtime;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import static qg.qgent.harness.runtime.RunMetricsCollector.elapsedMs;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import qg.qgent.harness.entity.FailureCode;
@@ -12,12 +12,11 @@ import qg.qgent.harness.model.ModelClient;
 import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.tool.ToolCallback;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -28,9 +27,7 @@ import java.util.function.Supplier;
  */
 @Component
 public class AgentLoop {
-    public static final int DEFAULT_MAX_ROUNDS = 100;
     private static final Logger log = LoggerFactory.getLogger(AgentLoop.class);
-    private static final Duration CANCELLATION_CHECK_INTERVAL = Duration.ofMillis(100);
     // 截断的工具调用参数不完整，执行只会得到误导性错误；先让模型自己缩小一步再重试。
     private static final int MAX_TRUNCATION_RECOVERIES = 2;
     private static final String TRUNCATION_RECOVERY_GUIDE =
@@ -48,25 +45,6 @@ public class AgentLoop {
 
     public AgentLoop(
         ModelClient model,
-        ObjectMapper json,
-        int maxParallelToolCalls,
-        Duration modelCallTimeout) {
-        this(model, json, DEFAULT_MAX_ROUNDS, maxParallelToolCalls, modelCallTimeout);
-    }
-
-    public AgentLoop(
-        ModelClient model,
-        ObjectMapper json,
-        int maxRounds,
-        int maxParallelToolCalls,
-        Duration modelCallTimeout) {
-        this(model, json, HarnessMetrics.noop(), maxRounds, maxParallelToolCalls, modelCallTimeout);
-    }
-
-    @Autowired
-    public AgentLoop(
-        ModelClient model,
-        ObjectMapper json,
         HarnessMetrics metrics,
         @Value("${app.agent.max-rounds:100}") int maxRounds,
         @Value("${app.agent.max-parallel-tool-calls:4}") int maxParallelToolCalls,
@@ -143,8 +121,7 @@ public class AgentLoop {
         BooleanSupplier cancelled,
         UpdateSource updates,
         RunStreamSink sink) {
-        long loopStartNanos = System.nanoTime();
-        RunMetricsState runMetrics = new RunMetricsState();
+        RunMetricsCollector runMetrics = new RunMetricsCollector();
         int truncationRecoveries = 0;
         int currentRound = 0;
         // 折叠间隔与用量锚点状态每段运行独立：续接的子对话不会沿用上一段运行的间隔。
@@ -177,7 +154,6 @@ public class AgentLoop {
                             budget,
                             toolDefinitions,
                             cancelled,
-                            loopStartNanos,
                             runMetrics);
                     if (compaction.terminalResult() != null) {
                         return compaction.terminalResult();
@@ -196,7 +172,6 @@ public class AgentLoop {
                         toolDefinitions,
                         sink,
                         cancelled,
-                        loopStartNanos,
                         runMetrics,
                         roundFirstTokenMs);
                 if (mainCall.terminalResult() != null) {
@@ -371,8 +346,7 @@ public class AgentLoop {
         ContextBudget budget,
         List<ModelClient.ToolDefinition> toolDefinitions,
         BooleanSupplier cancelled,
-        long loopStartNanos,
-        RunMetricsState runMetrics) {
+        RunMetricsCollector runMetrics) {
         List<ModelMessage> currentHistory = conversation.history();
         Optional<ContextCompactor.Plan> maybePlan =
             ContextCompactor.prepare(currentHistory, budget.recentBoundary(currentHistory));
@@ -388,10 +362,8 @@ public class AgentLoop {
                 plan.toRequest(budget.contextWindow()),
                 RunStreamSink.NONE,
                 cancelled,
-                loopStartNanos,
                 runMetrics,
-                new AtomicReference<>(),
-                new AtomicReference<>());
+                null);
         ModelCall call = attempt.call();
         long elapsedNanos = attempt.elapsedNanos();
         if (call.failureCode() != null) {
@@ -461,8 +433,7 @@ public class AgentLoop {
         List<ModelClient.ToolDefinition> toolDefinitions,
         RunStreamSink sink,
         BooleanSupplier cancelled,
-        long loopStartNanos,
-        RunMetricsState runMetrics,
+        RunMetricsCollector runMetrics,
         AtomicReference<Long> roundFirstTokenMs) {
         ModelCallAttempt first =
             executeMainModelCall(
@@ -471,7 +442,6 @@ public class AgentLoop {
                 toolDefinitions,
                 sink,
                 cancelled,
-                loopStartNanos,
                 runMetrics,
                 roundFirstTokenMs);
         ModelCall call = first.call();
@@ -513,7 +483,6 @@ public class AgentLoop {
                 budget,
                 toolDefinitions,
                 cancelled,
-                loopStartNanos,
                 runMetrics);
         if (compaction.terminalResult() != null) {
             return MainModelOutcome.failed(compaction.terminalResult());
@@ -535,7 +504,6 @@ public class AgentLoop {
                 toolDefinitions,
                 sink,
                 cancelled,
-                loopStartNanos,
                 runMetrics,
                 roundFirstTokenMs);
         ModelCall retryCall = retry.call();
@@ -561,8 +529,7 @@ public class AgentLoop {
         List<ModelClient.ToolDefinition> toolDefinitions,
         RunStreamSink sink,
         BooleanSupplier cancelled,
-        long loopStartNanos,
-        RunMetricsState runMetrics,
+        RunMetricsCollector runMetrics,
         AtomicReference<Long> roundFirstTokenMs) {
         List<ModelMessage> messages = new ArrayList<>(sentHistory.size() + 1);
         messages.add(new ModelMessage.SystemMessage(systemPrompt));
@@ -571,9 +538,7 @@ public class AgentLoop {
             new ModelClient.Request(messages, toolDefinitions),
             sink,
             cancelled,
-            loopStartNanos,
             runMetrics,
-            runMetrics.firstTokenMs,
             roundFirstTokenMs);
     }
 
@@ -581,9 +546,7 @@ public class AgentLoop {
         ModelClient.Request request,
         RunStreamSink sink,
         BooleanSupplier cancelled,
-        long loopStartNanos,
-        RunMetricsState runMetrics,
-        AtomicReference<Long> firstTokenMs,
+        RunMetricsCollector runMetrics,
         AtomicReference<Long> roundFirstTokenMs) {
         long modelStartNanos = System.nanoTime();
         try {
@@ -592,9 +555,8 @@ public class AgentLoop {
                     request,
                     sink,
                     cancelled,
-                    loopStartNanos,
                     modelStartNanos,
-                    firstTokenMs,
+                    runMetrics,
                     roundFirstTokenMs);
             long elapsedNanos = System.nanoTime() - modelStartNanos;
             runMetrics.addModelNanos(elapsedNanos);
@@ -607,31 +569,8 @@ public class AgentLoop {
         }
     }
 
-    private static Result cancelledResult(int rounds, RunMetricsState runMetrics) {
+    private static Result cancelledResult(int rounds, RunMetricsCollector runMetrics) {
         return new Result(false, "Agent 运行已取消", rounds, runMetrics.snapshot());
-    }
-
-    private static Metrics snapshot(
-        ModelClient.Usage usage,
-        Long ttftMs,
-        long modelTimeMs,
-        long toolTimeMs,
-        int toolCalls,
-        int failedToolCalls) {
-        return new Metrics(
-            usage.promptTokens(),
-            usage.completionTokens(),
-            usage.cachedTokens(),
-            usage.reasoningTokens(),
-            ttftMs,
-            modelTimeMs,
-            toolTimeMs,
-            toolCalls,
-            failedToolCalls);
-    }
-
-    private static long elapsedMs(long startNanos) {
-        return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
     }
 
     private static List<ModelClient.ToolDefinition> toolDefinitions(List<ToolCallback> tools) {
@@ -641,71 +580,35 @@ public class AgentLoop {
             .toList();
     }
 
-    /**
-     * 一轮模型调用：上游可重试失败且本轮尚未输出正文时，同一轮只重试一次。
-     */
     private ModelCall callModel(
         ModelClient.Request request,
         RunStreamSink sink,
         BooleanSupplier cancelled,
-        long loopStartNanos,
         long modelStartNanos,
-        AtomicReference<Long> firstTokenMs,
+        RunMetricsCollector runMetrics,
         AtomicReference<Long> roundFirstTokenMs) {
         AtomicBoolean emitted = new AtomicBoolean();
         try {
-            return new ModelCall(
-                chat(
-                    request,
-                    sink,
-                    cancelled,
-                    loopStartNanos,
-                    modelStartNanos,
-                    firstTokenMs,
-                    roundFirstTokenMs,
-                    emitted),
-                null,
-                false,
-                emitted.get());
-        } catch (RuntimeException exception) {
-            FailureCode code = failureCode(exception);
-            if (code == null) throw exception;
-            boolean overflow = isContextLengthExceeded(exception);
-            if (!code.upstreamRetryable() || emitted.get() || stopped(cancelled)) {
-                return new ModelCall(null, code, overflow, emitted.get());
-            }
-            try {
-                return new ModelCall(
-                    chat(
-                        request,
-                        sink,
-                        cancelled,
-                        loopStartNanos,
-                        modelStartNanos,
-                        firstTokenMs,
-                        roundFirstTokenMs,
-                        emitted),
-                    null,
-                    false,
-                    emitted.get());
-            } catch (RuntimeException retryException) {
-                FailureCode retryCode = failureCode(retryException);
-                if (retryCode == null) throw retryException;
-                return new ModelCall(
-                    null, retryCode, isContextLengthExceeded(retryException), emitted.get());
-            }
+            ModelClient.Reply reply = model.stream(
+                request,
+                text -> {
+                    if (stopped(cancelled)) return;
+                    emitted.set(true);
+                    if (roundFirstTokenMs != null) {
+                        runMetrics.recordFirstToken();
+                        roundFirstTokenMs.compareAndSet(null, elapsedMs(modelStartNanos));
+                    }
+                    sink.delta(text);
+                },
+                cancelled,
+                modelCallTimeout);
+            return new ModelCall(reply, null, false, emitted.get());
+        } catch (CancellationException cancellation) {
+            if (!stopped(cancelled)) throw cancellation;
+            return new ModelCall(null, null, false, emitted.get());
+        } catch (ModelFailureException failure) {
+            return new ModelCall(null, failure.code(), failure.isContextLengthExceeded(), emitted.get());
         }
-    }
-
-    private static FailureCode failureCode(RuntimeException exception) {
-        if (exception instanceof ModelFailureException modelFailure) return modelFailure.code();
-        if (exception instanceof ModelCallTimeoutException) return FailureCode.UPSTREAM_TIMEOUT;
-        return null;
-    }
-
-    private static boolean isContextLengthExceeded(RuntimeException exception) {
-        return exception instanceof ModelFailureException modelFailure
-            && modelFailure.isContextLengthExceeded();
     }
 
     private static String failureText(FailureCode code) {
@@ -719,38 +622,6 @@ public class AgentLoop {
 
     private static boolean stopped(BooleanSupplier cancelled) {
         return Thread.currentThread().isInterrupted() || cancelled.getAsBoolean();
-    }
-
-    /**
-     * 消费模型流：正文增量交给实时层，聚合后的助手消息与结束原因由模型客户端给出。
-     */
-    private ModelClient.Reply chat(
-        ModelClient.Request request,
-        RunStreamSink sink,
-        BooleanSupplier cancelled,
-        long loopStartNanos,
-        long modelStartNanos,
-        AtomicReference<Long> firstTokenMs,
-        AtomicReference<Long> roundFirstTokenMs,
-        AtomicBoolean emitted) {
-        Mono<Long> cancellation = Flux.interval(CANCELLATION_CHECK_INTERVAL)
-            .filter(tick -> cancelled.getAsBoolean())
-            .next();
-        return model.stream(
-                request,
-                text -> {
-                    if (text != null && !text.isEmpty()) {
-                        firstTokenMs.compareAndSet(null, elapsedMs(loopStartNanos));
-                        roundFirstTokenMs.compareAndSet(null, elapsedMs(modelStartNanos));
-                        emitted.set(true);
-                    }
-                    // 思考内容不进正文流；取消后立即停止推送。
-                    if (!cancelled.getAsBoolean()) sink.delta(text);
-                })
-            // 约束的是整轮调用，不会被新分片重置。
-            .timeout(modelCallTimeout, Mono.error(ModelCallTimeoutException::new))
-            .takeUntilOther(cancellation)
-            .block();
     }
 
     private record ModelCall(
@@ -789,39 +660,6 @@ public class AgentLoop {
             return new CompactionOutcome(false, terminalResult);
         }
     }
-
-    private static final class RunMetricsState {
-        private final AtomicReference<Long> firstTokenMs = new AtomicReference<>();
-        private ModelClient.Usage totalUsage = ModelClient.Usage.ZERO;
-        private long modelTimeMs;
-        private long toolTimeMs;
-        private int totalToolCalls;
-        private int failedToolCalls;
-
-        private void addUsage(ModelClient.Usage usage) {
-            totalUsage = totalUsage.plus(usage);
-        }
-
-        private void addModelNanos(long elapsedNanos) {
-            modelTimeMs += Math.max(0L, elapsedNanos / 1_000_000L);
-        }
-
-        private void addToolMs(long elapsedMs) {
-            toolTimeMs += elapsedMs;
-        }
-
-        private void addTools(int total, int failed) {
-            totalToolCalls += total;
-            failedToolCalls += failed;
-        }
-
-        private Metrics snapshot() {
-            return AgentLoop.snapshot(
-                totalUsage, firstTokenMs.get(), modelTimeMs, toolTimeMs, totalToolCalls, failedToolCalls);
-        }
-    }
-
-    private static final class ModelCallTimeoutException extends RuntimeException {}
 
     public record Metrics(
         long promptTokens,

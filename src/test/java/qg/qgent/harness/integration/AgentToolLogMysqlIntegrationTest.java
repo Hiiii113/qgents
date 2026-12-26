@@ -30,6 +30,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.function.Consumer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -65,6 +66,7 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.github.tool.GitHubCapability;
 import qg.qgent.github.tool.GitHubTools;
+import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.briefing.BriefingService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
@@ -72,6 +74,7 @@ import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.model.ModelClient;
+import qg.qgent.harness.model.ModelStream;
 import qg.qgent.harness.model.ModelMessage.AssistantMessage;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
 import qg.qgent.harness.model.ModelMessage;
@@ -115,7 +118,6 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
 import qg.qgent.workspace.service.WorkspaceService;
-import reactor.core.publisher.Mono;
 
 /**
  * 隔离 MySQL 端到端行为验证（#59）：
@@ -412,7 +414,8 @@ class AgentToolLogMysqlIntegrationTest {
                     }
 
                     @Override
-                    public Mono<Reply> stream(Request request, java.util.function.Consumer<String> onTextDelta) {
+                    public Reply streamAttempt(
+                        Request request, Consumer<String> onTextDelta, ModelStream stream) {
                         String userText = request.messages().get(1).toString();
                         boolean isChild = userText.contains("检查 notes.txt");
                         if (isChild) {
@@ -504,7 +507,8 @@ class AgentToolLogMysqlIntegrationTest {
                     }
 
                     @Override
-                    public Mono<Reply> stream(Request request, java.util.function.Consumer<String> onTextDelta) {
+                    public Reply streamAttempt(
+                        Request request, Consumer<String> onTextDelta, ModelStream stream) {
                         int step = betaStep.incrementAndGet();
                         return switch (step) {
                             case 1 -> toolCalls(
@@ -568,7 +572,8 @@ class AgentToolLogMysqlIntegrationTest {
                     }
 
                     @Override
-                    public Mono<Reply> stream(Request request, java.util.function.Consumer<String> onTextDelta) {
+                    public Reply streamAttempt(
+                        Request request, Consumer<String> onTextDelta, ModelStream stream) {
                         if (cancelStep.incrementAndGet() == 1) {
                             return toolCalls(
                                     new ToolCall("beta-cmd-cancel", "run_command", "{\"command\":[\"hang-cancel\"]}"));
@@ -774,7 +779,7 @@ class AgentToolLogMysqlIntegrationTest {
             AgentService agents,
             ProjectAccessService access,
             McpToolCallbacks mcp) {
-        AgentLoop loop = new AgentLoop(model, json, 12, 4, Duration.ofSeconds(30));
+        AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofSeconds(30));
         return new AgentChatService(
                 github,
                 sandboxCommands,
@@ -804,12 +809,12 @@ class AgentToolLogMysqlIntegrationTest {
                 qg.qgent.support.TestPlans.empty());
     }
 
-    private static Mono<ModelClient.Reply> toolCalls(ToolCall... calls) {
-        return Mono.just(new ModelClient.Reply(new AssistantMessage("", List.of(calls), null), "tool_calls"));
+    private static ModelClient.Reply toolCalls(ToolCall... calls) {
+        return new ModelClient.Reply(new AssistantMessage("", List.of(calls), null), "tool_calls");
     }
 
-    private static Mono<ModelClient.Reply> finalReply(String text) {
-        return Mono.just(new ModelClient.Reply(new AssistantMessage(text, List.of(), null), "stop"));
+    private static ModelClient.Reply finalReply(String text) {
+        return new ModelClient.Reply(new AssistantMessage(text, List.of(), null), "stop");
     }
 
     private static String startedChildRunId(ModelClient.Request request) {

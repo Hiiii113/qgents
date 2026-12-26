@@ -10,6 +10,8 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,7 +22,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import qg.qgent.support.MapperTestSupport;
 import org.springframework.context.ApplicationEventPublisher;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.agent.service.AgentApplicationService;
@@ -43,6 +44,7 @@ import qg.qgent.chat.service.MessageViews;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.github.tool.GitHubCapability;
+import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.briefing.BriefingService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.RunStatus;
@@ -50,6 +52,7 @@ import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
+import qg.qgent.harness.model.ModelStream;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.runtime.AgentChatService;
 import qg.qgent.harness.runtime.AgentLoop;
@@ -111,7 +114,7 @@ class LoginCollaborationFlowTest {
         AtomicReference<List<String>> feSecondRoundUserTexts = new AtomicReference<>();
 
         var harness = new CollaborationHarness();
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
@@ -234,7 +237,7 @@ class LoginCollaborationFlowTest {
         CountDownLatch completed = new CountDownLatch(1);
         var harness = new CollaborationHarness();
 
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
@@ -277,22 +280,28 @@ class LoginCollaborationFlowTest {
         CountDownLatch nlStopHandled = new CountDownLatch(1);
 
         var harness = new CollaborationHarness();
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
                     String userText = text(req.messages().get(1));
                     if (sys.contains("temporary subagent")) {
                         childStarted.countDown();
-                        return Mono.create(sink -> sink.onCancel(() -> {}));
+                        ModelStream stream = invocation.getArgument(2);
+                        return stream.await(new CompletableFuture<ModelClient.Reply>());
                     }
                     if (sys.contains("你是后端 Agent") && userText.contains("目标运行-登录")) {
                         if (loginBeCalls.incrementAndGet() == 1) {
                             targetLoginBeStarted.countDown();
                             return toolCall("start_subagent", "{\"instruction\":\"后台检查\"}");
                         }
-                        return Mono.create(
-                                sink -> sink.onCancel(() -> targetBeWasInterrupted.set(true)));
+                        ModelStream stream = invocation.getArgument(2);
+                        try {
+                            return stream.await(new CompletableFuture<ModelClient.Reply>());
+                        } catch (CancellationException cancelled) {
+                            targetBeWasInterrupted.set(true);
+                            throw cancelled;
+                        }
                     }
                     if (sys.contains("你是后端 Agent") && userText.contains("其他话题任务")) {
                         otherTopicBeStarted.countDown();
@@ -398,7 +407,7 @@ class LoginCollaborationFlowTest {
                 };
 
         var harness = new CollaborationHarness(delayedFirstExecutor);
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request req = invocation.getArgument(0);
                     String sys = text(req.messages().getFirst());
@@ -466,13 +475,14 @@ class LoginCollaborationFlowTest {
         AtomicReference<String> freshRunInput = new AtomicReference<>();
 
         var harness = new CollaborationHarness();
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request req = invocation.getArgument(0);
                     String userText = text(req.messages().get(1));
                     if (beCalls.incrementAndGet() == 1) {
                         firstRunBlocked.countDown();
-                        return Mono.create(sink -> sink.onCancel(() -> {}));
+                        ModelStream stream = invocation.getArgument(2);
+                        return stream.await(new CompletableFuture<ModelClient.Reply>());
                     }
                     freshRunInput.set(userText);
                     freshRunDone.countDown();
@@ -536,7 +546,7 @@ class LoginCollaborationFlowTest {
         AtomicInteger beCalls = new AtomicInteger();
 
         var harness = new CollaborationHarness();
-        when(harness.model.stream(any(), any()))
+        when(harness.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     int call = beCalls.incrementAndGet();
                     if (call == 1) {
@@ -632,7 +642,7 @@ class LoginCollaborationFlowTest {
         final Long beAgentId = TestIds.next();
 
         final ObjectMapper json = new ObjectMapper();
-        final ModelClient model = mock(ModelClient.class);
+        final ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         final ChatHistoryService history = mock(ChatHistoryService.class);
         final NotificationService notifications = mock(NotificationService.class);
         final RealtimeHub realtime = mock(RealtimeHub.class);
@@ -805,7 +815,7 @@ class LoginCollaborationFlowTest {
             GitHubCapability github =
                     new GitHubCapability(
                             mock(SandboxCommands.class), mock(GitHubRepositoryService.class));
-            AgentLoop loop = new AgentLoop(model, json, 12, 4, Duration.ofSeconds(15));
+            AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofSeconds(15));
             this.agentChatService =
                     new AgentChatService(
                             github,
@@ -1032,18 +1042,16 @@ class LoginCollaborationFlowTest {
         return m;
     }
 
-    private static Mono<ModelClient.Reply> reply(String content) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(content, List.of(), null), null));
+    private static ModelClient.Reply reply(String content) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(content, List.of(), null), null);
     }
 
-    private static Mono<ModelClient.Reply> toolCall(String name, String arguments) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(
-                                "", List.of(new ModelMessage.ToolCall("call-1", name, arguments)), null),
-                        null));
+    private static ModelClient.Reply toolCall(String name, String arguments) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(
+                            "", List.of(new ModelMessage.ToolCall("call-1", name, arguments)), null),
+                    null);
     }
 
     private static String text(ModelMessage message) {

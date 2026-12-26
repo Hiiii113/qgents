@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -39,7 +40,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
@@ -107,7 +107,7 @@ class WorkspaceEnvironmentFlowTest {
     void plainQaCreatesZeroWorkspaceRowsDirectoriesOrSandboxes() {
         Fixture fx = new Fixture(tempDir, childExecutor);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -162,7 +162,7 @@ class WorkspaceEnvironmentFlowTest {
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -228,7 +228,7 @@ class WorkspaceEnvironmentFlowTest {
                 "11223344556677889900aabbccddeeff00112233");
         List<Long> writtenWorkspaces = new CopyOnWriteArrayList<>();
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation ->
                                 switch (rounds.incrementAndGet()) {
@@ -271,7 +271,7 @@ class WorkspaceEnvironmentFlowTest {
         when(fx.sandboxCommands.run(eq(11L), anyString(), anyList(), anyInt()))
                 .thenReturn(ToolOutput.ok("ok"));
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation ->
                                 switch (rounds.incrementAndGet()) {
@@ -319,7 +319,7 @@ class WorkspaceEnvironmentFlowTest {
         AtomicReference<ModelClient.Request> rootRound1 = new AtomicReference<>();
         AtomicReference<ModelClient.Request> rootRound2 = new AtomicReference<>();
 
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request request = invocation.getArgument(0);
@@ -372,7 +372,7 @@ class WorkspaceEnvironmentFlowTest {
         Fixture fx = new Fixture(tempDir, childExecutor);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request request = invocation.getArgument(0);
@@ -410,7 +410,7 @@ class WorkspaceEnvironmentFlowTest {
     void directChatCreatesItsOwnWorkspaceOnlyWhenCodeWriteIsUsed() throws IOException {
         Fixture fx = new Fixture(tempDir, childExecutor);
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation ->
                                 rounds.incrementAndGet() == 1
@@ -445,7 +445,7 @@ class WorkspaceEnvironmentFlowTest {
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         List<Long> workspacesWritten = new CopyOnWriteArrayList<>();
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -497,31 +497,30 @@ class WorkspaceEnvironmentFlowTest {
         Fixture fx = new Fixture(tempDir, childExecutor);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
                             if (rounds.incrementAndGet() == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "c-read",
-                                                                        "read_file",
-                                                                        "{\"path\":\"README.md\"}"),
-                                                                new ModelMessage.ToolCall(
-                                                                        "c-find",
-                                                                        "find_files",
-                                                                        "{\"glob\":\"**/*.java\"}"),
-                                                                new ModelMessage.ToolCall(
-                                                                        "c-grep",
-                                                                        "grep_search",
-                                                                        "{\"pattern\":\"needle\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(100, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "c-read",
+                                                                    "read_file",
+                                                                    "{\"path\":\"README.md\"}"),
+                                                            new ModelMessage.ToolCall(
+                                                                    "c-find",
+                                                                    "find_files",
+                                                                    "{\"glob\":\"**/*.java\"}"),
+                                                            new ModelMessage.ToolCall(
+                                                                    "c-grep",
+                                                                    "grep_search",
+                                                                    "{\"pattern\":\"needle\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(100, 20, 0, 0));
                             }
                             return reply("Done.");
                         });
@@ -588,30 +587,29 @@ class WorkspaceEnvironmentFlowTest {
                             return ToolOutput.ok("src/App.java:1:class App {}");
                         });
         AtomicInteger rounds = new AtomicInteger();
-        when(fx.model.stream(any(), any()))
+        when(fx.model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation ->
                                 rounds.incrementAndGet() == 1
-                                        ? Mono.just(
-                                                new ModelClient.Reply(
-                                                        new ModelMessage.AssistantMessage(
-                                                                "",
-                                                                List.of(
-                                                                        new ModelMessage.ToolCall(
-                                                                                "c-read",
-                                                                                "read_file",
-                                                                                "{\"path\":\"App.java\"}"),
-                                                                        new ModelMessage.ToolCall(
-                                                                                "c-find",
-                                                                                "find_files",
-                                                                                "{\"glob\":\"**/*.java\"}"),
-                                                                        new ModelMessage.ToolCall(
-                                                                                "c-grep",
-                                                                                "grep_search",
-                                                                                "{\"pattern\":\"class\"}")),
-                                                                null),
-                                                        "tool_calls",
-                                                        new ModelClient.Usage(100, 20, 0, 0)))
+                                        ? new ModelClient.Reply(
+                                                    new ModelMessage.AssistantMessage(
+                                                            "",
+                                                            List.of(
+                                                                    new ModelMessage.ToolCall(
+                                                                            "c-read",
+                                                                            "read_file",
+                                                                            "{\"path\":\"App.java\"}"),
+                                                                    new ModelMessage.ToolCall(
+                                                                            "c-find",
+                                                                            "find_files",
+                                                                            "{\"glob\":\"**/*.java\"}"),
+                                                                    new ModelMessage.ToolCall(
+                                                                            "c-grep",
+                                                                            "grep_search",
+                                                                            "{\"pattern\":\"class\"}")),
+                                                            null),
+                                                    "tool_calls",
+                                                    new ModelClient.Usage(100, 20, 0, 0))
                                         : reply("Done."));
 
         try (var runner = Executors.newSingleThreadExecutor()) {
@@ -641,23 +639,21 @@ class WorkspaceEnvironmentFlowTest {
         return (ModelMessage.UserMessage) request.messages().get(1);
     }
 
-    private static Mono<ModelClient.Reply> reply(String text) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(text, List.of(), null),
-                        "stop",
-                        new ModelClient.Usage(100, 20, 0, 0)));
+    private static ModelClient.Reply reply(String text) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(text, List.of(), null),
+                    "stop",
+                    new ModelClient.Usage(100, 20, 0, 0));
     }
 
-    private static Mono<ModelClient.Reply> toolCall(String id, String name, String argsJson) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(
-                                "",
-                                List.of(new ModelMessage.ToolCall(id, name, argsJson)),
-                                null),
-                        "tool_calls",
-                        new ModelClient.Usage(100, 20, 0, 0)));
+    private static ModelClient.Reply toolCall(String id, String name, String argsJson) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(
+                            "",
+                            List.of(new ModelMessage.ToolCall(id, name, argsJson)),
+                            null),
+                    "tool_calls",
+                    new ModelClient.Usage(100, 20, 0, 0));
     }
 
     private static final class Fixture {
@@ -674,7 +670,7 @@ class WorkspaceEnvironmentFlowTest {
         final SandboxCommands sandboxCommands = mock(SandboxCommands.class);
         final SandboxFiles codeAccess = mock(SandboxFiles.class);
         final SandboxSessionManager sessions = mock(SandboxSessionManager.class);
-        final ModelClient model = mock(ModelClient.class);
+        final ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         final TopicService topics = mock(TopicService.class);
         final TopicMemoryService topicMemory = mock(TopicMemoryService.class);
         final AgentChatService service;
@@ -820,7 +816,7 @@ class WorkspaceEnvironmentFlowTest {
             when(streams.sink(any())).thenReturn(RunStreamSink.NONE);
 
             when(model.modelName()).thenReturn("test-model");
-            AgentLoop loop = new AgentLoop(model, json, 10, 4, Duration.ofSeconds(15));
+            AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 10, 4, Duration.ofSeconds(15));
 
             McpToolCallbacks mcp = mock(McpToolCallbacks.class);
             when(mcp.forRun(any(), any(), any())).thenReturn(List.of());

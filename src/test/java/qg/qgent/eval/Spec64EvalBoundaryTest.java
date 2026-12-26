@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -40,7 +41,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
@@ -950,7 +950,7 @@ class Spec64EvalBoundaryTest {
                     workspaces,
                     workspaceRepos,
                     Clock.fixed(Instant.parse("2026-12-15T00:00:00Z"), ZoneOffset.UTC));
-            AgentLoop loop = new AgentLoop(model, JSON, 100, 4, Duration.ofSeconds(30));
+            AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 100, 4, Duration.ofSeconds(30));
             this.service =
                 new AgentChatService(
                     new GitHubCapability(sandboxCommands, mock(GitHubRepositoryService.class)),
@@ -992,17 +992,17 @@ class Spec64EvalBoundaryTest {
     }
 
     private static ModelClient scriptedModel(long contextWindow, ScriptedStep handler) {
-        ModelClient model = mock(ModelClient.class);
+        ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         when(model.modelName()).thenReturn("deepseek-flash-controlled");
         when(model.baseUrl()).thenReturn("https://controlled.local");
         when(model.contextWindow()).thenReturn(contextWindow);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
             .thenAnswer(inv -> {
                 ModelClient.Request req = inv.getArgument(0);
                 try {
-                    return Mono.just(handler.apply(req));
+                    return handler.apply(req);
                 } catch (Exception e) {
-                    return Mono.error(e);
+                    throw e;
                 }
             });
         return model;

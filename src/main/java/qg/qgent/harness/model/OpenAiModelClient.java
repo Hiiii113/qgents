@@ -47,10 +47,10 @@ import java.util.function.Consumer;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Mono;
+import qg.qgent.harness.entity.FailureCode;
 
 /**
- * 用官方 OpenAI Java SDK 调用 OpenAI 兼容接口；流式的超时与重试由运行层控制。
+ * 用官方 OpenAI Java SDK 调用 OpenAI 兼容接口；流式的超时与重试由 ModelStream 控制。
  */
 @Service
 public class OpenAiModelClient implements ModelClient, DisposableBean {
@@ -164,64 +164,45 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         return completion.choices().get(0).message().content().orElse("");
     }
 
-    /**
-     * 订阅一轮流式回复；取消时先断开底层请求，避免首包之前留下悬挂连接。
-     */
     @Override
-    public Mono<Reply> stream(Request request, Consumer<String> textDelta) {
-        return Mono.create(
-            sink -> {
-                StreamConnection connection = new StreamConnection(transport);
-                sink.onCancel(connection::cancel);
-                ChatCompletionAccumulator accumulator = ChatCompletionAccumulator.create();
-                StringBuilder reasoning = new StringBuilder();
-                AtomicReference<Usage> capturedUsage = new AtomicReference<>(Usage.ZERO);
-                AsyncStreamResponse<ChatCompletionChunk> stream =
-                    client.withOptions(
-                            options ->
-                                options
-                                    .httpClient(connection)
-                                    // 流式响应不能由 SDK 重试或限时，整轮时限由 AgentLoop 控制。
-                                    .maxRetries(0)
-                                    .timeout(
-                                        Timeout.builder().request(Duration.ZERO).build()))
-                        .chat()
-                        .completions()
-                        .createStreaming(streamParams(request));
-                stream.subscribe(
-                    new AsyncStreamResponse.Handler<>() {
-                        @Override
-                        public void onNext(ChatCompletionChunk chunk) {
-                            if (connection.cancelled.get()) return;
-                            // 标准 OpenAI 流在尾帧返回空 choices + usage，DeepSeek 可能与 finish_reason 同帧。
-                            chunk.usage().ifPresent(usage -> capturedUsage.set(extractUsage(usage)));
-                            if (chunk.choices().isEmpty()) return;
-                            appendReasoning(chunk, reasoning);
-                            // DeepSeek 可把 usage 和 finish_reason 放在同一帧。SDK 聚合器把含 usage 的帧当成独立尾帧。
-                            accumulator.accumulate(chunk.usage().isPresent()
-                                ? chunk.toBuilder().usage(Optional.empty()).build()
-                                : chunk);
-                            for (ChatCompletionChunk.Choice choice : chunk.choices()) {
-                                choice.delta().content().filter(text -> !text.isEmpty()).ifPresent(textDelta);
-                            }
-                        }
+    public Reply streamAttempt(Request request, Consumer<String> textDelta, ModelStream control) {
+        StreamConnection connection = new StreamConnection(transport);
+        StreamReply response = new StreamReply();
+        CompletableFuture<Void> finished = new CompletableFuture<>();
+        AsyncStreamResponse<ChatCompletionChunk> stream =
+            client.withOptions(
+                    options -> options
+                        .httpClient(connection)
+                        .maxRetries(0)
+                        .timeout(Timeout.builder().request(Duration.ZERO).build()))
+                .chat()
+                .completions()
+                .createStreaming(streamParams(request));
+        stream.subscribe(
+            new AsyncStreamResponse.Handler<>() {
+                @Override
+                public void onNext(ChatCompletionChunk chunk) {
+                    if (!connection.cancelled.get() && !control.isCancelled()) {
+                        response.accept(chunk, textDelta);
+                    }
+                }
 
-                        @Override
-                        public void onComplete(Optional<Throwable> error) {
-                            if (error.isPresent()) {
-                                // 429/5xx 带上分类交给运行层决定是否重试，其他错误保持原样。
-                                sink.error(ModelFailureException.translate(error.get()));
-                                return;
-                            }
-                            try {
-                                sink.success(reply(accumulator, reasoning, capturedUsage.get()));
-                            } catch (RuntimeException truncated) {
-                                // 没有结束原因的流不完整，截断的工具调用不能交给上层执行。
-                                sink.error(truncated);
-                            }
-                        }
-                    }, connection::startReading);
-            });
+                @Override
+                public void onComplete(Optional<Throwable> error) {
+                    if (error.isPresent()) {
+                        finished.completeExceptionally(ModelFailureException.translate(error.get()));
+                    } else {
+                        finished.complete(null);
+                    }
+                }
+            },
+            connection::startReading);
+        try {
+            control.await(finished);
+            return response.reply();
+        } finally {
+            if (!finished.isDone()) connection.cancel();
+        }
     }
 
     @Override
@@ -413,6 +394,39 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
                     break;
                 }
             }
+        }
+    }
+
+    private static final class StreamReply {
+        private final ChatCompletionAccumulator accumulator = ChatCompletionAccumulator.create();
+        private final StringBuilder reasoning = new StringBuilder();
+        private Usage usage = Usage.ZERO;
+        private boolean hasChoices;
+        private boolean finished;
+
+        private void accept(ChatCompletionChunk chunk, Consumer<String> textDelta) {
+            // Usage 可能与 finish_reason 同帧，也可能在结束后才单独出现。
+            chunk.usage().ifPresent(value -> usage = extractUsage(value));
+            if (finished || chunk.choices().isEmpty()) return;
+
+            hasChoices = true;
+            appendReasoning(chunk, reasoning);
+            // SDK 将带 usage 的帧视为统计帧，因此只聚合该帧的 choice。
+            accumulator.accumulate(chunk.usage().isPresent()
+                ? chunk.toBuilder().usage(Optional.empty()).build()
+                : chunk);
+            for (ChatCompletionChunk.Choice choice : chunk.choices()) {
+                choice.delta().content().filter(text -> !text.isEmpty()).ifPresent(textDelta);
+                if (choice.finishReason().isPresent()) finished = true;
+            }
+        }
+
+        private Reply reply() {
+            if (!hasChoices) {
+                throw new ModelFailureException(
+                    FailureCode.UPSTREAM_SERVER_ERROR, new IllegalStateException("Empty model stream"));
+            }
+            return OpenAiModelClient.reply(accumulator, reasoning, usage);
         }
     }
 

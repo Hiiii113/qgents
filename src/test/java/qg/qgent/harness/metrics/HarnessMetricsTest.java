@@ -2,10 +2,11 @@ package qg.qgent.harness.metrics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.concurrent.CompletableFuture;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.List;
@@ -14,12 +15,12 @@ import org.junit.jupiter.api.Test;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.model.AiModelProperties;
 import qg.qgent.harness.model.ModelClient;
+import qg.qgent.harness.model.ModelStream;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.runtime.AgentLoop;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.support.TestIds;
-import reactor.core.publisher.Mono;
 
 class HarnessMetricsTest {
 
@@ -27,7 +28,7 @@ class HarnessMetricsTest {
     void recordsLlmTokensTtftAndNormalizedToolMetricsAcrossRounds() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         HarnessMetrics metrics = new HarnessMetrics(registry);
-        ModelClient model = mock(ModelClient.class);
+        ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         when(model.modelName()).thenReturn("deepseek-chat");
         when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
 
@@ -48,16 +49,15 @@ class HarnessMetricsTest {
                 "stop",
                 new ModelClient.Usage(150, 30, 80, 0));
 
-        when(model.stream(any(), any()))
-            .thenAnswer(inv -> Mono.just(toolRound))
+        when(model.streamAttempt(any(), any(), any()))
+            .thenAnswer(inv -> toolRound)
             .thenAnswer(inv -> {
                 @SuppressWarnings("unchecked")
                 Consumer<String> delta = inv.getArgument(1);
                 delta.accept("done");
-                return Mono.just(finalRound);
+                return finalRound;
             });
 
-        ObjectMapper json = new ObjectMapper();
         List<ToolCallback> tools =
             List.of(
                 ToolCallback.of("mcp_1a_search_abcdef123456", "mcp", "{}", false, args -> ToolOutput.ok("ok")),
@@ -68,7 +68,7 @@ class HarnessMetricsTest {
                     false,
                     args -> ToolOutput.error("NOT_FOUND", "missing")));
 
-        AgentLoop loop = new AgentLoop(model, json, metrics, 5, 4, Duration.ofSeconds(30));
+        AgentLoop loop = new AgentLoop(model, metrics, 5, 4, Duration.ofSeconds(30));
         AgentLoop.Result result =
             loop.run(
                 TestIds.next(),
@@ -104,20 +104,25 @@ class HarnessMetricsTest {
     void recordsTimeoutAndTruncatedLlmOutcomes() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         HarnessMetrics metrics = new HarnessMetrics(registry);
-        ModelClient model = mock(ModelClient.class);
+        ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         when(model.modelName()).thenReturn("deepseek-chat");
         when(model.contextWindow()).thenReturn(AiModelProperties.DEFAULT_CONTEXT_WINDOW);
-        when(model.stream(any(), any()))
-            .thenReturn(Mono.never())
-            .thenReturn(Mono.never())
+        when(model.streamAttempt(any(), any(), any()))
+            .thenAnswer(invocation -> {
+                ModelStream stream = invocation.getArgument(2);
+                return stream.await(new CompletableFuture<ModelClient.Reply>());
+            })
+            .thenAnswer(invocation -> {
+                ModelStream stream = invocation.getArgument(2);
+                return stream.await(new CompletableFuture<ModelClient.Reply>());
+            })
             .thenReturn(
-                Mono.just(
-                    new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage("cut", List.of(), null),
-                        "length",
-                        new ModelClient.Usage(40, 10, 0, 0))));
+                new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage("cut", List.of(), null),
+                    "length",
+                    new ModelClient.Usage(40, 10, 0, 0)));
 
-        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), metrics, 3, 2, Duration.ofMillis(50));
+        AgentLoop loop = new AgentLoop(model, metrics, 3, 2, Duration.ofMillis(50));
         AgentLoop.Result timedOut =
             loop.run(TestIds.next(), "sys", List.of(new ModelMessage.UserMessage("a")), List::of, () -> false);
         AgentLoop.Result truncated =

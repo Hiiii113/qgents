@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.chat.entity.TopicEntity;
@@ -409,13 +411,30 @@ class AgentStreamServiceTest {
     void memberLookupFailureKeepsTheRunAndPublishesNoAudience() {
         AgentRunEntity run = run();
         when(groups.memberUserIds(run.getTopicId()))
-            .thenThrow(new IllegalStateException("group removed"));
+            .thenThrow(new DataAccessResourceFailureException("topic lookup failed"));
         RunStreamSink sink = service.sink(run);
         run.setStatus(RunStatus.SUCCEEDED);
         sink.finished();
         verify(realtime, org.mockito.Mockito.atLeastOnce())
             .broadcastToUsers(eq(Set.of()), any(RealtimeFrame.class));
         assertThat(recent(run, run.getCreatedBy()).getStatus()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void nextFrameUsesCurrentTopicMembersAfterRevocation() {
+        AgentRunEntity run = run();
+        Long removed = TestIds.next();
+        Set<Long> current = Set.of(run.getCreatedBy());
+        Set<Long> original = Set.of(run.getCreatedBy(), removed);
+        when(groups.memberUserIds(run.getTopicId())).thenReturn(original, current);
+
+        RunStreamSink sink = service.sink(run);
+        sink.toolStarted("call-1", "read_file", "{\"path\":\"notes.txt\"}");
+
+        var order = inOrder(realtime);
+        order.verify(realtime).broadcastToUsers(eq(original), any(RealtimeFrame.class));
+        order.verify(realtime).broadcastToUsers(eq(current), any(RealtimeFrame.class));
+        order.verifyNoMoreInteractions();
     }
 
     private void stubAgent(Long agentId, String name) {

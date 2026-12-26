@@ -1,17 +1,25 @@
 package qg.qgent.harness.model;
 
-import reactor.core.publisher.Mono;
-
+import java.time.Duration;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 public interface ModelClient {
     String complete(String systemPrompt, String userPrompt);
 
     /**
-     * 发出正文增量，流完整结束后返回助手消息。取消订阅时关闭本轮请求。
+     * 同步等待一轮回复，同时转发非空正文增量。取消会关闭正在进行的请求并抛出 CancellationException。
      */
-    Mono<Reply> stream(Request request, Consumer<String> textDelta);
+    default Reply stream(
+        Request request, Consumer<String> textDelta, BooleanSupplier cancelled, Duration timeout) {
+        return ModelStream.run(this, request, textDelta, cancelled, timeout);
+    }
+
+    /**
+     * 传输层执行一次请求，使用 stream 的截止时间和取消信号等待响应。
+     */
+    Reply streamAttempt(Request request, Consumer<String> textDelta, ModelStream stream);
 
     default String modelName() {
         return null;
