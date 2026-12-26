@@ -33,7 +33,7 @@ public class VerificationCodeMailer {
     /**
      * 注册验证码邮件，用于校验邮箱真实归属。
      */
-    @Async
+    @Async("mailExecutor")
     public void sendRegistration(String email, String code, Duration ttl) {
         send(email, code, "Qgents 注册验证码", "验证你的 Qgents 邮箱", "你正在注册 Qgents 账号，本次验证码为：", ttl);
     }
@@ -41,7 +41,7 @@ public class VerificationCodeMailer {
     /**
      * 密码重置验证码邮件。
      */
-    @Async
+    @Async("mailExecutor")
     public void sendPasswordReset(String email, String code, Duration ttl) {
         send(email, code, "Qgents 重置密码验证码", "重置你的 Qgents 密码", "你正在重置 Qgents 账户密码，本次验证码为：", ttl);
     }

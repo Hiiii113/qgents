@@ -85,7 +85,9 @@ public class SecurityConfiguration {
                     .requestMatchers(
                         "/actuator/prometheus",
                         "/actuator/health",
-                        "/actuator/info")
+                        "/actuator/info",
+                        "/actuator/metrics",
+                        "/actuator/metrics/**")
                     .permitAll()
                     .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/error")
                     .permitAll()

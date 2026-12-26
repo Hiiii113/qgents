@@ -3,6 +3,7 @@ package qg.qgent.common.config;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -43,12 +44,16 @@ public class JacksonTimeConfiguration {
     }
 
     /**
-     * 全局 ObjectMapper：注册 JDK8/JSR310 等模块与 UTC 时间序列化模块。
+     * 全局 ObjectMapper：注册 JDK8/JSR310 等模块与 UTC 时间序列化模块，
+     * 禁用数字时间戳格式，确保 Instant（如 RealtimeFrame.sentAt）等时间类型统一输出 ISO-8601 字符串。
      */
     @Bean
     @ConditionalOnMissingBean(ObjectMapper.class)
     ObjectMapper objectMapper(com.fasterxml.jackson.databind.Module utcLocalDateTimeModule) {
-        return new ObjectMapper().findAndRegisterModules().registerModule(utcLocalDateTimeModule);
+        return new ObjectMapper()
+            .findAndRegisterModules()
+            .registerModule(utcLocalDateTimeModule)
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     /**
