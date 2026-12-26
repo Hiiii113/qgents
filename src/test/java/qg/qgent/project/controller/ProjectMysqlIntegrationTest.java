@@ -127,6 +127,19 @@ class ProjectMysqlIntegrationTest {
                     {"email":"bob@example.test","role":"OWNER"}
                     """))
                 .andExpect(status().isUnprocessableEntity());
+            mvc.perform(patch(memberPath + "/" + carol).contentType("application/json").content("""
+                    {"role":"PROJECT_MEMBER"}
+                    """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.role").value("PROJECT_MEMBER"));
+            mvc.perform(delete(memberPath + "/" + carol))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userId").value(carol));
+            mvc.perform(post(memberPath).contentType("application/json").content("""
+                    {"email":"carol@example.test","role":"PROJECT_ADMIN"}
+                    """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.role").value("PROJECT_ADMIN"));
 
             authenticate(bob);
             mvc.perform(get("/api/v1/projects"))
