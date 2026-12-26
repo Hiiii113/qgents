@@ -1,5 +1,6 @@
 package qg.qgent.harness.service;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -151,24 +152,12 @@ public class AgentRunService {
         int updated =
             runs.update(
                 null,
-                Wrappers.<AgentRunEntity>lambdaUpdate()
+                completionUpdate(run, totalRounds, finishedAt)
                     .set(AgentRunEntity::getStatus, status)
                     .set(
                         AgentRunEntity::getFailureCode,
                         status == RunStatus.FAILED ? run.getFailureCode() : null)
                     .set(AgentRunEntity::getResult, result)
-                    .set(AgentRunEntity::getRounds, totalRounds)
-                    .set(AgentRunEntity::getPromptTokens, orZero(run.getPromptTokens()))
-                    .set(AgentRunEntity::getCompletionTokens, orZero(run.getCompletionTokens()))
-                    .set(AgentRunEntity::getCachedTokens, orZero(run.getCachedTokens()))
-                    .set(AgentRunEntity::getReasoningTokens, orZero(run.getReasoningTokens()))
-                    .set(AgentRunEntity::getTtftMs, run.getTtftMs())
-                    .set(AgentRunEntity::getModelTimeMs, orZero(run.getModelTimeMs()))
-                    .set(AgentRunEntity::getToolTimeMs, orZero(run.getToolTimeMs()))
-                    .set(AgentRunEntity::getToolCalls, orZero(run.getToolCalls()))
-                    .set(AgentRunEntity::getFailedToolCalls, orZero(run.getFailedToolCalls()))
-                    .set(AgentRunEntity::getModelName, run.getModelName())
-                    .set(AgentRunEntity::getFinishedAt, finishedAt)
                     .eq(AgentRunEntity::getId, run.getId())
                     .eq(AgentRunEntity::getStatus, RunStatus.RUNNING));
         if (updated > 0) {
@@ -187,22 +176,10 @@ public class AgentRunService {
         int cancelled =
             runs.update(
                 null,
-                Wrappers.<AgentRunEntity>lambdaUpdate()
+                completionUpdate(run, totalRounds, finishedAt)
                     .set(AgentRunEntity::getStatus, RunStatus.CANCELLED)
                     .set(AgentRunEntity::getFailureCode, null)
                     .set(AgentRunEntity::getResult, cancellationResult)
-                    .set(AgentRunEntity::getRounds, totalRounds)
-                    .set(AgentRunEntity::getPromptTokens, orZero(run.getPromptTokens()))
-                    .set(AgentRunEntity::getCompletionTokens, orZero(run.getCompletionTokens()))
-                    .set(AgentRunEntity::getCachedTokens, orZero(run.getCachedTokens()))
-                    .set(AgentRunEntity::getReasoningTokens, orZero(run.getReasoningTokens()))
-                    .set(AgentRunEntity::getTtftMs, run.getTtftMs())
-                    .set(AgentRunEntity::getModelTimeMs, orZero(run.getModelTimeMs()))
-                    .set(AgentRunEntity::getToolTimeMs, orZero(run.getToolTimeMs()))
-                    .set(AgentRunEntity::getToolCalls, orZero(run.getToolCalls()))
-                    .set(AgentRunEntity::getFailedToolCalls, orZero(run.getFailedToolCalls()))
-                    .set(AgentRunEntity::getModelName, run.getModelName())
-                    .set(AgentRunEntity::getFinishedAt, finishedAt)
                     .eq(AgentRunEntity::getId, run.getId())
                     .eq(AgentRunEntity::getStatus, RunStatus.CANCELLING));
         if (cancelled > 0) {
@@ -223,6 +200,23 @@ public class AgentRunService {
             run.setRounds(current.getRounds());
             run.setFinishedAt(current.getFinishedAt());
         }
+    }
+
+    private LambdaUpdateWrapper<AgentRunEntity> completionUpdate(
+        AgentRunEntity run, int totalRounds, LocalDateTime finishedAt) {
+        return Wrappers.<AgentRunEntity>lambdaUpdate()
+            .set(AgentRunEntity::getRounds, totalRounds)
+            .set(AgentRunEntity::getPromptTokens, orZero(run.getPromptTokens()))
+            .set(AgentRunEntity::getCompletionTokens, orZero(run.getCompletionTokens()))
+            .set(AgentRunEntity::getCachedTokens, orZero(run.getCachedTokens()))
+            .set(AgentRunEntity::getReasoningTokens, orZero(run.getReasoningTokens()))
+            .set(AgentRunEntity::getTtftMs, run.getTtftMs())
+            .set(AgentRunEntity::getModelTimeMs, orZero(run.getModelTimeMs()))
+            .set(AgentRunEntity::getToolTimeMs, orZero(run.getToolTimeMs()))
+            .set(AgentRunEntity::getToolCalls, orZero(run.getToolCalls()))
+            .set(AgentRunEntity::getFailedToolCalls, orZero(run.getFailedToolCalls()))
+            .set(AgentRunEntity::getModelName, run.getModelName())
+            .set(AgentRunEntity::getFinishedAt, finishedAt);
     }
 
     public void resume(AgentRunEntity run, String instruction) {
