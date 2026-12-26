@@ -183,8 +183,9 @@ class ProjectMemoryDiscoveryServiceTest {
         TopicEntity sourceTopic = group(source, project, TopicEntity.KIND_TOPIC, false, "研发讨论");
         groupMemories.writeByAgent(project, source, "- 结论：先做邮箱登录");
         when(chatTopics.selectById(source)).thenReturn(sourceTopic);
-        when(chatTopics.selectOne(any()))
-                .thenReturn(group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
+        TopicEntity targetTopic = group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic");
+        when(chatTopics.selectOne(any())).thenReturn(targetTopic);
+        when(chatTopics.selectByIdForUpdate(target)).thenReturn(targetTopic);
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(target)).thenReturn(List.of(agent));
@@ -226,10 +227,10 @@ class ProjectMemoryDiscoveryServiceTest {
     void suggestionIsNotSentWhenTheDefaultAgentIsNotInTheTopic() {
         Long project = TestIds.next(), group = TestIds.next(), agent = TestIds.next();
         groupMemories.writeByAgent(project, group, "- 结论：先做邮箱登录");
-        when(chatTopics.selectById(group))
-                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
-        when(chatTopics.selectOne(any()))
-                .thenReturn(group(group, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
+        TopicEntity defaultTopic = group(group, project, TopicEntity.KIND_TOPIC, true, "项目Topic");
+        when(chatTopics.selectById(group)).thenReturn(defaultTopic);
+        when(chatTopics.selectOne(any())).thenReturn(defaultTopic);
+        when(chatTopics.selectByIdForUpdate(group)).thenReturn(defaultTopic);
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(agentMapper.selectById(agent)).thenReturn(agent(agent));
@@ -305,8 +306,9 @@ class ProjectMemoryDiscoveryServiceTest {
         TopicEntity sourceTopic =
                 group(source, project, TopicEntity.KIND_TOPIC, false, "研发讨论");
         when(chatTopics.selectById(source)).thenReturn(sourceTopic);
-        when(chatTopics.selectOne(any()))
-                .thenReturn(group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic"));
+        TopicEntity targetTopic = group(target, project, TopicEntity.KIND_TOPIC, true, "项目Topic");
+        when(chatTopics.selectOne(any())).thenReturn(targetTopic);
+        when(chatTopics.selectByIdForUpdate(target)).thenReturn(targetTopic);
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(target)).thenReturn(List.of(agent));
@@ -525,6 +527,7 @@ class ProjectMemoryDiscoveryServiceTest {
                 group(group, project, TopicEntity.KIND_TOPIC, true, groupName);
         when(chatTopics.selectById(group)).thenReturn(defaultTopic);
         when(chatTopics.selectOne(any())).thenReturn(defaultTopic);
+        when(chatTopics.selectByIdForUpdate(group)).thenReturn(defaultTopic);
         when(agentMapper.selectDefaultAgent(project)).thenReturn(agent(agent));
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent(agent)));
         when(groupAgents.selectAgentIds(group)).thenReturn(List.of(agent));

@@ -50,17 +50,28 @@ jobs:
         shell: pwsh
         run: |
           $required = @(
+            'agent.mapper.AgentMapperTest'
+            'chat.mapper.DirectConversationMapperTest'
             'chat.mapper.MessageTypeMysqlIntegrationTest'
-            'chat.service.ChatHistorySearchMysqlIntegrationTest'
             'chat.mapper.MessageLatestSequenceMysqlIntegrationTest'
+            'chat.mapper.TopicMapperTest'
+            'chat.service.ChatHistorySearchMysqlIntegrationTest'
+            'chat.service.TopicVisibilityMysqlIntegrationTest'
             'eval.EvalIsolatedMysqlTest'
             'github.controller.GitHubInstallationMysqlIntegrationTest'
             'harness.integration.AgentToolLogMysqlIntegrationTest'
             'harness.mapper.AgentPlanMapperTest'
             'harness.mapper.AgentRunMapperTest'
+            'harness.mapper.AgentRunToolMapperTest'
             'harness.service.AgentRunServiceTest'
+            'mcp.mapper.McpMapperTest'
+            'notification.mapper.NotificationMapperTest'
             'project.controller.ProjectMysqlIntegrationTest'
+            'project.mapper.ProjectMapperTest'
             'sandbox.runtime.DockerSandboxCommandIntegrationTest'
+            'skill.mapper.SkillMapperTest'
+            'user.mapper.UserMapperTest'
+            'user.service.AvatarServiceTest'
           )
           foreach ($suite in $required) {
             $path = "target/surefire-reports/TEST-qg.qgent.$suite.xml"

@@ -9,14 +9,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -77,20 +73,6 @@ class MessageServiceDirectTest {
     private final Long actor = TestIds.next();
     private final Long agentId = TestIds.next();
 
-    @BeforeEach
-    void initializeMetadata() {
-        initialize(TopicEntity.class);
-        initialize(MessageEntity.class);
-    }
-
-    private static void initialize(Class<?> entity) {
-        if (TableInfoHelper.getTableInfo(entity) == null) {
-            TableInfoHelper.initTableInfo(
-                    new MapperBuilderAssistant(new MybatisConfiguration(), "MessageServiceDirectTest"),
-                    entity);
-        }
-    }
-
     @Test
     void userMessageInAnAgentConversationTriggersThatAgentWithoutMentionsOrTopicMemory() {
         TopicEntity conversation = directConversation();
@@ -138,7 +120,7 @@ class MessageServiceDirectTest {
         stored.setContent("{\"text\":\"重试这一条\"}");
         stored.setClientMessageId("client-1");
         stored.setCreatedAt(java.time.LocalDateTime.now());
-        when(messageMapper.selectOne(any())).thenReturn(stored);
+        when(messageMapper.selectByClientMessageId(conversationId, "client-1")).thenReturn(stored);
 
         service.sendInConversation(actor, conversation, body);
 
@@ -167,7 +149,7 @@ class MessageServiceDirectTest {
     @Test
     void anAgentCanOnlyReplyInTheConversationWhereItIsThePeer() {
         TopicEntity conversation = directConversation();
-        when(groupMapper.selectOne(any())).thenReturn(conversation);
+        when(groupMapper.selectByIdForUpdate(conversationId)).thenReturn(conversation);
         when(directConversations.countAgentPeer(conversationId, agentId)).thenReturn(0);
 
         ApiException denied =
@@ -204,7 +186,7 @@ class MessageServiceDirectTest {
     }
 
     private void givenConversation(TopicEntity conversation) {
-        when(groupMapper.selectOne(any())).thenReturn(conversation);
+        when(groupMapper.selectByIdForUpdate(conversationId)).thenReturn(conversation);
         when(messageMapper.nextSequence(conversationId)).thenReturn(1L);
         when(messageMapper.insert(any(MessageEntity.class)))
                 .thenAnswer(

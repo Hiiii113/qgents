@@ -5,15 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -43,24 +39,6 @@ import qg.qgent.user.mapper.UserMapper;
 /** Topic消息的发送、引用与 Agent 身份验证。 */
 class MessageServiceTest {
 
-    @BeforeEach
-    void initializeMetadataBeforeEachTest() {
-        initializeMybatisMetadata();
-    }
-
-    private static void initializeMybatisMetadata() {
-        if (TableInfoHelper.getTableInfo(TopicEntity.class) == null) {
-            TableInfoHelper.initTableInfo(
-                    new MapperBuilderAssistant(new MybatisConfiguration(), "MessageServiceTest"),
-                    TopicEntity.class);
-        }
-        if (TableInfoHelper.getTableInfo(MessageEntity.class) == null) {
-            TableInfoHelper.initTableInfo(
-                    new MapperBuilderAssistant(new MybatisConfiguration(), "MessageServiceTest"),
-                    MessageEntity.class);
-        }
-    }
-
     @Test
     void agentCannotReplyInTopicItHasNotJoined() {
         Long topicId = TestIds.next(), agentId = TestIds.next();
@@ -70,7 +48,7 @@ class MessageServiceTest {
         MessageMapper messages = mock(MessageMapper.class);
         TopicMapper groups = mock(TopicMapper.class);
         TopicService groupService = mock(TopicService.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         doThrow(
                         new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -140,7 +118,7 @@ class MessageServiceTest {
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
         TopicMapper groups = mock(TopicMapper.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         MessageService service =
                 new MessageService(
                         messages,
@@ -179,7 +157,7 @@ class MessageServiceTest {
         TopicMapper groups = mock(TopicMapper.class);
         TopicService groupService = mock(TopicService.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         doThrow(
                         new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -227,7 +205,7 @@ class MessageServiceTest {
         TopicMapper groups = mock(TopicMapper.class);
         TopicService groupService = mock(TopicService.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         doThrow(
                         new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -277,7 +255,7 @@ class MessageServiceTest {
         when(agentMapper.selectBatchIds(any())).thenReturn(List.of(agent));
         MessageMapper messages = mock(MessageMapper.class);
         TopicMapper groups = mock(TopicMapper.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
@@ -327,10 +305,10 @@ class MessageServiceTest {
         group.setProjectId(projectId);
         MessageMapper messages = mock(MessageMapper.class);
         TopicMapper groups = mock(TopicMapper.class);
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> stored = new AtomicReference<>();
-        when(messages.selectOne(any())).thenAnswer(invocation -> stored.get());
+        when(messages.selectByClientMessageId(any(), any())).thenAnswer(invocation -> stored.get());
         when(messages.insert(any(MessageEntity.class)))
                 .thenAnswer(invocation -> {
                     stored.set(invocation.getArgument(0));
@@ -414,8 +392,8 @@ class MessageServiceTest {
         MessageMapper messages = mock(MessageMapper.class);
         TopicMapper groups = mock(TopicMapper.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
-        when(groups.selectOne(any())).thenReturn(group);
-        when(messages.selectOne(any())).thenReturn(null, existing);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
+        when(messages.selectByClientMessageId(any(), any())).thenReturn(null, existing);
         when(messages.nextSequence(topicId)).thenReturn(2L);
         when(messages.insert(any(MessageEntity.class)))
                 .thenThrow(new DuplicateKeyException("duplicate"));
@@ -454,7 +432,7 @@ class MessageServiceTest {
         Long agentId = TestIds.next();
         group.setId(topicId);
         group.setProjectId(TestIds.next());
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
@@ -506,7 +484,7 @@ class MessageServiceTest {
         Long agentId = TestIds.next();
         group.setId(topicId);
         group.setProjectId(TestIds.next());
-        when(groups.selectOne(any())).thenReturn(group);
+        when(groups.selectByIdForUpdate(any())).thenReturn(group);
         when(messages.nextSequence(topicId)).thenReturn(1L);
         AtomicReference<MessageEntity> inserted = new AtomicReference<>();
         when(messages.insert(any(MessageEntity.class)))
@@ -635,7 +613,7 @@ class MessageServiceTest {
         image.setMessageType("IMAGE");
         image.setContent("{\"attachmentId\":\"9\"}");
         MessageEntity last = message(topicId, 10L, "第一条");
-        when(messages.selectList(any())).thenReturn(List.of(first, image, last));
+        when(messages.selectPageBeforeSequence(any(), any(), anyInt())).thenReturn(List.of(first, image, last));
         UserEntity user = new UserEntity();
         user.setId(actor);
         user.setDisplayName("小王");
@@ -703,7 +681,7 @@ class MessageServiceTest {
         topic.setName("登录联调");
         topic.setCreatedBy(initiatingUserId);
         TopicMapper groupMapper = mock(TopicMapper.class);
-        when(groupMapper.selectOne(any())).thenReturn(topic);
+        when(groupMapper.selectByIdForUpdate(any())).thenReturn(topic);
         MessageMapper messages = mock(MessageMapper.class);
         when(messages.nextSequence(topicId)).thenReturn(5L, 6L);
         doAnswer(invocation -> {
