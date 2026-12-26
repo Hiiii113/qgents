@@ -30,16 +30,16 @@ class KeysetPaginationTest {
     void pageWithMoreRowsReturnsAnchorCursorAndLastPageStops() {
         PageSlice<String> first =
                 KeysetPagination.keysetPage(
-                        List.of(1L, 2L, 3L), 2, "teams:list", row -> row, String::valueOf);
+                        List.of(1L, 2L, 3L), 2, "projects:list", row -> row, String::valueOf);
 
         assertTrue(first.getPage().isHasMore());
         assertEquals(List.of("1", "2"), first.getData());
         assertEquals(
-                2L, KeysetPagination.decodeCursor(first.getPage().getNextCursor(), "teams:list"));
+                2L, KeysetPagination.decodeCursor(first.getPage().getNextCursor(), "projects:list"));
 
         PageSlice<String> last =
                 KeysetPagination.keysetPage(
-                        List.of(3L), 2, "teams:list", row -> row, String::valueOf);
+                        List.of(3L), 2, "projects:list", row -> row, String::valueOf);
 
         assertFalse(last.getPage().isHasMore());
         assertNull(last.getPage().getNextCursor());
@@ -49,27 +49,27 @@ class KeysetPaginationTest {
     void cursorFromAnotherScopeIsRejected() {
         String cursor =
                 KeysetPagination.keysetPage(
-                                List.of(1L, 2L), 1, "teams:list", row -> row, String::valueOf)
+                                List.of(1L, 2L), 1, "projects:list", row -> row, String::valueOf)
                         .getPage()
                         .getNextCursor();
 
         ApiException error =
                 assertThrows(
                         ApiException.class,
-                        () -> KeysetPagination.decodeCursor(cursor, "teams:members"));
+                        () -> KeysetPagination.decodeCursor(cursor, "projects:members"));
 
         assertEquals("INVALID_CURSOR", error.code());
     }
 
     @Test
     void blankCursorMeansFirstPageAndInvalidCursorsAreRejected() {
-        assertNull(KeysetPagination.decodeCursor("  ", "teams:list"));
+        assertNull(KeysetPagination.decodeCursor("  ", "projects:list"));
 
         for (String invalid : List.of("not-base64!!", "a".repeat(513), "dGVhbXM6bGlzdA")) {
             ApiException error =
                     assertThrows(
                             ApiException.class,
-                            () -> KeysetPagination.decodeCursor(invalid, "teams:list"));
+                            () -> KeysetPagination.decodeCursor(invalid, "projects:list"));
             assertEquals("INVALID_CURSOR", error.code());
         }
     }

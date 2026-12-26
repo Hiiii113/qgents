@@ -35,7 +35,7 @@
 
 | 你关心的问题 | Qgents 的处理 |
 | --- | --- |
-| 讨论和实现在哪里发生？ | 团队 → 项目 → Topic。在 Topic 里 @ Agent，运行与讨论保留在同一处。 |
+| 讨论和实现在哪里发生？ | 项目 → Topic。在 Topic 里 @ Agent，运行与讨论保留在同一处。 |
 | Agent 凭什么知道项目规矩？ | 项目共享记忆、Topic 记忆、Agent 私有记忆与项目 Skill 统一装配到项目上下文。 |
 | 怎么避免模型直接弄乱代码？ | 用户命令在独立 Docker 沙箱中执行，代码改动进入 Workspace 和 Git 分支。 |
 | 怎么看到 Agent 正在做什么？ | 流式回复、工具状态、运行进度与取消入口通过 WebSocket 推送。 |
@@ -52,7 +52,7 @@ Qgents 目前处于 **MVP 阶段**，适合本地体验、技术探索和继续�
 | 路径 | 需要安装 | 说明 |
 | --- | --- | --- |
 | 只看界面（Mock） | Node.js `^20.19` 或 `>=22.12` | 前端使用 Vite 8；不需要 Java、MySQL、Redis 或 Docker。 |
-| 真实本地开发 | JDK 21、Maven 3.9+、Docker（含 Compose v2） | 另需用于生成 RSA 密钥的 `openssl`，以及前端所需的 Node.js。 |
+| 真实本地开发 | JDK 21、Maven 3.9+、Docker（含 Compose v2） | 前端另需 Node.js。 |
 
 ### 方案一：只启动前端，先看界面
 
@@ -97,20 +97,7 @@ cp .env.example .env
 
 `.env.example` 同时列出了可选服务的开关。只想完成首次本地启动时，先把必填占位值替换掉即可；OSS、FCM、GitHub App 和公网 MCP 都可以稍后再配。
 
-#### 3. 准备登录密钥
-
-登录密码由前端用 RSA 公钥加密，后端用私钥解密。两者必须成对，并且两侧 `keyId` 一致。
-
-仓库只带公钥。没有现成私钥时，可以生成一把：
-
-```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out src/main/resources/rsa/private_key.pem
-openssl pkey -in src/main/resources/rsa/private_key.pem -pubout
-```
-
-第二条命令会把公钥打印到终端。后端私钥路径由 `.env` 的 `RSA_PRIVATE_KEY_PATH` 指向，`RSA_KEY_ID` 默认是 `rsa-2026-08`。前端把刚才输出的公钥内容（从 `BEGIN PUBLIC KEY` 到 `END PUBLIC KEY`）填进 `VITE_RSA_PUBLIC_KEY`，并保持 `VITE_RSA_KEY_ID` 与后端一致。公钥可以保留换行，也可以写成带 `\n` 的单行字符串。
-
-#### 4. 启动 MySQL、Redis 并构建沙箱镜像
+#### 3. 启动 MySQL、Redis 并构建沙箱镜像
 
 ```sh
 docker compose up -d --wait mysql redis
@@ -124,7 +111,7 @@ docker compose --profile images build
 | MySQL | `127.0.0.1:13306` |
 | Redis | `127.0.0.1:16379` |
 
-#### 5. 启动后端
+#### 4. 启动后端
 
 ```sh
 mvn spring-boot:run
@@ -142,7 +129,7 @@ mvn spring-boot:run
 
 Docker 暂时不可用时，后端仍能启动；聊天、附件和 GitHub 只读工具不依赖 Docker，但编码命令和其他沙箱工具会失败。
 
-#### 6. 启动连接真实后端的前端
+#### 5. 启动连接真实后端的前端
 
 ```sh
 cd ../qgents-frontend
@@ -153,7 +140,6 @@ cp .env.example .env
 
 - `VITE_USE_MOCK=false`，请求真实后端。
 - `VITE_API_BASE_URL=/api`，Vite 会通过 `API_PROXY_TARGET=http://localhost:8080` 代理到后端。
-- `VITE_RSA_KEY_ID` 和 `VITE_RSA_PUBLIC_KEY` 与后端私钥配套。
 
 然后安装依赖并启动：
 
@@ -162,7 +148,7 @@ npm ci
 npm run dev
 ```
 
-打开 http://localhost:5173，注册并登录，就可以创建团队和项目。后端默认会在新项目里创建一个名为 **Qgent** 的 Agent 和默认 Topic。
+打开 http://localhost:5173，注册并登录，就可以直接创建项目。后端默认会在新项目里创建一个名为 **Qgent** 的 Agent 和默认 Topic。
 
 ## 从一条消息到可审查分支
 
@@ -210,7 +196,7 @@ flowchart LR
 
 ### 协作与触发
 
-- **团队、项目、Topic 三层组织。** 团队成员属于团队，项目负责权限、仓库、记忆和 Agent。一个项目可以有多个 Topic，分别承载不同讨论。
+- **以项目组织协作。** 项目管理员按注册邮箱添加成员，项目管理权限、仓库、记忆和 Agent。一个项目可以有多个 Topic，分别承载不同讨论。
 - **项目内 Agent。** 新建项目会自动创建默认 Agent `Qgent`。也支持申请和审批自定义 Agent，每个 Agent 在项目内有独立身份和私有记忆。
 - **精确触发运行。** Topic 中只有消息有效 @ 了其中的 Agent 才启动运行，普通聊天不调用模型。Agent 私聊收到用户消息时直接运行。
 - **会话能力。** Topic 支持消息、提及、回复、已读和置顶；项目内的历史消息检索也属于 Agent 可用的上下文工具。
@@ -236,13 +222,13 @@ flowchart LR
 - **三层 Markdown 记忆。** 项目共享 `memory.md`、Topic 记忆 `topics/<topicId>/memory.md`、Agent 私有记忆 `agent-memory/<agentId>/memory.md` 都保存在项目数据目录，而不是数据库表中。三层记忆的写入由统一的文档模型管理。
 - **项目 Skill。** 项目可以维护可复用的 Skill，运行按当前项目与 Agent 需要装配。
 - **附件与知识。** 支持图片和文本附件，单文件默认上限 50 MB，可存本地磁盘或阿里云 OSS。OSS 模式下浏览器可以直接上传，但需要正确配置 Bucket CORS 与可访问的端点。
-- **GitHub App（可选）。** 团队安装、项目管理员导入仓库后，Agent 可以在授权范围内列仓库、请求 GitHub API、携带项目令牌执行 fetch/pull/push 等 Git 操作。安装令牌只对当前项目已导入的仓库有效。
+- **GitHub App（可选）。** 项目管理员安装 App 并导入仓库后，Agent 可以在授权范围内列仓库、请求 GitHub API、携带项目令牌执行 fetch/pull/push 等 Git 操作。安装令牌只对当前项目已导入的仓库有效。
 - **项目级 MCP（可选）。** MCP 服务配置归项目共享，凭证加密保存，支持 OAuth 授权回调；连接授权按发起人区分，不把一个人的授权自动借给另一个人。
 - **只读范围受约束。** Agent 的历史读取限于当前会话中的成员有权访问的内容，具体边界由 [ADR-0003](docs/adr/0003-agent-reads-are-confined-to-current-conversation.md) 定义。
 
 ### 实时体验与通知
 
-- **统一 WebSocket 事件流。** 项目、团队、通知和 Agent 的增量事件走 `/api/v1/ws/realtime`。前端展示流式文本和工具状态，断线后会重新拉取快照。
+- **统一 WebSocket 事件流。** 项目和通知事件（含 Agent 增量）走 `/api/v1/ws/realtime`。前端展示流式文本和工具状态，断线后会重新拉取快照。
 - **站内通知与移动推送。** 任务、提及和审批产生站内通知；需要时还可以接入 FCM 推送到手机。
 
 ### 内置评测
@@ -280,8 +266,8 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 | 包 | 职责 |
 | --- | --- |
-| `auth` / `user` | 邮箱验证码注册、RSA + JWT 登录、资料与头像 |
-| `team` / `project` | 团队与邀请、项目成员与权限 |
+| `auth` / `user` | 邮箱验证码注册、密码登录与 JWT 会话、资料与头像 |
+| `project` | 项目、成员与权限 |
 | `agent` | 项目内 Agent、默认 Agent、自定义 Agent 的申请与审批 |
 | `chat` | Topic、私聊、消息、提及、回复、已读、会话历史检索 |
 | `harness` | Agent 运行生命周期、上下文装配、工具循环、提示词、压缩与子 Agent |
@@ -313,7 +299,6 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 | `AI_BASE_URL` | OpenAI 兼容模型端点 | `https://api.deepseek.com` |
 | `AI_MODEL` | 模型名称 | `deepseek-flash` |
 | `JWT_SECRET` | 登录后会话令牌签名 | 至少 32 字节 |
-| `RSA_KEY_ID` / `RSA_PRIVATE_KEY_PATH` | 登录密码解密的密钥标识和私钥 | 默认标识 `rsa-2026-08` |
 | `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | 业务数据库连接 | `.env.example` 默认指向本机 `13306` |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Redis 连接 | 默认本机 `16379` |
 | `APP_AGENT_MAX_ROUNDS` | 单次运行的模型工具轮次上限 | `100` |
@@ -339,7 +324,7 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 ## 配置 GitHub App
 
-不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。配置一次后，团队内安装该 App 的项目共享同一份安装授权。
+不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。GitHub App 安装授权归属于发起安装的项目。
 
 ### 1. 创建 GitHub App
 
@@ -370,7 +355,7 @@ Webhook 只用于同步安装、卸载和仓库授权变化。本地机器不能
 
 ### 4. 放置私钥并配置环境变量
 
-在 GitHub App 页面底部选择 **Generate a private key**，把下载的 `.pem` 放到宿主机指定位置。这里说的是 GitHub App 的私钥，与上面的登录 RSA 密钥不同。生产环境默认路径是 `$QGENTS_DATA_ROOT/github-app/private-key.pem`。
+在 GitHub App 页面底部选择 **Generate a private key**，把下载的 `.pem` 放到宿主机指定位置。生产环境默认路径是 `$QGENTS_DATA_ROOT/github-app/private-key.pem`。
 
 在 `.env` 中填写：
 
@@ -382,11 +367,11 @@ GITHUB_WEBHOOK_SECRET=你生成的随机串
 FRONTEND_URL_WEB=https://你的域名
 ```
 
-`GITHUB_APP_ID`、`GITHUB_APP_SLUG` 和私钥任意缺失时，后端会当作未配置 GitHub，团队页面上的连接按钮会提示未配置。
+`GITHUB_APP_ID`、`GITHUB_APP_SLUG` 和私钥任意缺失时，后端会当作未配置 GitHub，项目页面上的连接按钮会提示未配置。
 
 ### 5. 在界面里安装和导入
 
-进入团队的 **GitHub → 连接**，跳转到 `github.com/apps/<slug>/installations/new`，选择仓库安装后会自动回到前端。随后由项目管理员在项目的“仓库”页导入需要的仓库。
+在项目的代码页面连接 GitHub App，跳转到 `github.com/apps/<slug>/installations/new`，选择仓库安装后会自动回到前端。随后由项目管理员在项目的“仓库”页导入需要的仓库。
 
 ## 测试
 
@@ -418,9 +403,7 @@ docker compose --profile production up -d --build
 
 - `QGENTS_DATA_ROOT`：宿主机上的绝对数据目录，默认 `/srv/qgents`，提前创建 `projects`、`workspace-metadata`、`github-app` 并允许 UID/GID `10001` 写入。
 - `DOCKER_GID`：`stat -c '%g' /var/run/docker.sock` 得到的 Docker 组 ID。
-- `RSA_PRIVATE_KEY_FILE`：宿主机上已有的登录私钥文件。
 - `FRONTEND_DIRECTORY`：前端仓库目录。
-- `FRONTEND_RSA_PUBLIC_KEY`：前端构建期写入的公钥；修改后需要重建 Web 镜像。
 
 也可以用环境变量覆盖 `WEB_HOST_PORT` 等端口。生产环境中的域名、HTTPS、反向代理和真实密钥需要按实际部署环境补全。
 

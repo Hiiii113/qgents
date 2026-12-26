@@ -275,11 +275,11 @@ public class GitHubTools {
     private String connectionNotice(String status) {
         return switch (status) {
             case "NOT_CONNECTED" ->
-                "Connection: NOT_CONNECTED - Team has not connected the GitHub App yet.\n"
-                    + "Next: Ask a team owner to connect the GitHub App and authorize repositories in team settings.";
+                "Connection: NOT_CONNECTED - Project has not connected the GitHub App yet.\n"
+                    + "Next: Ask a project admin to connect the GitHub App and authorize repositories in project settings.";
             case "ALL_SUSPENDED" ->
                 "Connection: ALL_SUSPENDED - All GitHub App installations are suspended; imported records may be stale and remote access is unavailable.\n"
-                    + "Next: Ask a team owner to check installation status on GitHub and resync.";
+                    + "Next: Ask a project admin to check installation status on GitHub and resync.";
             case "PARTIALLY_SUSPENDED" ->
                 "Connection: PARTIALLY_SUSPENDED - Some GitHub App installations are suspended; some imported records may be stale.";
             default -> null;
@@ -290,7 +290,7 @@ public class GitHubTools {
         if (exception instanceof GitHubApiException failure) return githubError(failure);
         if (exception instanceof ApiException failure) {
             String code = switch (failure.code()) {
-                case "PROJECT_NOT_FOUND", "TEAM_RESOURCE_NOT_FOUND" -> "PROJECT_ACCESS_DENIED";
+                case "PROJECT_NOT_FOUND" -> "PROJECT_ACCESS_DENIED";
                 case "INVALID_GITHUB_ARGUMENT" -> "INVALID_ARGUMENT";
                 case "GITHUB_APP_NOT_CONFIGURED", "GITHUB_APP_PRIVATE_KEY_INVALID" -> "GITHUB_NOT_CONFIGURED";
                 default -> failure.code();
@@ -339,9 +339,9 @@ public class GitHubTools {
         return switch (code) {
             case "PROJECT_ACCESS_DENIED" -> "Verify that the current account is a member of this project";
             case "REPOSITORY_NOT_IMPORTED" -> "Ask a project admin to import this repository in project repository settings";
-            case "INSTALLATION_SUSPENDED" -> "Ask a team owner to check installation status on GitHub and resync";
+            case "INSTALLATION_SUSPENDED" -> "Ask a project admin to check installation status on GitHub and resync";
             case "GITHUB_NOT_CONFIGURED" -> "Ask an administrator to configure the GitHub App and retry";
-            case "GITHUB_AUTH_FAILED" -> "Ask a team owner to reconnect the GitHub App";
+            case "GITHUB_AUTH_FAILED" -> "Ask a project admin to reconnect the GitHub App";
             case "GITHUB_RATE_LIMITED", "GITHUB_FORBIDDEN_OR_RATE_LIMITED" -> "Check GitHub App permissions or retry later";
             case "GITHUB_NOT_FOUND_OR_INACCESSIBLE" -> "Verify the repository name and GitHub App access scope";
             case "GITHUB_REQUEST_FAILED" -> "Retry later; if this was a write request, query first to check whether it succeeded";

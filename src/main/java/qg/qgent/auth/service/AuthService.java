@@ -34,7 +34,6 @@ public class AuthService {
     private final UserMapper userMapper;
     private final RefreshTokenStore refreshTokens;
     private final VerificationCodeStore verificationCodes;
-    private final RsaPasswordDecryptor rsa;
     private final PasswordEncoder passwords;
     private final TokenService tokens;
     private final VerificationCodeMailer mailer;
@@ -45,7 +44,6 @@ public class AuthService {
         UserMapper userMapper,
         RefreshTokenStore refreshTokens,
         VerificationCodeStore verificationCodes,
-        RsaPasswordDecryptor rsa,
         PasswordEncoder passwords,
         TokenService tokens,
         VerificationCodeMailer mailer,
@@ -53,7 +51,6 @@ public class AuthService {
         this.userMapper = userMapper;
         this.refreshTokens = refreshTokens;
         this.verificationCodes = verificationCodes;
-        this.rsa = rsa;
         this.passwords = passwords;
         this.tokens = tokens;
         this.mailer = mailer;
@@ -64,7 +61,7 @@ public class AuthService {
     @Transactional
     public AuthTokensResponse register(RegisterRequest input, String fingerprint) {
         String email = normalize(input.getEmail());
-        String password = validated(rsa.decrypt(input.getPasswordKeyId(), input.getPassword()));
+        String password = validated(input.getPassword());
         // 注册必须通过邮箱验证码校验，防止假邮箱注册
         verifyCode(
             VerificationCodeStore.Purpose.REGISTER,
@@ -99,7 +96,7 @@ public class AuthService {
         if (!limiter.allow("register-code", fingerprint + ":" + email, 5, Duration.ofHours(1))) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "验证码发送过于频繁，请稍后再试");
         }
-        if (findByEmail(email) != null) {
+        if (userMapper.selectByEmail(email) != null) {
             throw conflict("EMAIL_ALREADY_REGISTERED", "该邮箱已注册");
         }
         String code = sixDigitCode();
@@ -139,11 +136,14 @@ public class AuthService {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "登录尝试过于频繁");
         }
 
-        String plain = rsa.decrypt(input.getPasswordKeyId(), input.getPassword());
-        UserEntity user = findByEmail(email);
+        String password = input.getPassword();
+        if (exceedsBcryptLimit(password)) {
+            throw badCredentials();
+        }
+        UserEntity user = userMapper.selectByEmail(email);
         // 用户不存在时仍执行密码哈希校验，减少登录耗时的差异。
         boolean passwordMatches =
-            passwords.matches(plain, user == null ? dummyPasswordHash : user.getPasswordHash());
+            passwords.matches(password, user == null ? dummyPasswordHash : user.getPasswordHash());
         if (user == null || !"ACTIVE".equals(user.getStatus()) || !passwordMatches) {
             throw badCredentials();
         }
@@ -174,7 +174,7 @@ public class AuthService {
         if (!limiter.allow("password-reset", fingerprint + ":" + email, 3, Duration.ofHours(1))) {
             return;
         }
-        UserEntity user = findByEmail(email);
+        UserEntity user = userMapper.selectByEmail(email);
         if (user == null || !"ACTIVE".equals(user.getStatus())) {
             return;
         }
@@ -191,15 +191,14 @@ public class AuthService {
     @Transactional
     public void reset(ResetPasswordRequest input, String fingerprint) {
         String email = normalize(input.getEmail());
-        String password = validated(rsa.decrypt(input.getPasswordKeyId(), input.getNewPassword()));
-        UserEntity user = findByEmail(email);
+        String password = validated(input.getNewPassword());
+        UserEntity user = userMapper.selectByEmail(email);
         if (user == null || !"ACTIVE".equals(user.getStatus())) {
             throw verificationCodeInvalid();
         }
         verifyCode(
             VerificationCodeStore.Purpose.PASSWORD_RESET, email, input.getToken(), fingerprint);
         refreshTokens.revokeAll(user.getId());
-        // 只更新密码字段，避免覆盖并发写入的最近团队选择
         userMapper.update(
             null,
             Wrappers.<UserEntity>lambdaUpdate()
@@ -218,11 +217,6 @@ public class AuthService {
             view(user));
     }
 
-    private UserEntity findByEmail(String email) {
-        return userMapper.selectOne(
-            Wrappers.<UserEntity>lambdaQuery().eq(UserEntity::getEmail, email));
-    }
-
     private UserResponse view(UserEntity user) {
         return new UserResponse(
             user.getId().toString(),
@@ -236,11 +230,15 @@ public class AuthService {
     }
 
     private String validated(String value) {
-        if (value.length() < 8 || value.getBytes(StandardCharsets.UTF_8).length > 72) {
+        if (value.length() < 8 || exceedsBcryptLimit(value)) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST, "WEAK_PASSWORD", "密码至少8个字符且UTF-8编码不超过72字节");
         }
         return value;
+    }
+
+    private boolean exceedsBcryptLimit(String value) {
+        return value.getBytes(StandardCharsets.UTF_8).length > 72;
     }
 
     // 六位数字，保留前导零。

@@ -17,7 +17,7 @@ import qg.qgent.github.service.GitHubItemService;
 import qg.qgent.github.service.GitHubRepositoryService;
 
 /**
- * 团队 App 安装管理与项目仓库导入；导入不会创建执行环境。
+ * 项目 GitHub App 安装管理与项目仓库导入；导入不会创建执行环境。
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -25,43 +25,39 @@ public class GitHubRepositoryController {
     private final GitHubRepositoryService service;
     private final GitHubItemService items;
     private final String frontendWeb;
-    private final String frontendMobile;
 
     public GitHubRepositoryController(
         GitHubRepositoryService service,
         GitHubItemService items,
-        @Value("${app.frontend-url-web}") String frontendWeb,
-        @Value("${app.frontend-url-mobile}") String frontendMobile) {
+        @Value("${app.frontend-url-web}") String frontendWeb) {
         this.service = service;
         this.items = items;
         this.frontendWeb = frontendWeb;
-        this.frontendMobile = frontendMobile;
     }
 
-    @PostMapping("/teams/{teamId}/integrations/github/installations")
+    @PostMapping("/projects/{projectId}/integrations/github/installations")
     public ApiResponse<?> install(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
-        @RequestParam(defaultValue = "WEB") String client,
+        @PathVariable Long projectId,
         HttpServletRequest request) {
-        return ok(service.createInstallationUrl(actor, teamId, client), request);
+        return ok(service.createInstallationUrl(actor, projectId), request);
     }
 
-    @GetMapping("/teams/{teamId}/integrations/github/installations")
+    @GetMapping("/projects/{projectId}/integrations/github/installations")
     public ApiResponse<?> installations(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
+        @PathVariable Long projectId,
         HttpServletRequest request) {
-        return ok(service.listInstallations(actor, teamId), request);
+        return ok(service.listInstallations(actor, projectId), request);
     }
 
-    @PostMapping("/teams/{teamId}/integrations/github/installations/{installationId}/sync")
+    @PostMapping("/projects/{projectId}/integrations/github/installations/{installationId}/sync")
     public ApiResponse<?> sync(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
+        @PathVariable Long projectId,
         @PathVariable Long installationId,
         HttpServletRequest request) {
-        return ok(service.sync(actor, teamId, installationId), request);
+        return ok(service.sync(actor, projectId, installationId), request);
     }
 
     @GetMapping("/integrations/github/callback")
@@ -69,24 +65,22 @@ public class GitHubRepositoryController {
         @RequestParam("installation_id") long installationId,
         @RequestParam(required = false) String state,
         @RequestParam(name = "setup_action", required = false) String setupAction) {
-        var result = service.callback(installationId, state, setupAction);
+        Long projectId = service.callback(installationId, state, setupAction);
         String location =
-            UriComponentsBuilder.fromUriString(
-                    "MOBILE".equals(result.client()) ? frontendMobile : frontendWeb)
-                .pathSegment("app", "integrations", "github")
-                .queryParam("teamId", result.teamId())
+            UriComponentsBuilder.fromUriString(frontendWeb)
+                .pathSegment("projects", projectId.toString(), "code")
                 .queryParam("installed", "1")
                 .build()
                 .toUriString();
         return ResponseEntity.status(HttpStatus.FOUND).header("Location", location).build();
     }
 
-    @GetMapping("/teams/{teamId}/integrations/github/repositories")
+    @GetMapping("/projects/{projectId}/integrations/github/repositories")
     public ApiResponse<?> available(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
+        @PathVariable Long projectId,
         HttpServletRequest request) {
-        return ok(service.listTeamRepositories(actor, teamId), request);
+        return ok(service.listAvailableRepositories(actor, projectId), request);
     }
 
     @GetMapping("/projects/{projectId}/repositories")

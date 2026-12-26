@@ -1250,17 +1250,11 @@ class EvalFrameworkTest {
                 inv.getArgument(0, qg.qgent.user.entity.UserEntity.class).setId(ids.incrementAndGet());
                 return 1;
             });
-        var teamService = mock(qg.qgent.team.service.TeamService.class);
-        var teamResp = new qg.qgent.team.dto.TeamResponse();
-        teamResp.setId("200");
-        when(teamService.create(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
-            .thenReturn(teamResp);
         var projectService = mock(qg.qgent.project.service.ProjectService.class);
         var projResp = new qg.qgent.project.dto.ProjectResponse();
         projResp.setId("300");
         projResp.setName("EvalProject");
         when(projectService.create(
-                org.mockito.ArgumentMatchers.anyLong(),
                 org.mockito.ArgumentMatchers.anyLong(),
                 org.mockito.ArgumentMatchers.any()))
             .thenReturn(projResp);
@@ -1308,8 +1302,6 @@ class EvalFrameworkTest {
         EvalRunner runner =
             new EvalRunner(
                 userMapper,
-                teamService,
-                mock(qg.qgent.team.mapper.TeamMemberMapper.class),
                 projectService,
                 mock(qg.qgent.project.mapper.ProjectMemberMapper.class),
                 topicService,

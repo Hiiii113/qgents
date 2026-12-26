@@ -71,11 +71,6 @@ public final class ToolErrors {
             case "PROJECT_NOT_FOUND", "PROJECT_ACCESS_DENIED" ->
                 "Project does not exist or is not accessible";
             case "PROJECT_ADMIN_REQUIRED" -> "Project admin permission is required";
-            case "TEAM_RESOURCE_NOT_FOUND", "TEAM_NOT_FOUND" ->
-                "Team resource does not exist or is not accessible";
-            case "TEAM_ADMIN_REQUIRED" -> "Team admin or owner permission is required";
-            case "TEAM_OWNER_REQUIRED" -> "Team owner permission is required";
-            case "TEAM_ACCESS_DENIED" -> "Team access is denied";
 
             case "WORKSPACE_NOT_FOUND" -> "Workspace does not exist";
             case "WORKSPACE_NOT_READY" ->
@@ -144,7 +139,7 @@ public final class ToolErrors {
             case "REPOSITORY_NOT_IMPORTED" -> "Repository is not imported into this project";
             case "INSTALLATION_SUSPENDED" -> "GitHub App installation is suspended";
             case "GITHUB_INSTALLATION_NOT_FOUND" ->
-                "GitHub App installation not found for this team";
+                "GitHub App installation not found for this project";
             case "GITHUB_NOT_CONFIGURED",
                  "GITHUB_APP_NOT_CONFIGURED",
                  "GITHUB_APP_PRIVATE_KEY_INVALID" -> "GitHub App is not configured";

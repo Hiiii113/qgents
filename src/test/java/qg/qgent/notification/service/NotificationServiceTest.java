@@ -26,11 +26,11 @@ class NotificationServiceTest {
                     return 1;
                 });
         NotificationService service = new NotificationService(mapper, events);
-        service.notify(recipient, TestIds.next(), null, "INVITED", "团队邀请", "欢迎", null);
+        service.notify(recipient, TestIds.next(), null, "PROJECT_ADDED", "你被加入项目", "欢迎", null);
         ArgumentCaptor<NotificationEntity> notification =
                 ArgumentCaptor.forClass(NotificationEntity.class);
         verify(mapper).insert(notification.capture());
-        assertEquals("INVITED", notification.getValue().getKind());
+        assertEquals("PROJECT_ADDED", notification.getValue().getKind());
         verify(events).publishNotification(eq(recipient), any(), eq("notification.created"), any());
     }
 }

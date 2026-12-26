@@ -15,7 +15,6 @@ public final class ProjectViews {
         ProjectResponse response =
             new ProjectResponse(
                 project.getId().toString(),
-                project.getTeamId().toString(),
                 project.getName(),
                 project.getDescription(),
                 role,
@@ -29,7 +28,6 @@ public final class ProjectViews {
         ProjectResponse response =
             new ProjectResponse(
                 row.getId().toString(),
-                row.getTeamId().toString(),
                 row.getName(),
                 row.getDescription(),
                 row.getRole(),

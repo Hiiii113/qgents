@@ -57,8 +57,6 @@ __pycache__/
 *.pem
 
 # 例外必须放在 *.pem 之后：git 以最后一条匹配规则为准
-# 主后端 RSA 公钥公开无风险，允许提交
-!src/main/resources/rsa/public_key.pem
 # 环境变量配置示例允许提交
 !.env.example
 

@@ -47,7 +47,6 @@ class RealtimeHubTest {
                         Long.toString(TestIds.next()),
                         null,
                         null,
-                        null,
                         Map.of()));
 
         verify(s1).sendMessage(org.mockito.ArgumentMatchers.any(TextMessage.class));
@@ -71,7 +70,6 @@ class RealtimeHubTest {
                         "notification",
                         null,
                         null,
-                        null,
                         target.toString(),
                         null,
                         Map.of()));
@@ -87,7 +85,7 @@ class RealtimeHubTest {
         hub.broadcastToUsers(
                 Set.of(),
                 RealtimeFrame.of(
-                        "task.updated", "project", null, null, null, null, null, Map.of()));
+                        "task.updated", "project", null, null, null, null, Map.of()));
     }
 
     /** 发送失败（连接已失效）的连接应被关闭并移除，其余连接仍正常推送。 */
@@ -106,7 +104,7 @@ class RealtimeHubTest {
         hub.broadcastToUsers(
                 Set.of(userId),
                 RealtimeFrame.of(
-                        "task.updated", "project", null, null, null, null, null, Map.of()));
+                        "task.updated", "project", null, null, null, null, Map.of()));
 
         verify(healthy).sendMessage(org.mockito.ArgumentMatchers.any(TextMessage.class));
         // 失效连接被关闭并从注册表移除：再推送不应再尝试向其发送
@@ -114,7 +112,7 @@ class RealtimeHubTest {
         hub.broadcastToUsers(
                 Set.of(userId),
                 RealtimeFrame.of(
-                        "task.updated", "project", null, null, null, null, null, Map.of()));
+                        "task.updated", "project", null, null, null, null, Map.of()));
         verify(broken, org.mockito.Mockito.never())
                 .sendMessage(org.mockito.ArgumentMatchers.any(TextMessage.class));
     }
@@ -133,7 +131,7 @@ class RealtimeHubTest {
         hub.broadcastToUsers(
                 Set.of(userId),
                 RealtimeFrame.of(
-                        "task.updated", "project", null, null, null, null, null, Map.of()));
+                        "task.updated", "project", null, null, null, null, Map.of()));
         verify(keep).sendMessage(org.mockito.ArgumentMatchers.any(TextMessage.class));
         verify(drop, org.mockito.Mockito.never())
                 .sendMessage(org.mockito.ArgumentMatchers.any(TextMessage.class));
@@ -145,7 +143,7 @@ class RealtimeHubTest {
         hub.broadcastToUsers(
                 null,
                 RealtimeFrame.of(
-                        "task.updated", "project", null, null, null, null, null, Map.of()));
+                        "task.updated", "project", null, null, null, null, Map.of()));
     }
 
     /** 心跳遍历仅访问在线会话。 */

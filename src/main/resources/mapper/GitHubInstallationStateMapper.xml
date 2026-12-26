@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.github.mapper.GitHubInstallationStateMapper">
+
+    <select id="selectByStateHashForUpdate" resultType="qg.qgent.github.entity.GitHubInstallationStateEntity">
+        SELECT id, project_id, actor_id, state_hash, expires_at, used_at
+        FROM github_installation_states WHERE state_hash = #{stateHash} FOR UPDATE
+    </select>
+
+</mapper>

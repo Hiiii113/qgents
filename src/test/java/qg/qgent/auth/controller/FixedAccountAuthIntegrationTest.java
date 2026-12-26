@@ -6,24 +6,12 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
-import java.security.PrivateKey;
-import java.security.PublicKey;
-import java.security.interfaces.RSAPrivateCrtKey;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
-import java.util.Base64;
-import javax.crypto.Cipher;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.core.io.Resource;
-import org.springframework.jdbc.core.JdbcTemplate;
 import qg.qgent.auth.dto.AuthTokensResponse;
 import qg.qgent.auth.dto.LoginRequest;
 import qg.qgent.auth.dto.RegisterRequest;
@@ -37,15 +25,7 @@ public class FixedAccountAuthIntegrationTest {
 
     @LocalServerPort private int port;
 
-    @Value("${app.rsa-private-key}")
-    private Resource privateKeyResource;
-
-    @Value("${app.rsa-key-id}")
-    private String rsaKeyId;
-
     @Autowired private ObjectMapper objectMapper;
-
-    @Autowired private JdbcTemplate jdbcTemplate;
 
     @Autowired private VerificationCodeStore verificationCodes;
 
@@ -54,26 +34,6 @@ public class FixedAccountAuthIntegrationTest {
         // 1. 设置固定测试账号
         String fixedEmail = "dev-fixed-user@example.com";
         String rawPassword = "qgents-integration-test-pw";
-
-        // 读取私钥，并动态推导出公钥，用于给密码加密
-        String pem =
-                new String(
-                                privateKeyResource.getInputStream().readAllBytes(),
-                                StandardCharsets.US_ASCII)
-                        .replace("-----BEGIN PRIVATE KEY-----", "")
-                        .replace("-----END PRIVATE KEY-----", "")
-                        .replaceAll("\\s", "");
-        byte[] privKeyBytes = Base64.getDecoder().decode(pem);
-        KeyFactory kf = KeyFactory.getInstance("RSA");
-        PrivateKey privKey = kf.generatePrivate(new PKCS8EncodedKeySpec(privKeyBytes));
-        RSAPrivateCrtKey crtKey = (RSAPrivateCrtKey) privKey;
-        PublicKey pubKey =
-                kf.generatePublic(
-                        new RSAPublicKeySpec(crtKey.getModulus(), crtKey.getPublicExponent()));
-        Cipher cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
-        cipher.init(Cipher.ENCRYPT_MODE, pubKey);
-        byte[] encrypted = cipher.doFinal(rawPassword.getBytes(StandardCharsets.UTF_8));
-        String encryptedPassword = Base64.getEncoder().encodeToString(encrypted);
 
         HttpClient httpClient = HttpClient.newHttpClient();
 
@@ -90,8 +50,7 @@ public class FixedAccountAuthIntegrationTest {
         registerReq.setEmail(fixedEmail);
         registerReq.setVerificationCode(testCode);
         registerReq.setDisplayName("Fixed Dev User");
-        registerReq.setPasswordKeyId(rsaKeyId);
-        registerReq.setPassword(encryptedPassword);
+        registerReq.setPassword(rawPassword);
 
         HttpRequest registerRequest =
                 HttpRequest.newBuilder()
@@ -101,13 +60,16 @@ public class FixedAccountAuthIntegrationTest {
                                 HttpRequest.BodyPublishers.ofString(
                                         objectMapper.writeValueAsString(registerReq)))
                         .build();
-        httpClient.send(registerRequest, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> registered =
+                httpClient.send(registerRequest, HttpResponse.BodyHandlers.ofString());
+        Assertions.assertTrue(
+                registered.statusCode() == 201 || registered.statusCode() == 409,
+                () -> "固定账号注册返回意外状态：" + registered.statusCode());
 
         // 3. 执行登录获取 Token
         LoginRequest loginReq = new LoginRequest();
         loginReq.setEmail(fixedEmail);
-        loginReq.setPasswordKeyId(rsaKeyId);
-        loginReq.setPassword(encryptedPassword);
+        loginReq.setPassword(rawPassword);
 
         HttpRequest loginRequest =
                 HttpRequest.newBuilder()
@@ -149,45 +111,6 @@ public class FixedAccountAuthIntegrationTest {
         HttpResponse<String> afterLogout =
                 httpClient.send(refreshRequest(rotatedToken), HttpResponse.BodyHandlers.ofString());
         Assertions.assertEquals(401, afterLogout.statusCode(), "退出后 refresh token 应失效");
-
-        // 5. 为该固定账号检查并创建团队
-        Long userId =
-                jdbcTemplate.queryForObject(
-                        "SELECT id FROM users WHERE email = ?", Long.class, fixedEmail);
-        Assertions.assertNotNull(userId, "用户应该存在");
-
-        Long teamId;
-        try {
-            teamId =
-                    jdbcTemplate.queryForObject(
-                            "SELECT team_id FROM team_members WHERE user_id = ? LIMIT 1",
-                            Long.class,
-                            userId);
-        } catch (org.springframework.dao.EmptyResultDataAccessException e) {
-            // 没有团队，创建一个
-            jdbcTemplate.update(
-                    "INSERT INTO teams (owner_user_id, name) VALUES (?, ?)",
-                    userId,
-                    "Fixed Dev Team");
-            teamId =
-                    jdbcTemplate.queryForObject(
-                            "SELECT id FROM teams WHERE owner_user_id = ? ORDER BY id DESC LIMIT 1",
-                            Long.class,
-                            userId);
-            jdbcTemplate.update(
-                    "INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, ?)",
-                    teamId,
-                    userId,
-                    "TEAM_OWNER");
-        }
-
-        System.out.println("\n\n=======================================================");
-        System.out.println("🚀🚀🚀 [开发环境固定账号] 登录成功！用于 Apifox 测试：");
-        System.out.println("-------------------------------------------------------");
-        System.out.println("团队 ID (teamId): " + teamId);
-        System.out.println("-------------------------------------------------------");
-        System.out.println("认证验证完成；敏感账号与 Token 不写入测试日志。");
-        System.out.println("=======================================================\n\n");
     }
 
     private HttpRequest refreshRequest(String refreshToken) throws Exception {

@@ -28,29 +28,27 @@ public class ProjectController {
     private final ProjectService projects;
 
     /**
-     * 创建项目，团队所有者或管理员可创建，创建者自动成为 PROJECT_ADMIN。
+     * 创建项目，创建者自动成为 PROJECT_ADMIN。
      */
-    @PostMapping("/teams/{teamId}/projects")
+    @PostMapping("/projects")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<ProjectResponse> create(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
         @Valid @RequestBody ProjectCreateRequest body,
         HttpServletRequest request) {
-        return ok(projects.create(actor, teamId, body), request);
+        return ok(projects.create(actor, body), request);
     }
 
     /**
      * 分页获取当前用户可见的项目。
      */
-    @GetMapping("/teams/{teamId}/projects")
+    @GetMapping("/projects")
     public PagedApiResponse<ProjectResponse> list(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long teamId,
         @RequestParam(required = false) String cursor,
         @RequestParam(required = false) Integer limit,
         HttpServletRequest request) {
-        return page(projects.list(actor, teamId, cursor, limit), request);
+        return page(projects.list(actor, cursor, limit), request);
     }
 
     /**
@@ -65,7 +63,7 @@ public class ProjectController {
     }
 
     /**
-     * 修改项目资料（Project Admin 或 Team Owner）。
+     * 修改项目资料（Project Admin）。
      */
     @PatchMapping("/projects/{projectId}")
     public ApiResponse<ProjectResponse> update(
@@ -140,7 +138,7 @@ public class ProjectController {
     }
 
     /**
-     * 将团队现有成员加入项目（初始 PROJECT_MEMBER）。
+     * 按注册邮箱添加项目成员，默认角色为 PROJECT_MEMBER。
      */
     @PostMapping("/projects/{projectId}/members")
     @ResponseStatus(HttpStatus.CREATED)
@@ -153,7 +151,7 @@ public class ProjectController {
     }
 
     /**
-     * 调整项目成员角色；团队所有者的继承权限不可通过此接口调整。
+     * 调整项目成员角色。
      */
     @PatchMapping("/projects/{projectId}/members/{userId}")
     public ApiResponse<ProjectMemberResponse> updateMember(
@@ -166,7 +164,7 @@ public class ProjectController {
     }
 
     /**
-     * 移除项目成员；团队所有者的继承权限不可通过此接口移除。
+     * 移除项目成员。
      */
     @DeleteMapping("/projects/{projectId}/members/{userId}")
     public ApiResponse<ProjectMemberResponse> removeMember(

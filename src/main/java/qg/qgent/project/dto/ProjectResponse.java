@@ -11,13 +11,12 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 public class ProjectResponse {
     private String id;
-    private String teamId;
     private String name;
     private String description;
     private String role;
     private String status;
 
-    // 项目成员数（project_members 计数），项目列表/详情接口返回。
+    // 项目成员数（project_members 计数）。
     @Schema(description = "项目成员数")
     private Long memberCount;
 
@@ -27,14 +26,12 @@ public class ProjectResponse {
 
     public ProjectResponse(
         String id,
-        String teamId,
         String name,
         String description,
         String role,
         String status,
         Long memberCount) {
         this.id = id;
-        this.teamId = teamId;
         this.name = name;
         this.description = description;
         this.role = role;

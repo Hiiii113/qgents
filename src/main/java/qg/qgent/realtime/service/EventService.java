@@ -9,7 +9,6 @@ import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.realtime.websocket.RealtimeFrame;
-import qg.qgent.team.mapper.TeamMemberMapper;
 
 import java.util.Map;
 import java.util.Set;
@@ -17,7 +16,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * 把已提交的业务事实转换成实时帧：提交后按项目、团队或用户维度计算可见用户，再通过
+ * 把已提交的业务事实转换成实时帧：提交后按项目或接收用户维度计算可见用户，再通过
  * {@link RealtimeHub} 推送。事件不落库，断线后由客户端重新拉取快照。
  */
 @Service
@@ -25,17 +24,14 @@ public class EventService {
     private static final Logger log = LoggerFactory.getLogger(EventService.class);
 
     private final ProjectMemberMapper projectMemberMapper;
-    private final TeamMemberMapper teamMemberMapper;
     private final TopicMapper groupMapper;
     private final RealtimeHub realtimeHub;
 
     public EventService(
         ProjectMemberMapper projectMemberMapper,
-        TeamMemberMapper teamMemberMapper,
         TopicMapper groupMapper,
         RealtimeHub realtimeHub) {
         this.projectMemberMapper = projectMemberMapper;
-        this.teamMemberMapper = teamMemberMapper;
         this.groupMapper = groupMapper;
         this.realtimeHub = realtimeHub;
     }
@@ -57,7 +53,6 @@ public class EventService {
                     () -> projectRecipients(projectId, topicId),
                     id(projectId),
                     id(topicId),
-                    null,
                     null,
                     resourceId,
                     payload));
@@ -82,31 +77,8 @@ public class EventService {
                     () -> Set.of(recipientUserId),
                     null,
                     null,
-                    null,
                     id(recipientUserId),
                     id(notificationId),
-                    payload));
-    }
-
-    /**
-     * 发布团队级事件：发给团队全部成员。
-     */
-    public void publishTeamEvent(
-        Long teamId, String eventType, String resourceId, Map<String, Object> payload) {
-        if (teamId == null) {
-            return;
-        }
-        afterCommit(
-            () ->
-                dispatch(
-                    "team",
-                    eventType,
-                    () -> teamRecipients(teamId),
-                    null,
-                    null,
-                    id(teamId),
-                    null,
-                    resourceId,
                     payload));
     }
 
@@ -121,12 +93,6 @@ public class EventService {
             }
         }
         return projectMemberMapper.selectMembers(projectId).stream()
-            .map(member -> member.getUserId())
-            .collect(Collectors.toSet());
-    }
-
-    private Set<Long> teamRecipients(Long teamId) {
-        return teamMemberMapper.selectByTeamId(teamId).stream()
             .map(member -> member.getUserId())
             .collect(Collectors.toSet());
     }
@@ -157,7 +123,6 @@ public class EventService {
         Supplier<Set<Long>> recipients,
         String projectId,
         String topicId,
-        String teamId,
         String recipientUserId,
         String resourceId,
         Map<String, Object> payload) {
@@ -169,7 +134,6 @@ public class EventService {
                     scope,
                     projectId,
                     topicId,
-                    teamId,
                     recipientUserId,
                     resourceId,
                     payload));

@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS
         email VARCHAR(320) NOT NULL COMMENT '归一化后的用户登录邮箱，用于大小写无关唯一校验',
         display_name VARCHAR(120) NOT NULL COMMENT '用户展示名称',
         avatar_url TEXT NULL COMMENT '用户头像URL',
-        last_team_id BIGINT NULL COMMENT '用户最近选择的团队，失去权限后回退到首个可用团队',
         password_hash VARCHAR(255) NOT NULL COMMENT '密码单向哈希，禁止存储明文',
         status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '账号状态枚举：ACTIVE/DISABLED',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
@@ -18,53 +17,8 @@ CREATE TABLE IF NOT EXISTS
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户账号与登录凭据';
 
 CREATE TABLE IF NOT EXISTS
-    teams (
-        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '团队ID',
-        owner_user_id BIGINT NOT NULL COMMENT '团队所有者用户ID',
-        name VARCHAR(255) NOT NULL COMMENT '团队名称',
-        description TEXT NULL COMMENT '团队简介',
-        avatar_url TEXT NULL COMMENT '团队头像URL（OSS 公共读长期地址，可为空）',
-        status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '团队状态枚举：ACTIVE/ARCHIVED',
-        created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
-        updated_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
-        KEY idx_team_owner (owner_user_id),
-        CONSTRAINT fk_team_owner FOREIGN KEY (owner_user_id) REFERENCES users (id)
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '团队协作顶层边界';
-
-CREATE TABLE IF NOT EXISTS
-    team_members (
-        team_id BIGINT NOT NULL COMMENT '团队ID',
-        user_id BIGINT NOT NULL COMMENT '成员用户ID',
-        role VARCHAR(32) NOT NULL COMMENT '团队角色枚举：TEAM_OWNER/TEAM_ADMIN/TEAM_MEMBER',
-        joined_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '加入时间（UTC）',
-        PRIMARY KEY (team_id, user_id),
-        KEY idx_tm_user (user_id),
-        CONSTRAINT fk_tm_team FOREIGN KEY (team_id) REFERENCES teams (id) ON DELETE CASCADE,
-        CONSTRAINT fk_tm_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '团队成员及角色关系';
-
-CREATE TABLE IF NOT EXISTS
-    team_invitations (
-        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '团队邀请ID',
-        team_id BIGINT NOT NULL COMMENT '目标团队ID',
-        invited_by BIGINT NOT NULL COMMENT '邀请发起用户ID',
-        email_normalized VARCHAR(320) NOT NULL COMMENT '被邀请邮箱归一化值',
-        token_hash BINARY(32) NOT NULL COMMENT '邀请令牌SHA-256哈希',
-        status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT '邀请状态枚举：PENDING/ACCEPTED/REVOKED；过期按 expires_at 动态判定',
-        expires_at DATETIME (6) NOT NULL COMMENT '邀请过期时间（UTC）',
-        accepted_at DATETIME (6) NULL COMMENT '接受邀请时间（UTC）',
-        created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
-        UNIQUE KEY uk_invite_hash (token_hash),
-        KEY idx_invite_team (team_id, status),
-        KEY idx_invite_user (invited_by),
-        CONSTRAINT fk_invite_team FOREIGN KEY (team_id) REFERENCES teams (id) ON DELETE CASCADE,
-        CONSTRAINT fk_invite_user FOREIGN KEY (invited_by) REFERENCES users (id)
-    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '团队邮箱邀请';
-
-CREATE TABLE IF NOT EXISTS
     projects (
         id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '项目ID',
-        team_id BIGINT NOT NULL COMMENT '所属团队ID',
         created_by BIGINT NOT NULL COMMENT '项目创建用户ID',
         name VARCHAR(255) NOT NULL COMMENT '项目名称',
         description TEXT NULL COMMENT '项目说明',
@@ -72,9 +26,7 @@ CREATE TABLE IF NOT EXISTS
         status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '项目状态枚举：ACTIVE/ARCHIVED',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
         updated_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
-        KEY idx_project_team (team_id, status),
         KEY idx_project_creator (created_by),
-        CONSTRAINT fk_project_team FOREIGN KEY (team_id) REFERENCES teams (id),
         CONSTRAINT fk_project_creator FOREIGN KEY (created_by) REFERENCES users (id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目隔离边界';
 
@@ -385,7 +337,7 @@ CREATE TABLE IF NOT EXISTS
         recipient_user_id BIGINT NOT NULL COMMENT '接收通知的用户ID',
         project_id BIGINT NULL COMMENT '关联项目ID；系统级通知为空',
         topic_id BIGINT NULL COMMENT '关联项目 Topic ID；非 Topic 通知为空',
-        kind VARCHAR(64) NOT NULL COMMENT '通知类型：MESSAGE_MENTION/INVITED/TEAM_JOINED/PROJECT_ADDED',
+        kind VARCHAR(64) NOT NULL COMMENT '通知类型：MESSAGE_MENTION/PROJECT_ADDED',
         title VARCHAR(255) NOT NULL COMMENT '一行通知标题',
         description TEXT NULL COMMENT '通知描述正文',
         resource_id VARCHAR(128) NULL COMMENT '关联资源ID字符串，如messageId',
@@ -470,28 +422,27 @@ CREATE TABLE IF NOT EXISTS
         KEY idx_ugp_topic (topic_id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户×Topic 置顶偏好（跨设备同步）';
 
--- 团队 App 连接和项目仓库导入；不绑定 Workspace。
+-- 项目 GitHub App 安装与仓库导入；不绑定 Workspace。
 CREATE TABLE IF NOT EXISTS github_installations (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    team_id BIGINT NOT NULL,
+    project_id BIGINT NOT NULL,
     provider_installation_id BIGINT NOT NULL,
     account_login VARCHAR(255) NOT NULL,
     account_type VARCHAR(32) NOT NULL,
     suspended TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uk_github_installation (provider_installation_id),
-    CONSTRAINT fk_github_installation_team FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='团队 GitHub App 安装授权';
+    CONSTRAINT fk_github_installation_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目 GitHub App 安装授权';
 
 CREATE TABLE IF NOT EXISTS github_installation_states (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    team_id BIGINT NOT NULL,
+    project_id BIGINT NOT NULL,
     actor_id BIGINT NOT NULL,
     state_hash BINARY(32) NOT NULL,
-    client VARCHAR(16) NOT NULL,
     expires_at DATETIME(6) NOT NULL,
     used_at DATETIME(6) NULL,
     UNIQUE KEY uk_github_installation_state (state_hash),
-    CONSTRAINT fk_github_state_team FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
+    CONSTRAINT fk_github_state_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_github_state_actor FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次性 App 安装回调凭据';
 

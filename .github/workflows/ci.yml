@@ -54,11 +54,12 @@ jobs:
             'chat.service.ChatHistorySearchMysqlIntegrationTest'
             'chat.mapper.MessageLatestSequenceMysqlIntegrationTest'
             'eval.EvalIsolatedMysqlTest'
+            'github.controller.GitHubInstallationMysqlIntegrationTest'
             'harness.integration.AgentToolLogMysqlIntegrationTest'
             'harness.mapper.AgentPlanMapperTest'
             'harness.mapper.AgentRunMapperTest'
             'harness.service.AgentRunServiceTest'
-            'team.service.TeamDisbandMysqlIntegrationTest'
+            'project.controller.ProjectMysqlIntegrationTest'
             'sandbox.runtime.DockerSandboxCommandIntegrationTest'
           )
           foreach ($suite in $required) {

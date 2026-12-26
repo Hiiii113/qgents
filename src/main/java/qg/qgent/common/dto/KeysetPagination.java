@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * 团队与项目列表共用的游标分页规则：页大小、scope 绑定游标和 keyset 结果组装。
+ * 列表接口共用的游标分页规则：页大小、scope 绑定游标和 keyset 结果组装。
  */
 public final class KeysetPagination {
 

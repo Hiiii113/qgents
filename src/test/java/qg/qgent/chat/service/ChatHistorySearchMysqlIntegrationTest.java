@@ -23,8 +23,6 @@ import qg.qgent.chat.tool.ChatHistorySearchTool;
 import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.support.IsolatedMysql;
-import qg.qgent.team.entity.TeamEntity;
-import qg.qgent.team.mapper.TeamMapper;
 import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 
@@ -34,7 +32,6 @@ class ChatHistorySearchMysqlIntegrationTest {
 
     private static IsolatedMysql database;
     private static UserMapper users;
-    private static TeamMapper teams;
     private static ProjectMapper projects;
     private static TopicMapper topics;
     private static MessageMapper messages;
@@ -47,12 +44,10 @@ class ChatHistorySearchMysqlIntegrationTest {
         database =
             new IsolatedMysql(
                 UserMapper.class,
-                TeamMapper.class,
                 ProjectMapper.class,
                 TopicMapper.class,
                 MessageMapper.class);
         users = database.mapper(UserMapper.class);
-        teams = database.mapper(TeamMapper.class);
         projects = database.mapper(ProjectMapper.class);
         topics = database.mapper(TopicMapper.class);
         messages = database.mapper(MessageMapper.class);
@@ -64,13 +59,8 @@ class ChatHistorySearchMysqlIntegrationTest {
         users.insert(owner);
         ownerId = owner.getId();
 
-        TeamEntity team = new TeamEntity();
-        team.setOwnerUserId(ownerId);
-        team.setName("Search Team");
-        teams.insert(team);
 
         ProjectEntity project = new ProjectEntity();
-        project.setTeamId(team.getId());
         project.setCreatedBy(ownerId);
         project.setName("Search Project");
         projects.insert(project);

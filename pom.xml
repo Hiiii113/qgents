@@ -267,7 +267,7 @@
             <resource>
                 <directory>src/main/resources</directory>
                 <excludes>
-                    <exclude>rsa/private_key.pem</exclude>
+                    <exclude>**/*.pem</exclude>
                 </excludes>
             </resource>
         </resources>

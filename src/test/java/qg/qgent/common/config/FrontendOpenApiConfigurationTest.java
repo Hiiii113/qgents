@@ -23,8 +23,8 @@ class FrontendOpenApiConfigurationTest {
                                                 "/api/v1/projects/{projectId}/topics/{topicId}/messages",
                                                 new PathItem().post(new Operation()))
                                         .addPathItem(
-                                                "/api/v1/teams/{teamId}",
-                                                new PathItem().get(new Operation().summary("查询团队")))
+                                                "/api/v1/projects/{projectId}",
+                                                new PathItem().get(new Operation().summary("查询项目")))
                                         .addPathItem(
                                                 "/internal/metrics",
                                                 new PathItem().get(new Operation())));
@@ -34,7 +34,7 @@ class FrontendOpenApiConfigurationTest {
         assertEquals(
                 List.of(
                         "/api/v1/projects/{projectId}/topics/{topicId}/messages",
-                        "/api/v1/teams/{teamId}"),
+                        "/api/v1/projects/{projectId}"),
                 List.copyOf(openApi.getPaths().keySet()));
         Operation sendMessage =
                 openApi.getPaths()
@@ -43,9 +43,9 @@ class FrontendOpenApiConfigurationTest {
         assertEquals(List.of("Topic 与消息"), sendMessage.getTags());
         assertNull(sendMessage.getSummary());
         assertEquals(
-                List.of("团队与邀请"),
-                openApi.getPaths().get("/api/v1/teams/{teamId}").getGet().getTags());
+                List.of("项目与项目成员"),
+                openApi.getPaths().get("/api/v1/projects/{projectId}").getGet().getTags());
         assertEquals(
-                "查询团队", openApi.getPaths().get("/api/v1/teams/{teamId}").getGet().getSummary());
+                "查询项目", openApi.getPaths().get("/api/v1/projects/{projectId}").getGet().getSummary());
     }
 }

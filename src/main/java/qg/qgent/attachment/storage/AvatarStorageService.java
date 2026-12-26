@@ -20,7 +20,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 
 /**
- * 用户、团队和项目共用的头像对象存储：签发直传凭证、确认上传并返回公共读 URL。
+ * 用户和项目共用的头像对象存储：签发直传凭证、确认上传并返回公共读 URL。
  */
 @Component
 @RequiredArgsConstructor
@@ -38,7 +38,7 @@ public class AvatarStorageService {
     private final AliyunOssProperties properties;
 
     /**
-     * 签发直传凭证；对象键为 {@code scope/ownerId/uuid.ext}，scope 为 avatars、teams 或 projects。
+     * 签发直传凭证；对象键为 {@code scope/ownerId/uuid.ext}，scope 为 avatars 或 projects。
      */
     public AvatarCredential createCredential(
         String scope, Long ownerId, String mediaType, Long sizeBytes) {

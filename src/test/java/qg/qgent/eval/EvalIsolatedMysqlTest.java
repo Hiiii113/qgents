@@ -70,9 +70,6 @@ import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.skill.mapper.SkillMapper;
-import qg.qgent.team.dto.TeamResponse;
-import qg.qgent.team.mapper.TeamMemberMapper;
-import qg.qgent.team.service.TeamService;
 import qg.qgent.user.mapper.UserMapper;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.WorkspaceService;
@@ -643,15 +640,9 @@ class EvalIsolatedMysqlTest {
                     u.setId(1L);
                     return 1;
                 });
-        TeamService teamService = mock(TeamService.class);
-        TeamResponse teamResp = new TeamResponse();
-        teamResp.setId("1");
-        when(teamService.create(anyLong(), any())).thenReturn(teamResp);
-        TeamMemberMapper teamMemberMapper = mock(TeamMemberMapper.class);
-
         ProjectService projectService = mock(ProjectService.class);
         AtomicInteger projSeq = new AtomicInteger(100);
-        when(projectService.create(anyLong(), anyLong(), any()))
+        when(projectService.create(anyLong(), any()))
             .thenAnswer(
                 inv -> {
                     ProjectResponse pr = new ProjectResponse();
@@ -717,8 +708,6 @@ class EvalIsolatedMysqlTest {
 
         return new EvalRunner(
             userMapper,
-            teamService,
-            teamMemberMapper,
             projectService,
             projectMemberMapper,
             topicService,

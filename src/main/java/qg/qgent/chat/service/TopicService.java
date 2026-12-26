@@ -372,7 +372,7 @@ public class TopicService {
     }
 
     /**
-     * 项目成员可以建群，创建者自动加入；邀请范围限于当前项目及其团队 Agent。
+     * 项目成员可以创建 Topic，创建者自动加入，邀请范围限于项目成员和项目内的 Agent。
      */
     @Transactional
     public TopicResponse create(Long actor, Long projectId, TopicCreateRequest body) {

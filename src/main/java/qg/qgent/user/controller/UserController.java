@@ -13,15 +13,12 @@ import qg.qgent.user.dto.AvatarConfirmRequest;
 import qg.qgent.user.dto.AvatarConfirmResponse;
 import qg.qgent.user.dto.AvatarCredentialRequest;
 import qg.qgent.user.dto.AvatarCredentialResponse;
-import qg.qgent.user.dto.CurrentTeamRequest;
 import qg.qgent.user.dto.UserUpdateRequest;
 import qg.qgent.user.service.AvatarService;
 import qg.qgent.user.service.UserService;
 
-import java.util.Map;
-
 /**
- * 当前账户接口：账户摘要、资料修改、当前团队与头像上传。
+ * 当前账户接口：账户摘要、资料修改与头像上传。
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -32,7 +29,7 @@ public class UserController {
     private final AvatarService avatarService;
 
     /**
-     * 获取当前账户、团队与项目角色摘要。
+     * 获取当前账户与项目角色摘要。
      */
     @GetMapping("/me")
     public ApiResponse<?> me(@AuthenticationPrincipal Long userId, HttpServletRequest request) {
@@ -48,18 +45,6 @@ public class UserController {
         @Valid @RequestBody UserUpdateRequest body,
         HttpServletRequest request) {
         return ok(userService.updateMe(userId, body), request);
-    }
-
-    /**
-     * 保存当前团队，供后续登录和其他设备恢复。
-     */
-    @PutMapping("/me/current-team")
-    public ApiResponse<?> selectTeam(
-        @AuthenticationPrincipal Long userId,
-        @Valid @RequestBody CurrentTeamRequest body,
-        HttpServletRequest request) {
-        userService.selectTeam(userId, body.teamId());
-        return ok(Map.of(), request);
     }
 
     /**

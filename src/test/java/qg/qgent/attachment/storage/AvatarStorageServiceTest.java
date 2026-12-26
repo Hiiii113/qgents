@@ -96,7 +96,7 @@ class AvatarStorageServiceTest {
                 .thenReturn(new URL("https://put-url"));
         AvatarStorageService storage = enabled();
 
-        for (String scope : List.of("avatars", "teams", "projects")) {
+        for (String scope : List.of("avatars", "projects")) {
             Long ownerId = TestIds.next();
             AvatarStorageService.AvatarCredential credential =
                     storage.createCredential(scope, ownerId, "image/jpeg", 1000L);
@@ -127,7 +127,6 @@ class AvatarStorageServiceTest {
 
         for (String foreignKey :
                 List.of(
-                        "teams/" + ownerId + "/x.png",
                         "avatars/" + TestIds.next() + "/x.png",
                         "projects/" + ownerId + "/x.png")) {
             assertThatThrownBy(() -> storage.confirm("avatars", ownerId, foreignKey))
@@ -144,7 +143,7 @@ class AvatarStorageServiceTest {
     void credentialThrows501WhenPublicBaseUrlMissing() {
         assertThatThrownBy(() ->
                         enabledWithoutPublicUrl()
-                                .createCredential("teams", TestIds.next(), "image/png", 1000L))
+                                .createCredential("projects", TestIds.next(), "image/png", 1000L))
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> {
                     ApiException ex = (ApiException) e;
@@ -178,7 +177,7 @@ class AvatarStorageServiceTest {
                 .isNull();
         assertThat(storage.objectKey("avatars", 7L, "https://cdn.example.com/avatars/8/a.png"))
                 .isNull();
-        assertThat(storage.objectKey("avatars", 7L, "https://cdn.example.com/teams/7/a.png"))
+        assertThat(storage.objectKey("avatars", 7L, "https://cdn.example.com/projects/7/a.png"))
                 .isNull();
         assertThat(storage.objectKey("avatars", 7L, null)).isNull();
     }

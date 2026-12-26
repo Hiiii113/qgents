@@ -16,7 +16,7 @@ public class NotificationResponse {
     @Schema(description = "通知 ID")
     private String id;
 
-    @Schema(description = "通知类型：MESSAGE_MENTION/INVITED/TEAM_JOINED/PROJECT_ADDED")
+    @Schema(description = "通知类型：MESSAGE_MENTION/PROJECT_ADDED")
     private String kind;
 
     @Schema(description = "一行标题")

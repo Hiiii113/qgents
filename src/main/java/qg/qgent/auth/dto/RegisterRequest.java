@@ -18,11 +18,7 @@ public class RegisterRequest {
     private String verificationCode;
 
     @NotBlank
-    @Size(max = 128)
-    private String passwordKeyId;
-
-    @NotBlank
-    @Size(max = 4096)
+    @Size(max = 72)
     private String password;
 
     @NotBlank

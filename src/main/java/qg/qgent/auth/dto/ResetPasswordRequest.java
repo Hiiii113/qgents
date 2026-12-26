@@ -18,10 +18,6 @@ public class ResetPasswordRequest {
     private String token;
 
     @NotBlank
-    @Size(max = 128)
-    private String passwordKeyId;
-
-    @NotBlank
-    @Size(max = 4096)
+    @Size(max = 72)
     private String newPassword;
 }

@@ -13,8 +13,6 @@ import qg.qgent.chat.mapper.view.TopicLatestSequenceRow;
 import qg.qgent.project.entity.ProjectEntity;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.support.IsolatedMysql;
-import qg.qgent.team.entity.TeamEntity;
-import qg.qgent.team.mapper.TeamMapper;
 import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 
@@ -26,7 +24,6 @@ class MessageLatestSequenceMysqlIntegrationTest {
         database =
                 new IsolatedMysql(
                         UserMapper.class,
-                        TeamMapper.class,
                         ProjectMapper.class,
                         TopicMapper.class,
                         MessageMapper.class);
@@ -40,7 +37,6 @@ class MessageLatestSequenceMysqlIntegrationTest {
     @Test
     void returnsMaximumSequenceForTopicsWithMessagesAndOmitsEmptyTopics() {
         UserMapper users = database.mapper(UserMapper.class);
-        TeamMapper teams = database.mapper(TeamMapper.class);
         ProjectMapper projects = database.mapper(ProjectMapper.class);
         TopicMapper topics = database.mapper(TopicMapper.class);
         MessageMapper messages = database.mapper(MessageMapper.class);
@@ -51,13 +47,8 @@ class MessageLatestSequenceMysqlIntegrationTest {
         owner.setPasswordHash("unused");
         users.insert(owner);
 
-        TeamEntity team = new TeamEntity();
-        team.setOwnerUserId(owner.getId());
-        team.setName("Team");
-        teams.insert(team);
 
         ProjectEntity project = new ProjectEntity();
-        project.setTeamId(team.getId());
         project.setCreatedBy(owner.getId());
         project.setName("Project");
         projects.insert(project);

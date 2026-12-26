@@ -9,5 +9,8 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class ProjectMemberResponse {
     private String userId;
+    private String displayName;
+    private String email;
+    private String avatarUrl;
     private String role;
 }
