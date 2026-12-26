@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 统一命令输出的流式保存、有界脱敏保存和读取窗口；输出位于工作区旁侧目录。
@@ -31,7 +32,7 @@ public final class CommandOutput {
     private CommandOutput() {
     }
 
-    public static Path directory(Path workspace, Long id) {
+    public static Path directory(Path workspace, UUID id) {
         return workspace
             .getParent()
             .resolve(".qgents-output")
@@ -57,34 +58,6 @@ public final class CommandOutput {
             }
         } catch (IOException exception) {
             throw new IllegalStateException("保存命令输出失败", exception);
-        }
-    }
-
-    public static CommandStreamWindow read(
-        Path directory, String stream, long offset, int maxBytes) {
-        Path file = directory.resolve(stream);
-        if (!Files.exists(file))
-            return new CommandStreamWindow("", offset, false);
-        try (var input = java.nio.channels.FileChannel.open(file)) {
-            long size = input.size();
-            input.position(Math.min(offset, size));
-            var buffer =
-                java.nio.ByteBuffer.allocate(
-                    (int) Math.min(maxBytes, Math.max(0, size - offset)));
-            while (buffer.hasRemaining() && input.read(buffer) != -1) {
-            }
-            buffer.flip();
-            var text = java.nio.CharBuffer.allocate(buffer.remaining());
-            var decoder =
-                StandardCharsets.UTF_8
-                    .newDecoder()
-                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE);
-            decoder.decode(buffer, text, false);
-            long next = offset + buffer.position();
-            text.flip();
-            return new CommandStreamWindow(text.toString(), next, next < size);
-        } catch (java.io.IOException exception) {
-            throw new IllegalStateException("读取命令输出失败", exception);
         }
     }
 

@@ -174,8 +174,7 @@ final class ToolCallExecutor {
             } else {
                 try {
                     ToolOutput output =
-                        SandboxExecutionContext.within(
-                            runId, call.id(), () -> callback.execute(call.arguments()));
+                        callback.execute(call.arguments());
                     result = output.text();
                     switch (output.status()) {
                         case OK -> {

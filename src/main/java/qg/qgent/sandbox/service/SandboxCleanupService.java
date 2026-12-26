@@ -76,9 +76,8 @@ public class SandboxCleanupService {
             sandboxes
                 .expiredSandboxIds()
                 .forEach(sandboxId -> {
-                    executions.stopAndAwaitBySandbox(sandboxId);
                     try {
-                        sandboxes.destroy(sandboxId);
+                        executions.destroySandbox(sandboxId);
                     } catch (RuntimeException exception) {
                         metrics.recordReclaimed("destroy_error");
                         throw exception;

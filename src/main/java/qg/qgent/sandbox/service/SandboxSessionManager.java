@@ -209,12 +209,12 @@ public class SandboxSessionManager {
                 return;
             }
             try {
-                executions.stopAndAwaitBySandbox(session.sandboxId());
-                sandboxes.destroy(session.sandboxId());
+                executions.destroySandbox(session.sandboxId());
                 metrics.recordReclaimed("release");
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException exception) {
                 // 销毁失败由 Sandbox 的清理任务兜底，不阻断执行结果返回。
                 metrics.recordReclaimed("destroy_error");
+                log.warn("sandbox release failed sandboxId={}", session.sandboxId(), exception);
             }
         } finally {
             acquireLock.unlock();

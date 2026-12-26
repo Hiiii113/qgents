@@ -4,6 +4,7 @@ import qg.qgent.sandbox.execution.output.CommandOutput;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 沙箱内参数数组命令执行器。
@@ -38,7 +39,7 @@ public interface CommandExecutor {
     }
 
     /**
-     * 保存完整输出，供长执行查询；不支持流式输出的运行器在结束后保存。
+     * 保存完整输出，供生成尾部与归档；不支持流式输出的运行器在结束后保存。
      */
     default CommandExecutionResult execute(
         SandboxAllocation sandbox,
@@ -65,7 +66,7 @@ public interface CommandExecutor {
      */
     default String stageFullLog(
         SandboxAllocation sandbox,
-        Long executionId,
+        UUID executionId,
         java.nio.file.Path outputDirectory) {
         return null;
     }

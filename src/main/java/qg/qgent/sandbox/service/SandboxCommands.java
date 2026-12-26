@@ -5,8 +5,8 @@ import org.springframework.stereotype.Service;
 import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
-import qg.qgent.sandbox.execution.entity.ExecutionStatus;
 import qg.qgent.sandbox.execution.output.CommandOutput;
+import qg.qgent.sandbox.execution.output.CommandOutputWindow;
 import qg.qgent.sandbox.execution.output.CommandTail;
 import qg.qgent.sandbox.execution.service.CommandExecution;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
@@ -15,7 +15,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-/** 同步等待命令终态；底层执行记录仍支持运行取消与审计。 */
+/** 同步等待命令终态；执行期间允许按 AgentRun 取消。 */
 @Service
 @RequiredArgsConstructor
 public class SandboxCommands {
@@ -25,10 +25,10 @@ public class SandboxCommands {
     public record CommandResult(int exitCode, String stdout) { }
 
     public CommandResult git(Long id, List<String> command, Map<String, String> environment) {
-        CommandExecution execution = await(id, ".", command, 600, environment);
-        Object stdout = execution.result().get("stdout");
-        String text = stdout instanceof Map<?, ?> value ? String.valueOf(value.get("text")) : "";
-        return new CommandResult(execution.exitCode() == null ? -1 : execution.exitCode(), text);
+        CommandExecution execution = await(id, ".", command, 600, environment == null ? Map.of() : environment);
+        return execution.exitCode() == null
+            ? new CommandResult(-1, "")
+            : new CommandResult(execution.exitCode(), execution.output().stdout().text());
     }
 
     public ToolOutput run(Long id, String directory, List<String> command, Map<String, String> environment) {
@@ -43,38 +43,21 @@ public class SandboxCommands {
     private CommandExecution await(Long id, String directory, List<String> command,
                                    int timeoutSeconds, Map<String, String> environment) {
         SandboxSession session = sessions.require(id);
-        CommandExecution execution = executions.start(session.sandboxId(),
-            SandboxExecutionContext.currentAgentRunId(),
-            SandboxExecutionContext.currentToolCallId(),
-            id, directory, command,
-            Duration.ofSeconds(timeoutSeconds), environment);
-        try {
-            execution = executions.await(execution.id(), Duration.ofSeconds(timeoutSeconds + 5L));
-        } catch (RuntimeException exception) {
-            // 等待中断不能留下无人持有的后台命令。
-            executions.cancel(execution.id());
-            throw exception;
-        }
-        if (!execution.terminal()) execution = executions.cancel(execution.id());
-        if (!execution.terminal()) throw new IllegalStateException("命令取消后未进入终态");
-        return execution;
+        var pending = executions.start(session.sandboxId(), SandboxExecutionContext.currentAgentRunId(),
+            directory, command, Duration.ofSeconds(timeoutSeconds), environment);
+        return executions.await(pending, Duration.ofSeconds(timeoutSeconds + 5L));
     }
 
     private ToolOutput result(CommandExecution execution, boolean credentialed) {
-        Map<String, Object> recorded = execution.result();
-        if (!recorded.containsKey("stdout") || !recorded.containsKey("stderr")) {
-            recorded = executions.tailOutput(
-                execution.id(), !credentialed && execution.status() == ExecutionStatus.TIMED_OUT);
-        }
-        CommandTail stdout = readTail(recorded.get("stdout"));
-        CommandTail stderr = readTail(recorded.get("stderr"));
+        CommandOutputWindow output = execution.output();
+        CommandTail stdout = output.stdout();
+        CommandTail stderr = output.stderr();
 
-        boolean failed = execution.status() != ExecutionStatus.SUCCEEDED;
-        String errorCode = failed ? resolveErrorCode(execution) : null;
+        boolean failed = execution.status() != CommandExecution.Status.SUCCEEDED;
+        String errorCode = execution.failureCode();
         StringBuilder body = new StringBuilder();
         if (!failed) {
-            int exitCode = execution.exitCode() == null ? -1 : execution.exitCode();
-            body.append("Exit code: ").append(exitCode);
+            body.append("Exit code: ").append(execution.exitCode());
         } else {
             body.append(formatFailureHeader(execution, errorCode));
         }
@@ -85,37 +68,15 @@ public class SandboxCommands {
             body.append("\n\nstderr:\n").append(stderr.text());
         }
         if (stdout.truncated() || stderr.truncated()) {
-            body.append("\n\n").append(formatTruncationNote(recorded, stdout, stderr, credentialed));
+            body.append("\n\n").append(formatTruncationNote(output, credentialed));
         }
         return failed ? ToolOutput.errorRaw(errorCode, body.toString()) : ToolOutput.ok(body.toString());
-    }
-
-    private static CommandTail readTail(Object value) {
-        if (!(value instanceof Map<?, ?> map)) {
-            return new CommandTail("", false);
-        }
-        String text = map.get("text") instanceof String s ? s : "";
-        boolean truncated = Boolean.TRUE.equals(map.get("truncated"));
-        return new CommandTail(text, truncated);
-    }
-
-    private static String resolveErrorCode(CommandExecution execution) {
-        if (execution.failureCode() != null && !execution.failureCode().isBlank()) {
-            return execution.failureCode();
-        }
-        return switch (execution.status()) {
-            case TIMED_OUT -> "TOOL_EXECUTION_TIMED_OUT";
-            case CANCELLED -> "COMMAND_CANCELLED";
-            case INTERRUPTED -> "COMMAND_INTERRUPTED";
-            default -> "COMMAND_FAILED";
-        };
     }
 
     private static String formatFailureHeader(CommandExecution execution, String errorCode) {
         return switch (execution.status()) {
             case TIMED_OUT -> "Status: TIMED_OUT\nError: Command timed out";
             case CANCELLED -> "Status: CANCELLED\nError: Command was cancelled";
-            case INTERRUPTED -> "Status: INTERRUPTED\nError: Command was interrupted";
             default -> "Status: " + execution.status().name() + " (" + errorCode + ")\nError: "
                 + englishFailureReason(execution.failureReason(), errorCode);
         };
@@ -125,24 +86,18 @@ public class SandboxCommands {
         if ("DOCKER_EXEC_FAILED".equals(errorCode)) {
             return "Sandbox command execution failed";
         }
-        if ("EXECUTION_QUEUE_UNAVAILABLE".equals(errorCode)) {
-            return "Command execution queue is temporarily unavailable";
-        }
         return ToolErrors.englishMessage(errorCode, reason, "Command execution failed");
     }
 
     private static String formatTruncationNote(
-        Map<String, Object> recorded, CommandTail stdout, CommandTail stderr, boolean credentialed) {
-        int lines = CommandOutput.lineCount(stdout.text()) + CommandOutput.lineCount(stderr.text());
-        int bytes = CommandOutput.byteCount(stdout.text()) + CommandOutput.byteCount(stderr.text());
+        CommandOutputWindow output, boolean credentialed) {
+        int lines = CommandOutput.lineCount(output.stdout().text()) + CommandOutput.lineCount(output.stderr().text());
+        int bytes = CommandOutput.byteCount(output.stdout().text()) + CommandOutput.byteCount(output.stderr().text());
         String range = lines + (lines == 1 ? " line, " : " lines, ") + bytes + " bytes";
-        String fullLogPath =
-            recorded.get("fullLogPath") instanceof String path && !path.isBlank() ? path : null;
-        boolean saveFailed = Boolean.TRUE.equals(recorded.get("fullLogSaveFailed"));
-        if (!credentialed && fullLogPath != null) {
-            return "[Truncated: showing tail (" + range + "). Full log: " + fullLogPath + " (searchable with rg)]";
+        if (output.fullLogPath() != null) {
+            return "[Truncated: showing tail (" + range + "). Full log: " + output.fullLogPath() + " (searchable with rg)]";
         }
-        if (!credentialed && saveFailed) {
+        if (output.fullLogSaveFailed()) {
             return "[Truncated: showing tail (" + range + "). Failed to save full log to sandbox /tmp; only this tail is available.]";
         }
         if (credentialed) {

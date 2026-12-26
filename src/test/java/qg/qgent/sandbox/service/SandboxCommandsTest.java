@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -25,13 +24,10 @@ import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.dto.SandboxExecutionContext;
-import qg.qgent.sandbox.execution.entity.ExecutionStatus;
-import qg.qgent.sandbox.execution.entity.ToolExecutionEntity;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionMapper;
 import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
+import qg.qgent.sandbox.metrics.SandboxMetrics;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
@@ -47,7 +43,6 @@ class SandboxCommandsTest {
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
     private final ExecutorService callers = Executors.newSingleThreadExecutor();
     private final CommandExecutor container = mock(CommandExecutor.class);
-    private final Map<Long, ToolExecutionEntity> rows = new ConcurrentHashMap<>();
     private SandboxCommands commands;
     private CommandExecutionService executions;
     private WorkspaceTools tools;
@@ -62,13 +57,12 @@ class SandboxCommandsTest {
         Instant now = Instant.now();
         var allocation = new SandboxAllocation(UUID.randomUUID(), 1L, "2/workspaces/11", "test", "READY",
             "TEST", now, now, now.plusSeconds(600), now.plusSeconds(3600), Duration.ofSeconds(600), null);
-        // 持久化与容器是外部边界；执行管理、会话、路径、文件输出与 Tool 均用真实实现。
+        // 执行管理、会话、路径、文件输出与 Tool 均用真实实现。
         var sandboxes = mock(SandboxService.class);
         when(sandboxes.findAllocation(allocation.getId())).thenReturn(allocation);
         when(sandboxes.create(any(), eq(1L), eq("2/workspaces/11"), any())).thenReturn(allocation);
         executions = new CommandExecutionService(sandboxes, paths, new CommandRunTool(container),
-            persistence(), mock(ToolExecutionLogMapper.class), new ObjectMapper().findAndRegisterModules(),
-            properties, workers, Clock.systemUTC());
+            properties, workers, SandboxMetrics.noop());
         var workspaceMapper = mock(WorkspaceMapper.class);
         var entity = new WorkspaceEntity();
         entity.setId(11L);
@@ -147,16 +141,11 @@ class SandboxCommandsTest {
     void nonzeroProcessExitIsNotInfrastructureFailure() throws Exception {
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), "", "test failed", 5));
-        ToolOutput result = SandboxExecutionContext.within(99L, "call-nonzero",
+        ToolOutput result = SandboxExecutionContext.within(99L,
             () -> tools.runCommand(List.of("test"), null, null));
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(result.errorCode()).isNull();
         assertThat(result.text()).isEqualTo("Exit code: 5\n\nstderr:\ntest failed");
-        assertThat(rows.values()).singleElement().satisfies(row -> {
-            assertThat(row.getAgentRunId()).isEqualTo(99L);
-            assertThat(row.getToolCallId()).isEqualTo("call-nonzero");
-            assertThat(row.getExitCode()).isEqualTo(5);
-        });
     }
 
     @Test
@@ -183,8 +172,8 @@ class SandboxCommandsTest {
         String stderr = "EARLY_ERR\n" + "e".repeat(40_000) + "ERR";
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), stdout, stderr, 0));
-        when(container.stageFullLog(any(), anyLong(), any()))
-            .thenAnswer(call -> "/tmp/qgents-cmd-" + call.getArgument(1, Long.class) + ".log");
+        when(container.stageFullLog(any(), any(), any()))
+            .thenAnswer(call -> "/tmp/qgents-cmd-" + call.getArgument(1, UUID.class) + ".log");
 
         ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
@@ -212,7 +201,7 @@ class SandboxCommandsTest {
             Files.writeString(directory.resolve("stdout"), "END", java.nio.file.StandardOpenOption.APPEND);
             return exit;
         });
-        when(container.stageFullLog(any(), anyLong(), any())).thenReturn("/tmp/output.log");
+        when(container.stageFullLog(any(), any(), any())).thenReturn("/tmp/output.log");
 
         String text = tools.runCommand(List.of("binary"), null, null).text();
         assertThat(text.getBytes(StandardCharsets.UTF_8).length)
@@ -228,7 +217,7 @@ class SandboxCommandsTest {
         }
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), lines.toString(), "", 0));
-        when(container.stageFullLog(any(), anyLong(), any()))
+        when(container.stageFullLog(any(), any(), any()))
             .thenThrow(new CommandExecutor.LogStagingException(new java.io.IOException("No space left on device")));
 
         ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
@@ -302,7 +291,6 @@ class SandboxCommandsTest {
             assertThat(caller.join(Duration.ofSeconds(5))).isTrue();
             assertThat(failure.get()).isInstanceOf(IllegalStateException.class).hasMessageContaining("中断");
             assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(rows.values()).allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(ExecutionStatus.CANCELLED));
         } finally { caller.interrupt(); caller.join(); }
     }
 
@@ -315,12 +303,11 @@ class SandboxCommandsTest {
             .isEqualTo("Exit code: 0\n\nstdout:\n/workspace/repo:120");
         assertThat(tools.runCommand(List.of("pwd"), null, 600).text())
             .isEqualTo("Exit code: 0\n\nstdout:\n/workspace:600");
-        int count = rows.size();
         for (int timeout : new int[]{0, 601})
             assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), null, timeout)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), "../outside", null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> tools.runCommand(List.of(), null, null)).isInstanceOf(IllegalArgumentException.class);
-        assertThat(rows).hasSize(count);
+        verify(container, times(2)).execute(any(), anyString(), anyList(), any(), anyMap(), any());
     }
 
     @Test
@@ -343,7 +330,7 @@ class SandboxCommandsTest {
             .doesNotContain("credential-value-12345")
             .doesNotContain("/tmp/qgents-cmd-")
             .contains("credentialed commands");
-        verify(container, never()).stageFullLog(any(), anyLong(), any());
+        verify(container, never()).stageFullLog(any(), any(), any());
 
         assertThat(commands.git(11L, List.of("git", "fetch"), Map.of("AUTH", "credential-value-12345")).stdout())
             .isEqualTo("/workspace");
@@ -362,9 +349,8 @@ class SandboxCommandsTest {
     }
 
     @Test
-    void emptyServiceCommandDoesNotReachContainerOrPersistence() {
+    void emptyServiceCommandDoesNotReachContainer() {
         assertThatThrownBy(() -> commands.run(11L, ".", List.of(), 120)).isInstanceOf(IllegalArgumentException.class);
-        assertThat(rows).isEmpty();
         verifyNoInteractions(container);
     }
 
@@ -375,45 +361,5 @@ class SandboxCommandsTest {
             err.write(stderr.getBytes(StandardCharsets.UTF_8));
             return new CommandExecutionResult(code, out.lines(), err.lines());
         }
-    }
-
-    private ToolExecutionMapper persistence() {
-        var mapper = mock(ToolExecutionMapper.class);
-        when(mapper.insert(any(ToolExecutionEntity.class))).thenAnswer(call -> {
-            ToolExecutionEntity row = call.getArgument(0);
-            row.setId(TestIds.next());
-            rows.put(row.getId(), row);
-            return 1;
-        });
-        when(mapper.selectById(any())).thenAnswer(call -> rows.get(call.getArgument(0)));
-        when(mapper.markRunning(any(), anyString(), any())).thenAnswer(call -> {
-            ToolExecutionEntity row = rows.get(call.getArgument(0));
-            synchronized (row) {
-                if (row.getStatus() != ExecutionStatus.QUEUED) return 0;
-                row.setStatus(ExecutionStatus.RUNNING);
-                return 1;
-            }
-        });
-        when(mapper.markCancelled(any(), anyString(), any())).thenAnswer(call -> {
-            ToolExecutionEntity row = rows.get(call.getArgument(0));
-            synchronized (row) {
-                if (row.getStatus().terminal()) return 0;
-                row.setStatus(ExecutionStatus.CANCELLED);
-                return 1;
-            }
-        });
-        when(mapper.finishIfRunning(any(), anyString(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
-            ToolExecutionEntity row = rows.get(call.getArgument(0));
-            synchronized (row) {
-                if (row.getStatus() != ExecutionStatus.RUNNING) return 0;
-                row.setStatus(call.getArgument(2));
-                row.setExitCode(call.getArgument(3));
-                row.setResultJson(call.getArgument(4));
-                row.setFailureCode(call.getArgument(5));
-                row.setFailureReason(call.getArgument(6));
-                return 1;
-            }
-        });
-        return mapper;
     }
 }

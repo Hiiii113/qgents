@@ -6,7 +6,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
@@ -18,7 +17,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,8 +25,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -43,16 +39,10 @@ import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
-import qg.qgent.sandbox.dto.SandboxExecutionContext;
-import qg.qgent.sandbox.execution.entity.ExecutionStatus;
-import qg.qgent.sandbox.execution.entity.ToolExecutionEntity;
-import qg.qgent.sandbox.execution.entity.ToolExecutionLogEntity;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionMapper;
-import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
+import qg.qgent.sandbox.metrics.SandboxMetrics;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSessionManager;
@@ -68,7 +58,7 @@ import qg.qgent.workspace.tool.WorkspaceTools;
  */
 class DockerSandboxCommandIntegrationTest {
     private static final String DEFAULT_IMAGE = "qgents/sandbox-dev-tools:0.2.0";
-    private static final Pattern FULL_LOG_PATH = Pattern.compile("Full log: (/tmp/qgents-cmd-\\d+\\.log)");
+    private static final Pattern FULL_LOG_PATH = Pattern.compile("Full log: (/tmp/qgents-cmd-[0-9a-f-]+\\.log)");
 
     private static String dockerHost;
     private static String sandboxImage;
@@ -126,22 +116,18 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     @Test
-    void dualStreamsMultibyteNonZeroExitAndAuditRecordsWorkInRealSandbox() throws Exception {
+    void dualStreamsMultibyteAndNonZeroExitWorkInRealSandbox() throws Exception {
         Harness harness = startHarness(null);
 
         ToolOutput dual =
-            SandboxExecutionContext.within(
-                701L,
-                "real-dual-call",
-                () ->
-                    harness.tools().runCommand(
-                        List.of(
-                            "python3",
-                            "-c",
-                            "import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
-                                + "sys.stderr.write('错误输出: 警告 ⚠️\\n'); sys.exit(7)"),
-                        null,
-                        30));
+            harness.tools().runCommand(
+                List.of(
+                    "python3",
+                    "-c",
+                    "import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
+                        + "sys.stderr.write('错误输出: 警告 ⚠️\\n'); sys.exit(7)"),
+                null,
+                30);
 
         assertThat(dual.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(dual.errorCode()).isNull();
@@ -150,16 +136,6 @@ class DockerSandboxCommandIntegrationTest {
             .contains("stdout:\n标准输出: 你好 🚀")
             .contains("stderr:\n错误输出: 警告 ⚠️")
             .doesNotContain("/tmp/qgents-cmd-");
-
-        assertThat(harness.executions()).hasSize(1);
-        ToolExecutionEntity record = harness.executions().values().iterator().next();
-        assertThat(record.getAgentRunId()).isEqualTo(701L);
-        assertThat(record.getToolCallId()).isEqualTo("real-dual-call");
-        assertThat(record.getStatus()).isEqualTo(ExecutionStatus.SUCCEEDED);
-        assertThat(record.getExitCode()).isEqualTo(7);
-        assertThat(harness.logs())
-            .extracting(ToolExecutionLogEntity::getExecutionId)
-            .containsOnly(record.getId());
 
         ToolOutput stdoutOnly =
             harness.tools().runCommand(List.of("python3", "-c", "print('clean stdout')"), null, 30);
@@ -248,18 +224,19 @@ class DockerSandboxCommandIntegrationTest {
             .doesNotContain("/tmp/qgents-cmd-")
             .contains("credentialed commands");
 
-        // Verify persisted execution records and host output files contain zero unredacted secrets.
-        assertThat(harness.executions()).hasSize(1);
-        ToolExecutionEntity record = harness.executions().values().iterator().next();
-        assertThat(record.getArgumentsJson()).doesNotContain(secret);
-        assertThat(record.getResultJson()).doesNotContain(secret).doesNotContain("fullLogPath");
-        Path hostOutputDir = CommandOutput.directory(harness.localWorkspace(), record.getId());
-        assertThat(Files.readString(hostOutputDir.resolve("stdout"))).doesNotContain(secret);
-        assertThat(Files.readString(hostOutputDir.resolve("stderr"))).doesNotContain(secret);
+        Path spool = harness.localWorkspace().getParent().resolve(".qgents-output")
+            .resolve(harness.localWorkspace().getFileName());
+        try (var directories = Files.list(spool)) {
+            var outputDirectories = directories.toList();
+            assertThat(outputDirectories).hasSize(1);
+            Path hostOutputDir = outputDirectories.getFirst();
+            assertThat(Files.readString(hostOutputDir.resolve("stdout"))).doesNotContain(secret);
+            assertThat(Files.readString(hostOutputDir.resolve("stderr"))).doesNotContain(secret);
+        }
 
         // Verify NO temp log file was written into container /tmp for the credentialed execution.
         ToolOutput lsTmp = harness.tools().runCommand(List.of("ls", "-A", "/tmp"), null, 30);
-        assertThat(lsTmp.text()).doesNotContain("qgents-cmd-" + record.getId() + ".log");
+        assertThat(lsTmp.text()).contains("Exit code: 0").doesNotContain("qgents-cmd-");
     }
 
     @Test
@@ -283,10 +260,6 @@ class DockerSandboxCommandIntegrationTest {
             .contains("Failed to save full log to sandbox /tmp; only this tail is available.")
             .doesNotContain("/tmp/qgents-cmd-");
 
-        ToolExecutionEntity record = harness.executions().values().iterator().next();
-        assertThat(record.getResultJson())
-            .contains("\"fullLogSaveFailed\":true")
-            .doesNotContain("fullLogPath");
     }
 
     @Test
@@ -369,19 +342,14 @@ class DockerSandboxCommandIntegrationTest {
         when(sandboxes.findAllocation(sandboxId)).thenReturn(allocation);
         when(sandboxes.create(any(), any(), anyString(), any())).thenReturn(allocation);
 
-        Map<Long, ToolExecutionEntity> rows = new ConcurrentHashMap<>();
-        List<ToolExecutionLogEntity> logs = new CopyOnWriteArrayList<>();
         CommandExecutionService executionService =
             new CommandExecutionService(
                 sandboxes,
                 paths,
                 new CommandRunTool(executor),
-                executionMapper(rows),
-                logMapper(logs),
-                new ObjectMapper().findAndRegisterModules(),
                 properties,
                 workers,
-                Clock.systemUTC());
+                SandboxMetrics.noop());
 
         WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
         WorkspaceEntity entity = new WorkspaceEntity();
@@ -427,16 +395,14 @@ class DockerSandboxCommandIntegrationTest {
             };
         session.ensure();
         WorkspaceTools tools = new WorkspaceTools(1L, projectId, workspaceId, null, null, commands, session);
-        return new Harness(workspaceId, localWorkspace, commands, tools, rows, logs);
+        return new Harness(workspaceId, localWorkspace, commands, tools);
     }
 
     private record Harness(
         Long workspaceId,
         Path localWorkspace,
         SandboxCommands commands,
-        WorkspaceTools tools,
-        Map<Long, ToolExecutionEntity> executions,
-        List<ToolExecutionLogEntity> logs) {
+        WorkspaceTools tools) {
     }
 
     private static DockerClient createDockerClient(String host) {
@@ -456,64 +422,5 @@ class DockerSandboxCommandIntegrationTest {
         Object uid = Files.getAttribute(root, "unix:uid");
         Object gid = Files.getAttribute(root, "unix:gid");
         return uid + ":" + gid;
-    }
-
-    private static ToolExecutionMapper executionMapper(Map<Long, ToolExecutionEntity> rows) {
-        var mapper = mock(ToolExecutionMapper.class);
-        when(mapper.insert(any(ToolExecutionEntity.class)))
-            .thenAnswer(call -> {
-                ToolExecutionEntity row = call.getArgument(0);
-                row.setId(TestIds.next());
-                rows.put(row.getId(), row);
-                return 1;
-            });
-        when(mapper.selectById(any())).thenAnswer(call -> rows.get(call.getArgument(0)));
-        when(mapper.markRunning(any(), anyString(), any()))
-            .thenAnswer(call -> {
-                ToolExecutionEntity row = rows.get(call.getArgument(0));
-                synchronized (row) {
-                    if (row.getStatus() != ExecutionStatus.QUEUED) return 0;
-                    row.setStatus(ExecutionStatus.RUNNING);
-                    return 1;
-                }
-            });
-        when(mapper.markCancelled(any(), anyString(), any()))
-            .thenAnswer(call -> {
-                ToolExecutionEntity row = rows.get(call.getArgument(0));
-                synchronized (row) {
-                    if (row.getStatus().terminal()) return 0;
-                    row.setStatus(ExecutionStatus.CANCELLED);
-                    return 1;
-                }
-            });
-        when(mapper.finishIfRunning(any(), anyString(), any(), any(), any(), any(), any(), any()))
-            .thenAnswer(call -> {
-                ToolExecutionEntity row = rows.get(call.getArgument(0));
-                synchronized (row) {
-                    if (row.getStatus() != ExecutionStatus.RUNNING) return 0;
-                    row.setStatus(call.getArgument(2));
-                    row.setExitCode(call.getArgument(3));
-                    row.setResultJson(call.getArgument(4));
-                    row.setFailureCode(call.getArgument(5));
-                    row.setFailureReason(call.getArgument(6));
-                    return 1;
-                }
-            });
-        return mapper;
-    }
-
-    private static ToolExecutionLogMapper logMapper(List<ToolExecutionLogEntity> logs) {
-        var mapper = mock(ToolExecutionLogMapper.class);
-        when(mapper.selectMaxSequence(any()))
-            .thenAnswer(call -> {
-                Long id = call.getArgument(0);
-                return logs.stream().filter(item -> id.equals(item.getExecutionId())).count();
-            });
-        when(mapper.insert(any(ToolExecutionLogEntity.class)))
-            .thenAnswer(call -> {
-                logs.add(call.getArgument(0));
-                return 1;
-            });
-        return mapper;
     }
 }
