@@ -811,7 +811,7 @@ class LoginCollaborationFlowTest {
                             mock(SandboxCommands.class), mock(GitHubRepositoryService.class));
             AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofSeconds(15));
             this.agentChatService =
-                    new AgentChatService(
+                    qg.qgent.harness.runtime.AgentChatFixtures.create(
                             github,
                             mock(SandboxCommands.class),
                             workspaces,

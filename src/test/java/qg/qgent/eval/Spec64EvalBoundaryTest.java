@@ -952,7 +952,7 @@ class Spec64EvalBoundaryTest {
                     Clock.fixed(Instant.parse("2026-12-15T00:00:00Z"), ZoneOffset.UTC));
             AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 100, 4, Duration.ofSeconds(30));
             this.service =
-                new AgentChatService(
+                qg.qgent.harness.runtime.AgentChatFixtures.create(
                     new GitHubCapability(sandboxCommands, mock(GitHubRepositoryService.class)),
                     sandboxCommands,
                     workspaces,

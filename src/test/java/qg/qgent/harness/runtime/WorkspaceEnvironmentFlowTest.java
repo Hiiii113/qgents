@@ -822,7 +822,7 @@ class WorkspaceEnvironmentFlowTest {
             when(mcp.forRun(any(), any(), any())).thenReturn(List.of());
 
             this.service =
-                    new AgentChatService(
+                    qg.qgent.harness.runtime.AgentChatFixtures.create(
                             new GitHubCapability(sandboxCommands, mock(GitHubRepositoryService.class)),
                             sandboxCommands,
                             workspaces,

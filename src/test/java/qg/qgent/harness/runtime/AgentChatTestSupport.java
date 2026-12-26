@@ -265,7 +265,7 @@ abstract class AgentChatTestSupport {
         var agentApplications = mock(AgentApplicationService.class);
         var access = mock(ProjectAccessService.class);
         var service =
-                new AgentChatService(
+                qg.qgent.harness.runtime.AgentChatFixtures.create(
                         github,
                         mock(SandboxCommands.class),
                         workspaces,

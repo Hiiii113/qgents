@@ -776,7 +776,7 @@ class AgentToolLogMysqlIntegrationTest {
             ProjectAccessService access,
             McpToolCallbacks mcp) {
         AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofSeconds(30));
-        return new AgentChatService(
+        return qg.qgent.harness.runtime.AgentChatFixtures.create(
                 github,
                 sandboxCommands,
                 workspaces,

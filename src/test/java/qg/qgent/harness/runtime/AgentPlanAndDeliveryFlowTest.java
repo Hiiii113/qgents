@@ -680,7 +680,7 @@ class AgentPlanAndDeliveryFlowTest {
                 .thenReturn(ToolOutput.ok("class Demo {}\n"));
 
             this.chatService =
-                new AgentChatService(
+                qg.qgent.harness.runtime.AgentChatFixtures.create(
                     new GitHubCapability(mock(SandboxCommands.class), mock(GitHubRepositoryService.class)),
                     mock(SandboxCommands.class),
                     workspaceService,
