@@ -13,9 +13,6 @@ import qg.qgent.skill.dto.SkillResponse;
 import qg.qgent.skill.dto.SkillUpdateRequest;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
-import qg.qgent.user.dto.UserSummary;
-import qg.qgent.user.entity.UserEntity;
-import qg.qgent.user.mapper.UserMapper;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -36,7 +33,7 @@ public class SkillService {
 
     private final SkillMapper skillMapper;
     private final ProjectAccessService access;
-    private final UserMapper userMapper;
+    private final SkillViews views;
     private final EventService eventService;
 
     public SkillDocument preview(Long actor, Long projectId, MultipartFile file) {
@@ -76,7 +73,7 @@ public class SkillService {
         }
         skillMapper.insert(skill);
         if (autoPublish) publish("skill.published", projectId, skill.getId());
-        return toResponse(skillMapper.selectById(skill.getId()));
+        return views.one(skillMapper.selectById(skill.getId()));
     }
 
     /**
@@ -84,16 +81,13 @@ public class SkillService {
      */
     public List<SkillResponse> list(Long actor, Long projectId, String status, String tag) {
         access.requireProjectMember(projectId, actor);
-        return skillMapper
+        return views.list(skillMapper
             .listSkills(
                 projectId,
                 actor,
                 blankToNull(status),
                 blankToNull(tag),
-                access.isProjectAdmin(projectId, actor))
-            .stream()
-            .map(this::toResponse)
-            .toList();
+                access.isProjectAdmin(projectId, actor)));
     }
 
     /**
@@ -108,7 +102,7 @@ public class SkillService {
             && !access.isProjectAdmin(projectId, actor)))) {
             throw new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
         }
-        return toResponse(skill);
+        return views.one(skill);
     }
 
     /**
@@ -182,7 +176,7 @@ public class SkillService {
             throw new ApiException(HttpStatus.CONFLICT, "SKILL_CHANGED", "Skill 已变更，请刷新后重试");
         }
         publish(event, skill.getProjectId(), skill.getId());
-        return toResponse(skillMapper.selectById(skill.getId()));
+        return views.one(skillMapper.selectById(skill.getId()));
     }
 
     /**
@@ -239,35 +233,6 @@ public class SkillService {
 
     private String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    private SkillResponse toResponse(SkillEntity skill) {
-        return new SkillResponse(
-            skill.getId().toString(),
-            skill.getProjectId().toString(),
-            skill.getName(),
-            skill.getDescription(),
-            skill.getContent(),
-            skill.getTags(),
-            skill.getVisibility(),
-            skill.getStatus(),
-            userSummary(skill.getCreatedBy()),
-            userSummary(skill.getReviewerId()),
-            skill.getRejectionReason(),
-            skill.getReviewedAt(),
-            skill.getCreatedAt(),
-            skill.getUpdatedAt());
-    }
-
-    private UserSummary userSummary(Long userId) {
-        if (userId == null) {
-            return null;
-        }
-        UserEntity user = userMapper.selectById(userId);
-        return user == null
-            ? null
-            : new UserSummary(
-            user.getId().toString(), user.getDisplayName(), user.getAvatarUrl());
     }
 
     /**

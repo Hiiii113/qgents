@@ -46,7 +46,7 @@ class SkillReviewMysqlIntegrationTest {
             var events = mock(EventService.class);
             var mapper = mock(SkillMapper.class, delegatesTo(rows));
             var service = new SkillService(mapper, mock(ProjectAccessService.class),
-                session.getMapper(UserMapper.class), events);
+                new SkillViews(session.getMapper(UserMapper.class)), events);
             var tx = db.transactions();
             var staleRead = new CountDownLatch(1);
             var proceed = new CountDownLatch(1);
