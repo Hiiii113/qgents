@@ -265,6 +265,7 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
         AtomicReference<Long> childRunId = new AtomicReference<>();
         AtomicReference<List<ModelMessage>> continuedChildHistory = new AtomicReference<>();
         CountDownLatch rootContinued = new CountDownLatch(1);
+        CountDownLatch rootWaitingForSupplement = new CountDownLatch(1);
         when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
@@ -275,6 +276,7 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
                             return reply("首次分析结果");
                         }
                         continuedChildHistory.set(request.messages());
+                        await(rootWaitingForSupplement);
                         return reply("补充分析结果");
                     }
                     return switch (rootCalls.incrementAndGet()) {
@@ -289,7 +291,10 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
                                         "{\"runId\":\""
                                                 + childRunId.get()
                                                 + "\",\"message\":\"再说明具体边界\"}");
-                        case 4 -> reply("等待补充结果");
+                        case 4 -> {
+                            rootWaitingForSupplement.countDown();
+                            yield reply("等待补充结果");
+                        }
                         default -> reply("最终结果已整理");
                     };
                 });
