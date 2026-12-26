@@ -1,5 +1,7 @@
 package qg.qgent.attachment.storage;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -21,6 +23,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.function.Consumer;
 
 /**
  * 未启用 OSS 时，将附件存入本地磁盘。
@@ -33,6 +36,7 @@ import java.util.OptionalLong;
     matchIfMissing = true)
 public class LocalAttachmentStorage implements AttachmentStorageStrategy {
 
+    private static final Logger log = LoggerFactory.getLogger(LocalAttachmentStorage.class);
     private static final String OBJECT_KEY_PATTERN = "projects/[0-9]+/attachments/[0-9]+";
 
     private final Path root;
@@ -57,7 +61,8 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
     }
 
     @Override
-    public void storeBytes(String objectKey, InputStream bytes, long expectedSize, long maxSize) {
+    public void storeBytes(
+        String objectKey, InputStream bytes, long expectedSize, long maxSize, Consumer<Runnable> promote) {
         Path target = resolve(objectKey);
         Path temporary = null;
         try {
@@ -83,11 +88,8 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
                         HttpStatus.CONFLICT, "ATTACHMENT_SIZE_MISMATCH", "实际文件大小与申请上传时不一致");
                 }
             }
-            Files.move(
-                temporary,
-                target,
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING);
+            Path staged = temporary;
+            promote.accept(() -> promote(staged, target));
         } catch (IOException e) {
             throw new IllegalStateException("Unable to store attachment locally: " + objectKey, e);
         } finally {
@@ -95,9 +97,18 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
             if (temporary != null) {
                 try {
                     Files.deleteIfExists(temporary);
-                } catch (IOException ignored) {
+                } catch (IOException e) {
+                    log.warn("Unable to delete staged attachment {}", temporary, e);
                 }
             }
+        }
+    }
+
+    private void promote(Path staged, Path target) {
+        try {
+            Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to promote staged attachment: " + target, e);
         }
     }
 

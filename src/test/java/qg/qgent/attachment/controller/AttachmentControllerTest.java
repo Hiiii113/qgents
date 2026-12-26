@@ -23,6 +23,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.test.web.servlet.MockMvc;
@@ -342,7 +343,7 @@ class AttachmentControllerTest {
 
         @Bean
         AttachmentService attachments() {
-            return new AttachmentService(mapper(), storage(), access(), tokens(), 1024);
+            return new AttachmentService(mapper(), storage(), access(), tokens(), TransactionOperations.withoutTransaction(), 1024);
         }
     }
 }

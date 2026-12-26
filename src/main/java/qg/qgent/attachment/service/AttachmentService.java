@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 import qg.qgent.attachment.dto.*;
 import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
@@ -29,6 +30,7 @@ public class AttachmentService {
     private final AttachmentStorageStrategy storage;
     private final ProjectAccessService access;
     private final TokenService tokens;
+    private final TransactionOperations transactions;
     private final long maxSizeBytes;
 
     public AttachmentService(
@@ -36,11 +38,13 @@ public class AttachmentService {
         AttachmentStorageStrategy storage,
         ProjectAccessService access,
         TokenService tokens,
+        TransactionOperations transactions,
         @Value("${app.attachment-max-size-bytes:52428800}") long maxSizeBytes) {
         this.attachmentMapper = attachmentMapper;
         this.storage = storage;
         this.access = access;
         this.tokens = tokens;
+        this.transactions = transactions;
         this.maxSizeBytes = maxSizeBytes;
     }
 
@@ -81,8 +85,7 @@ public class AttachmentService {
 
     @Transactional
     public AttachmentStatusResponse confirmUpload(Long actor, Long projectId, Long attachmentId) {
-        access.requireProjectMember(projectId, actor);
-        AttachmentEntity attachment = requireAttachment(projectId, attachmentId);
+        AttachmentEntity attachment = lockUpload(actor, projectId, attachmentId);
         if ("READY".equals(attachment.getStatus())) {
             return new AttachmentStatusResponse(attachment.getId().toString(), "READY");
         }
@@ -111,12 +114,34 @@ public class AttachmentService {
 
     public void uploadBytes(Long actor, Long projectId, Long attachmentId, InputStream bytes) {
         access.requireProjectMember(projectId, actor);
-        AttachmentEntity attachment = requireAttachment(projectId, attachmentId);
+        AttachmentEntity attachment = requireUploader(
+            actor, requireAttachment(projectId, attachmentMapper.selectById(attachmentId)));
+        requirePendingUpload(attachment);
+        storage.storeBytes(
+            attachment.getObjectKey(), bytes, attachment.getSizeBytes(), maxSizeBytes,
+            promote -> transactions.executeWithoutResult(status -> {
+                requirePendingUpload(lockUpload(actor, projectId, attachmentId));
+                promote.run();
+            }));
+    }
+
+    private AttachmentEntity lockUpload(Long actor, Long projectId, Long attachmentId) {
+        AttachmentEntity attachment = attachmentMapper.selectByIdForUpdate(attachmentId);
+        access.requireProjectMember(projectId, actor);
+        return requireUploader(actor, requireAttachment(projectId, attachment));
+    }
+
+    private AttachmentEntity requireUploader(Long actor, AttachmentEntity attachment) {
+        if (!actor.equals(attachment.getUploadedBy())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ATTACHMENT_UPLOADER_REQUIRED", "只有上传者可以操作此附件");
+        }
+        return attachment;
+    }
+
+    private void requirePendingUpload(AttachmentEntity attachment) {
         if (!"PENDING".equals(attachment.getStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, "ATTACHMENT_NOT_PENDING", "附件不可上传（状态非待上传）");
         }
-        storage.storeBytes(
-            attachment.getObjectKey(), bytes, attachment.getSizeBytes(), maxSizeBytes);
     }
 
     /**
@@ -354,15 +379,14 @@ public class AttachmentService {
 
     private AttachmentEntity requireReadyAttachment(Long actor, Long projectId, Long attachmentId) {
         access.requireProjectMember(projectId, actor);
-        AttachmentEntity attachment = requireAttachment(projectId, attachmentId);
+        AttachmentEntity attachment = requireAttachment(projectId, attachmentMapper.selectById(attachmentId));
         if (!"READY".equals(attachment.getStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, "ATTACHMENT_NOT_READY", "附件尚未上传完成");
         }
         return attachment;
     }
 
-    private AttachmentEntity requireAttachment(Long projectId, Long attachmentId) {
-        AttachmentEntity attachment = attachmentMapper.selectById(attachmentId);
+    private AttachmentEntity requireAttachment(Long projectId, AttachmentEntity attachment) {
         if (attachment == null || !projectId.equals(attachment.getProjectId())) {
             throw new ApiException(HttpStatus.NOT_FOUND, "ATTACHMENT_NOT_FOUND", "附件不存在或无权访问");
         }

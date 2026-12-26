@@ -19,6 +19,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.TransactionOperations;
 import qg.qgent.attachment.dto.AttachmentCreateRequest;
 import qg.qgent.attachment.dto.AttachmentInfoResponse;
 import qg.qgent.attachment.dto.AttachmentUploadCredentialResponse;
@@ -48,7 +49,7 @@ class AttachmentServiceTest {
     private final TokenService tokens =
             new TokenService("01234567890123456789012345678901", 15, 30, 30);
     private final AttachmentService service =
-            new AttachmentService(mapper, storage, access, tokens, 52428800);
+            new AttachmentService(mapper, storage, access, tokens, TransactionOperations.withoutTransaction(), 52428800);
 
     @Test
     void infoReturnsMetadataAndTokenizedContentUrlWithoutReadingBytes() {
@@ -321,10 +322,9 @@ class AttachmentServiceTest {
         Long actor = TestIds.next();
         Long attachmentId = TestIds.next();
         byte[] payload = "hello qwen".getBytes(StandardCharsets.UTF_8);
-        when(mapper.selectById(attachmentId))
-                .thenReturn(
-                        attachment(
-                                attachmentId, projectId, "doc.pdf", "application/pdf", "PENDING"));
+        AttachmentEntity pending = attachment(attachmentId, projectId, "doc.pdf", "application/pdf", "PENDING");
+        pending.setUploadedBy(actor);
+        when(mapper.selectById(attachmentId)).thenReturn(pending);
 
         service.uploadBytes(actor, projectId, attachmentId, new ByteArrayInputStream(payload));
 
@@ -333,19 +333,21 @@ class AttachmentServiceTest {
                         eq("projects/" + projectId + "/attachments/" + attachmentId),
                         any(InputStream.class),
                         eq(10L),
-                        eq(52428800L));
+                        eq(52428800L), any());
     }
 
     @Test
     void uploadBytesRejectsNotPending() {
         Long projectId = TestIds.next();
         Long attachmentId = TestIds.next();
-        when(mapper.selectById(attachmentId))
-                .thenReturn(attachment(attachmentId, projectId, "x.txt", "text/plain", "READY"));
+        Long actor = TestIds.next();
+        AttachmentEntity ready = attachment(attachmentId, projectId, "x.txt", "text/plain", "READY");
+        ready.setUploadedBy(actor);
+        when(mapper.selectById(attachmentId)).thenReturn(ready);
 
         assertThatThrownBy(() ->
                         service.uploadBytes(
-                                TestIds.next(),
+                                actor,
                                 projectId,
                                 attachmentId,
                                 new ByteArrayInputStream("data".getBytes(StandardCharsets.UTF_8))))
@@ -381,17 +383,18 @@ class AttachmentServiceTest {
                         new LocalAttachmentStorage(root.toString(), 900),
                         access,
                         tokens,
-                        10);
+                        TransactionOperations.withoutTransaction(), 10);
         Long projectId = TestIds.next();
         Long attachmentId = TestIds.next();
         byte[] oversized = "more-than-ten-bytes".getBytes(StandardCharsets.UTF_8);
-        when(mapper.selectById(attachmentId))
-                .thenReturn(
-                        attachment(attachmentId, projectId, "big.txt", "text/plain", "PENDING"));
+        Long actor = TestIds.next();
+        AttachmentEntity pending = attachment(attachmentId, projectId, "big.txt", "text/plain", "PENDING");
+        pending.setUploadedBy(actor);
+        when(mapper.selectById(attachmentId)).thenReturn(pending);
 
         assertThatThrownBy(() ->
                         small.uploadBytes(
-                                TestIds.next(),
+                                actor,
                                 projectId,
                                 attachmentId,
                                 new ByteArrayInputStream(oversized)))
@@ -436,7 +439,7 @@ class AttachmentServiceTest {
     @Test
     void localUploadLifecycleRequiresStoredFileBeforeConfirmation(@TempDir Path root) {
         LocalAttachmentStorage local = new LocalAttachmentStorage(root.toString(), 900);
-        AttachmentService localService = new AttachmentService(mapper, local, access, tokens, 1024);
+        AttachmentService localService = new AttachmentService(mapper, local, access, tokens, TransactionOperations.withoutTransaction(), 1024);
         Long actor = TestIds.next();
         Long projectId = TestIds.next();
         AttachmentCreateRequest body = new AttachmentCreateRequest("notes.txt", "text/plain", 5L);
@@ -445,6 +448,7 @@ class AttachmentServiceTest {
                     AttachmentEntity entity = invocation.getArgument(0);
                     entity.setId(TestIds.next());
                     when(mapper.selectById(entity.getId())).thenReturn(entity);
+                    when(mapper.selectByIdForUpdate(entity.getId())).thenReturn(entity);
                     when(mapper.selectBatchIds(any())).thenReturn(List.of(entity));
                     return 1;
                 });
@@ -490,7 +494,8 @@ class AttachmentServiceTest {
     void confirmationChecksStoredSizeBeforeMarkingReady() {
         Long project = TestIds.next(), id = TestIds.next(), actor = TestIds.next();
         AttachmentEntity entity = attachment(id, project, "file.txt", "text/plain", "PENDING");
-        when(mapper.selectById(id)).thenReturn(entity);
+        entity.setUploadedBy(actor);
+        when(mapper.selectByIdForUpdate(id)).thenReturn(entity);
         when(storage.objectSize(entity.getObjectKey())).thenReturn(java.util.OptionalLong.empty());
         assertThatThrownBy(() -> service.confirmUpload(actor, project, id))
                 .isInstanceOf(ApiException.class)
