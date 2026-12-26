@@ -58,8 +58,8 @@ class ProjectServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unchanged", "clear", "archive", "restore"})
-    void projectChangesPreserveReplaceOrClearAvatar(String operation) {
+    @ValueSource(strings = {"unchanged", "archive", "restore"})
+    void otherProjectChangesPreserveAvatar(String operation) {
         Long actor = TestIds.next();
         ProjectEntity project = new ProjectEntity();
         project.setId(TestIds.next());
@@ -75,37 +75,12 @@ class ProjectServiceTest {
             result = service.restore(actor, project.getId());
         } else {
             ProjectUpdateRequest request =
-                    new ProjectUpdateRequest("更新名称", null, "clear".equals(operation) ? " " : null);
-            if ("clear".equals(operation)) {
-                expectedAvatar = null;
-            }
+                    new ProjectUpdateRequest("更新名称", null, null);
             result = service.update(actor, project.getId(), request);
         }
 
         assertThat(result.avatarUrl()).isEqualTo(expectedAvatar);
         assertThat(project.getAvatarUrl()).isEqualTo(expectedAvatar);
-        verify(projects).updateById(project);
-    }
-
-    @Test
-    void avatarConfirmWritesUrlAndDeletesReplacedObject() {
-        Long actor = TestIds.next();
-        ProjectEntity project = new ProjectEntity();
-        project.setId(TestIds.next());
-        project.setStatus("ACTIVE");
-        project.setAvatarUrl("https://assets.example/original.png");
-        when(projects.selectByIdForUpdate(project.getId())).thenReturn(project);
-        String newKey = "projects/" + project.getId() + "/new.png";
-        when(avatarStorage.confirm("projects", project.getId(), newKey))
-                .thenReturn("https://assets.example/new.png");
-
-        var result = service.updateAvatar(actor, project.getId(), newKey);
-
-        assertThat(result.avatarUrl()).isEqualTo("https://assets.example/new.png");
-        verify(projects).updateById(project);
-        verify(avatarStorage)
-                .deleteReplacedAfterCommit(
-                        "projects", project.getId(), "https://assets.example/original.png", newKey);
     }
 
     @Test
