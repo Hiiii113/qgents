@@ -221,17 +221,10 @@ public class DockerContainerRuntime implements ContainerRuntime {
         mounts.put(
             "/home/developer", developerHomeOptions + properties.getDeveloperHomeSize());
         if (!properties.isPersistentCaches()) {
-            mounts.put(
-                "/home/developer/.m2",
-                executableCacheOptions + properties.getMavenCacheSize());
-            mounts.put(
-                "/home/developer/.gradle",
-                executableCacheOptions + properties.getGradleCacheSize());
-            mounts.put(
-                "/home/developer/.npm",
-                developerHomeOptions + properties.getNpmCacheSize());
-            mounts.put("/home/developer/.cache", executableCacheOptions + "512m");
-            mounts.put("/opt/pnpm", executableCacheOptions + "1g");
+            for (var mount : SandboxBindFactory.CACHE_MOUNTS) {
+                String options = mount.executable() ? executableCacheOptions : developerHomeOptions;
+                mounts.put(mount.containerPath(), options + mount.fallbackSize().apply(properties));
+            }
         }
         return Map.copyOf(mounts);
     }

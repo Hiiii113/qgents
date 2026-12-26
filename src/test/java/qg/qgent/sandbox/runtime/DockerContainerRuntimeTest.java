@@ -67,7 +67,7 @@ class DockerContainerRuntimeTest {
 
     @Test
     void tmpfsMountsOnlyHoldScratchDirectoriesWhenCachesPersist() {
-        Map<String, String> tmpfs = runtime(new SandboxProperties()).tmpfsMounts();
+        Map<String, String> tmpfs = createdHostConfig(new SandboxProperties()).getTmpFs();
 
         assertEquals(4, tmpfs.size());
         assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/tmp"));
@@ -85,7 +85,7 @@ class DockerContainerRuntimeTest {
         properties.setMavenCacheSize("1g");
         properties.setGradleCacheSize("3g");
         properties.setNpmCacheSize("512m");
-        Map<String, String> tmpfs = runtime(properties).tmpfsMounts();
+        Map<String, String> tmpfs = createdHostConfig(properties).getTmpFs();
 
         assertEquals(9, tmpfs.size());
         assertEquals(
@@ -111,7 +111,7 @@ class DockerContainerRuntimeTest {
         properties.setPersistentCaches(false);
         properties.setContainerUser("2000:3000");
 
-        Map<String, String> tmpfs = runtime(properties).tmpfsMounts();
+        Map<String, String> tmpfs = createdHostConfig(properties).getTmpFs();
 
         assertEquals(
                 "rw,nosuid,nodev,uid=2000,gid=3000,mode=700,size=8g",
@@ -606,14 +606,22 @@ class DockerContainerRuntimeTest {
                 null);
     }
 
-    private DockerContainerRuntime runtime(SandboxProperties properties) {
-        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+    private HostConfig createdHostConfig(SandboxProperties properties) {
+        var directories = new ProjectDirectoryService(root.toString(), root.resolve("host").toString());
         WorkspacePathResolver paths = new WorkspacePathResolver(directories);
-        return new DockerContainerRuntime(
-                mock(DockerClient.class),
-                properties,
-                paths,
-                new SandboxBindFactory(paths, properties),
-                directories);
+        DockerClient docker = mock(DockerClient.class);
+        CreateContainerCmd command = stubContainerCreation(docker);
+        new DockerContainerRuntime(docker, properties, paths,
+            new SandboxBindFactory(paths, properties), directories)
+            .create(allocation(TestIds.next() + "/workspaces/11"));
+        var captured = ArgumentCaptor.forClass(HostConfig.class);
+        verify(command).withHostConfig(captured.capture());
+        HostConfig config = captured.getValue();
+        if (!properties.isPersistentCaches()) {
+            assertThat(Arrays.stream(config.getBinds()).map(bind -> bind.getVolume().getPath()))
+                .doesNotContain("/home/developer/.m2", "/home/developer/.gradle", "/home/developer/.npm",
+                    "/home/developer/.cache", "/opt/pnpm");
+        }
+        return config;
     }
 }
