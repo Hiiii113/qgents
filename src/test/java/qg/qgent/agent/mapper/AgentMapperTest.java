@@ -1,127 +1,90 @@
 package qg.qgent.agent.mapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.util.Map;
-import javax.sql.DataSource;
-import org.apache.ibatis.mapping.Environment;
-import org.apache.ibatis.session.SqlSession;
-import org.apache.ibatis.session.SqlSessionFactory;
-import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
-import org.junit.jupiter.api.BeforeEach;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import qg.qgent.support.MapperTestSupport;
-import qg.qgent.support.TestIds;
+import qg.qgent.agent.entity.AgentEntity;
+import qg.qgent.support.IsolatedMysql;
 
-/**
- * Agent 申请 SQL 在真实 MyBatis 参数绑定下执行，只把 JDBC 连接换成替身：
- * 参数名或状态条件写错的语句会在这里失败，而不是等到生产审批才暴露。
- */
 class AgentMapperTest {
 
-    private final DataSource dataSource = mock(DataSource.class);
-    private final Connection connection = mock(Connection.class);
-    private final PreparedStatement statement = mock(PreparedStatement.class);
-    private MybatisConfiguration configuration;
-    private SqlSessionFactory factory;
-
-    @BeforeEach
-    void setUp() throws Exception {
-        when(dataSource.getConnection()).thenReturn(connection);
-        when(connection.prepareStatement(anyString())).thenReturn(statement);
-        when(connection.prepareStatement(anyString(), anyInt(), anyInt())).thenReturn(statement);
-        when(statement.execute()).thenReturn(true);
-        when(statement.getUpdateCount()).thenReturn(1);
-        configuration = MapperTestSupport.configuration(AgentMapper.class);
-        configuration.setEnvironment(
-                new Environment("test", new JdbcTransactionFactory(), dataSource));
-        factory = new MybatisSqlSessionFactoryBuilder().build(configuration);
-    }
-
     @Test
-    void activationOnlyAppliesToApplicationsStillPending() throws Exception {
-        Long id = TestIds.next(), approver = TestIds.next();
+    void queriesAndStateTransitionsEnforcePendingActiveDisabledAndLimitRules() throws Exception {
+        try (var db = new IsolatedMysql(AgentMapper.class)) {
+            seedProjectAndUsers(db);
+            AgentMapper mapper = db.mapper(AgentMapper.class);
 
-        try (SqlSession session = factory.openSession()) {
-            assertThat(session.getMapper(AgentMapper.class).activate(id, approver)).isEqualTo(1);
+            AgentEntity defaultAgent = insertAgent(mapper, 1L, "默认助手", true, AgentEntity.STATUS_ACTIVE, null);
+            AgentEntity activeCustom = insertAgent(mapper, 1L, "评审助手", false, AgentEntity.STATUS_ACTIVE, 2L);
+            AgentEntity pendingToApprove = insertAgent(mapper, 1L, "测试助手", false, AgentEntity.STATUS_PENDING, 2L);
+            AgentEntity pendingToReject = insertAgent(mapper, 1L, "安全助手", false, AgentEntity.STATUS_PENDING, 2L);
+            insertAgent(mapper, 2L, "其他项目助手", true, AgentEntity.STATUS_ACTIVE, null);
+
+            assertThat(mapper.selectDefaultAgent(1L).getId()).isEqualTo(defaultAgent.getId());
+            assertThat(mapper.selectActiveByProject(1L))
+                .extracting(AgentEntity::getId)
+                .containsExactly(defaultAgent.getId(), activeCustom.getId());
+            assertThat(mapper.selectPendingByProject(1L))
+                .extracting(AgentEntity::getId)
+                .containsExactly(pendingToApprove.getId(), pendingToReject.getId());
+            assertThat(mapper.countCountedByProject(1L)).isEqualTo(4);
+
+            // 审批通过只对 PENDING 生效，重复审批返回 0。
+            assertThat(mapper.activate(pendingToApprove.getId(), 1L)).isEqualTo(1);
+            assertThat(mapper.activate(pendingToApprove.getId(), 1L)).isZero();
+            AgentEntity activated = mapper.selectById(pendingToApprove.getId());
+            assertThat(activated.getStatus()).isEqualTo(AgentEntity.STATUS_ACTIVE);
+            assertThat(activated.getApprovedBy()).isEqualTo(1L);
+            assertThat(activated.getApprovedAt()).isNotNull();
+
+            // 拒绝申请释放数量上限，且不能再次审批或拒绝。
+            assertThat(mapper.reject(pendingToReject.getId(), 1L)).isEqualTo(1);
+            assertThat(mapper.reject(pendingToReject.getId(), 1L)).isZero();
+            assertThat(mapper.activate(pendingToReject.getId(), 1L)).isZero();
+            assertThat(mapper.countCountedByProject(1L)).isEqualTo(3);
+
+            // 停用与重新启用按当前状态原子推进。
+            assertThat(mapper.disable(activeCustom.getId())).isEqualTo(1);
+            assertThat(mapper.disable(activeCustom.getId())).isZero();
+            assertThat(mapper.selectActiveByProject(1L))
+                .extracting(AgentEntity::getId)
+                .containsExactly(defaultAgent.getId(), pendingToApprove.getId());
+            assertThat(mapper.enable(activeCustom.getId())).isEqualTo(1);
+            assertThat(mapper.enable(activeCustom.getId())).isZero();
+            assertThat(mapper.selectById(activeCustom.getId()).getStatus())
+                .isEqualTo(AgentEntity.STATUS_ACTIVE);
         }
-
-        assertThat(updateSql())
-                .contains(
-                        "SET status = 'ACTIVE'", "approved_by = ?", "id = ?", "status = 'PENDING'")
-                .contains("approved_at = UTC_TIMESTAMP(6)");
     }
 
-    @Test
-    void rejectionOnlyAppliesToApplicationsStillPending() throws Exception {
-        Long id = TestIds.next(), approver = TestIds.next();
-
-        try (SqlSession session = factory.openSession()) {
-            assertThat(session.getMapper(AgentMapper.class).reject(id, approver)).isEqualTo(1);
+    private static void seedProjectAndUsers(IsolatedMysql db) throws Exception {
+        try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                INSERT INTO users(id,email,display_name,password_hash)
+                  VALUES (1,'admin@example.org','Admin','unused'),
+                         (2,'member@example.org','Member','unused');
+                INSERT INTO projects(id,created_by,name)
+                  VALUES (1,1,'P1'),(2,1,'P2');
+                """);
         }
-
-        assertThat(updateSql())
-                .contains("SET status = 'REJECTED'", "approved_by = ?", "status = 'PENDING'");
     }
 
-    @Test
-    void onlyActiveAgentsAreListedForInvitesAndPendingOnesForApproval() {
-        assertThat(selectSql("selectActiveByProject", Map.of("projectId", TestIds.next())))
-                .contains("status = 'ACTIVE'");
-        assertThat(selectSql("selectPendingByProject", Map.of("projectId", TestIds.next())))
-                .contains("status = 'PENDING'");
-    }
-
-    @Test
-    void theLimitCountIsALockingReadSoConcurrentApplicationsSeeCommittedRows() {
-        // 事务内先做了普通读（成员校验）才拿到项目行锁，快照可能落后；计数必须是加锁读才能看到刚提交的申请。
-        assertThat(selectSql("countCountedByProject", Map.of("projectId", TestIds.next())))
-                .contains("status <> 'REJECTED'", "FOR UPDATE");
-    }
-
-    @Test
-    void everyStatementParameterResolvesToADeclaredMethodParameter() {
-        assertParametersResolve("selectDefaultAgent", Map.of("projectId", TestIds.next()));
-        assertParametersResolve("selectActiveByProject", Map.of("projectId", TestIds.next()));
-        assertParametersResolve("selectPendingByProject", Map.of("projectId", TestIds.next()));
-        assertParametersResolve("countCountedByProject", Map.of("projectId", TestIds.next()));
-        assertParametersResolve(
-                "activate", Map.of("id", TestIds.next(), "approvedBy", TestIds.next()));
-        assertParametersResolve(
-                "reject", Map.of("id", TestIds.next(), "approvedBy", TestIds.next()));
-    }
-
-    private void assertParametersResolve(String method, Map<String, Object> declaredParameters) {
-        var boundSql = statement(method).getBoundSql(declaredParameters);
-        assertThat(boundSql.getParameterMappings())
-                .isNotEmpty()
-                .allSatisfy(mapping ->
-                        assertThat(declaredParameters)
-                                .as("参数 %s 必须对应方法上的 @Param", mapping.getProperty())
-                                .containsKey(mapping.getProperty()));
-    }
-
-    private String selectSql(String method, Map<String, Object> declaredParameters) {
-        return statement(method).getBoundSql(declaredParameters).getSql();
-    }
-
-    private org.apache.ibatis.mapping.MappedStatement statement(String method) {
-        return configuration.getMappedStatement(AgentMapper.class.getName() + "." + method);
-    }
-
-    private String updateSql() throws Exception {
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        return sql.getValue();
+    private static AgentEntity insertAgent(
+        AgentMapper mapper,
+        Long projectId,
+        String name,
+        boolean defaultAgent,
+        String status,
+        Long proposedBy) {
+        AgentEntity entity = new AgentEntity();
+        entity.setProjectId(projectId);
+        entity.setName(name);
+        entity.setDefaultAgent(defaultAgent);
+        entity.setStatus(status);
+        entity.setProposedBy(proposedBy);
+        entity.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        mapper.insert(entity);
+        return entity;
     }
 }

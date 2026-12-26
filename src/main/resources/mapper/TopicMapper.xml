@@ -2,6 +2,22 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="qg.qgent.chat.mapper.TopicMapper">
 
+    <select id="selectByIdForUpdate" resultType="qg.qgent.chat.entity.TopicEntity">
+        SELECT * FROM topics WHERE id = #{topicId} FOR UPDATE
+    </select>
+
+    <update id="updateLastMessageAt">
+        UPDATE topics SET last_message_at = #{lastMessageAt} WHERE id = #{topicId}
+    </update>
+
+    <select id="selectTopicsForMemoryScan" resultType="qg.qgent.chat.entity.TopicEntity">
+        SELECT * FROM topics
+        WHERE kind = 'TOPIC'
+        <if test="afterTopicId != null">AND id &gt; #{afterTopicId}</if>
+        ORDER BY id ASC
+        LIMIT #{limit}
+    </select>
+
     <select id="selectUserIds" resultType="long">
         SELECT user_id FROM topic_users WHERE topic_id = #{topicId}
     </select>

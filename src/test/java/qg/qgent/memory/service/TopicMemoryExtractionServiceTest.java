@@ -16,8 +16,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,7 +28,6 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -77,7 +74,6 @@ class TopicMemoryExtractionServiceTest {
 
     @BeforeEach
     void setUp() {
-        initializeMybatisMetadata();
         memories =
                 new TopicMemoryService(
                         mock(ProjectAccessService.class),
@@ -106,16 +102,6 @@ class TopicMemoryExtractionServiceTest {
                         executor,
                         properties(),
                         document);
-    }
-
-    /** 服务用 MyBatis-Plus 构造 topics 查询，需要先注册实体元数据。 */
-    private static void initializeMybatisMetadata() {
-        if (TableInfoHelper.getTableInfo(TopicEntity.class) == null) {
-            TableInfoHelper.initTableInfo(
-                    new MapperBuilderAssistant(
-                            new MybatisConfiguration(), "TopicMemoryExtractionServiceTest"),
-                    TopicEntity.class);
-        }
     }
 
     @Test
@@ -243,7 +229,7 @@ class TopicMemoryExtractionServiceTest {
         memories.writeIfRevisionMatches(projectId, secondTopic, 0, "# 第二份记忆", 4);
         latestSequences.put(firstTopic, 2L);
         latestSequences.put(secondTopic, 4L);
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(
                         List.of(
                                 group(projectId, firstTopic, minutesAgo(60)),
@@ -273,7 +259,7 @@ class TopicMemoryExtractionServiceTest {
         latestSequences.put(vanishedTopic, 2L);
         TopicEntity kept = group(projectId, keptTopic, minutesAgo(60));
         TopicEntity vanished = group(projectId, vanishedTopic, minutesAgo(60));
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(List.of(kept, vanished))
                 .thenReturn(List.of(kept))
                 .thenReturn(List.of(kept, vanished));
@@ -294,7 +280,7 @@ class TopicMemoryExtractionServiceTest {
     void topicWithoutMessagesDoesNotCreateProjectDirectoryOrReadMetadata() {
         Long projectId = TestIds.next();
         Long topicId = TestIds.next();
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(List.of(group(projectId, topicId, null)));
 
         service.scan();
@@ -309,7 +295,7 @@ class TopicMemoryExtractionServiceTest {
         Long projectId = TestIds.next();
         Long topicId = TestIds.next();
         givenTopic(projectId, topicId, minutesAgo(1), threeMessages(topicId));
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(List.of(group(projectId, topicId, minutesAgo(1))))
                 .thenReturn(List.of(group(projectId, topicId, minutesAgo(20))));
 
@@ -587,7 +573,7 @@ class TopicMemoryExtractionServiceTest {
         Long otherTopic = TestIds.next();
         givenTopic(projectId, topicId, minutesAgo(20), threeMessages(topicId));
         givenTopic(projectId, otherTopic, minutesAgo(19), threeMessages(otherTopic));
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(
                         List.of(
                                 group(projectId, topicId, minutesAgo(20)),
@@ -621,13 +607,13 @@ class TopicMemoryExtractionServiceTest {
         latestSequences.put(activeTopicId, 3L);
         when(chatMessages.selectAfterSequence(eq(activeTopicId), eq(0L), anyInt()))
                 .thenReturn(threeMessages(activeTopicId));
-        when(groups.selectList(any())).thenReturn(quiet).thenReturn(List.of(active));
+        when(groups.selectTopicsForMemoryScan(any(), anyInt())).thenReturn(quiet).thenReturn(List.of(active));
         when(model.complete(any(), any())).thenReturn("# Topic 记忆");
 
         service.scan();
 
         // 第一页没有活可干的群，仍要按游标继续翻页，才能提炼后面的群
-        verify(groups, times(2)).selectList(any());
+        verify(groups, times(2)).selectTopicsForMemoryScan(any(), anyInt());
         verify(model).complete(any(), any());
         assertThat(memories.meta(projectId, activeTopicId).lastProcessedSequence()).isEqualTo(3);
     }
@@ -641,7 +627,7 @@ class TopicMemoryExtractionServiceTest {
                 .mapToLong(MessageEntity::getSequenceNo)
                 .max()
                 .orElse(0);
-        when(groups.selectList(any()))
+        when(groups.selectTopicsForMemoryScan(any(), anyInt()))
                 .thenReturn(List.of(group(projectId, topicId, lastMessageAt)));
         latestSequences.put(topicId, latest);
         when(chatMessages.selectAfterSequence(eq(topicId), anyLong(), anyInt()))

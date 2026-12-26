@@ -666,16 +666,8 @@ class LoginCollaborationFlowTest {
             TopicMapper topicMapper = mock(TopicMapper.class);
             when(topicMapper.selectById(loginTopicId)).thenReturn(loginTopic);
             when(topicMapper.selectById(otherTopicId)).thenReturn(otherTopic);
-            when(topicMapper.selectOne(any()))
-                    .thenAnswer(invocation -> {
-                        var wrapper =
-                                (com.baomidou.mybatisplus.core.conditions.AbstractWrapper<?, ?, ?>)
-                                        invocation.getArgument(0);
-                        wrapper.getSqlSegment();
-                        return wrapper.getParamNameValuePairs().values().contains(otherTopicId)
-                                ? otherTopic
-                                : loginTopic;
-                    });
+            when(topicMapper.selectByIdForUpdate(loginTopicId)).thenReturn(loginTopic);
+            when(topicMapper.selectByIdForUpdate(otherTopicId)).thenReturn(otherTopic);
 
             MessageMapper messageMapper = mock(MessageMapper.class);
             when(messageMapper.insert(any(MessageEntity.class)))

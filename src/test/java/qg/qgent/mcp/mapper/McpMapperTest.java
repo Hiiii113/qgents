@@ -1,183 +1,79 @@
 package qg.qgent.mcp.mapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.util.HashMap;
-import java.util.Optional;
-import javax.sql.DataSource;
-import org.apache.ibatis.mapping.Environment;
-import org.apache.ibatis.session.SqlSession;
-import org.apache.ibatis.session.SqlSessionFactory;
-import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import qg.qgent.mcp.entity.McpCredential;
 import qg.qgent.mcp.entity.McpServer;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
-import qg.qgent.support.MapperTestSupport;
+import qg.qgent.support.IsolatedMysql;
 
-/**
- * MCP 的 record 结果映射在真实 MyBatis 结果集处理下构造对象，列名或构造函数顺序写错会在这里失败。
- */
 class McpMapperTest {
 
     @Test
-    void constructsServerRecordFromQueryColumns() throws Exception {
-        var resultSet = resultSet(
-            "id", "project_id", "name", "endpoint", "auth_mode", "enabled", "oauth_client");
-        when(resultSet.next()).thenReturn(true, false);
-        when(resultSet.getLong("id")).thenReturn(7L);
-        when(resultSet.getLong("project_id")).thenReturn(11L);
-        when(resultSet.getString("name")).thenReturn("Docs");
-        when(resultSet.getString("endpoint")).thenReturn("https://example.com/mcp");
-        when(resultSet.getString("auth_mode")).thenReturn("OAUTH");
-        when(resultSet.getBoolean("enabled")).thenReturn(true);
-        when(resultSet.getString("oauth_client")).thenReturn("{\"clientId\":\"x\"}");
+    void persistsServersCredentialsWithUtcExpiryNullClearingAndAgentAssignments() throws Exception {
+        try (var db = new IsolatedMysql(McpMapper.class)) {
+            seedProjectAndAgents(db);
+            McpMapper mapper = db.mapper(McpMapper.class);
 
-        try (SqlSession session = factory(resultSet).openSession()) {
-            Optional<McpServer> server = session.getMapper(McpMapper.class).server(11L, 7L, false);
+            long serverId = mapper.create(1L, "Docs", "https://example.com/mcp", AuthMode.OAUTH);
+            assertThat(serverId).isPositive();
+            mapper.saveOAuthClient(serverId, "{\"clientId\":\"x\"}");
 
+            McpServer server = mapper.server(1L, serverId, false).orElseThrow();
             assertThat(server)
-                .contains(new McpServer(7L, 11L, "Docs", "https://example.com/mcp",
+                .isEqualTo(new McpServer(
+                    serverId, 1L, "Docs", "https://example.com/mcp",
                     AuthMode.OAUTH, true, "{\"clientId\":\"x\"}"));
+            assertThat(mapper.server(2L, serverId, false)).isEmpty();
+            assertThat(mapper.list(1L)).containsExactly(server);
+
+            McpCredential ensured = mapper.ensureCredential(serverId);
+            Instant expiry = Instant.parse("2030-01-01T00:00:00Z");
+            mapper.saveCredential(ensured.id(), "enc-access", "enc-refresh", expiry, true);
+            McpCredential saved = mapper.lockCredential(ensured.id()).orElseThrow();
+            assertThat(saved.accessToken()).isEqualTo("enc-access");
+            assertThat(saved.refreshToken()).isEqualTo("enc-refresh");
+            assertThat(saved.expiresAt()).isEqualTo(expiry);
+            assertThat(saved.reauthRequired()).isFalse();
+            assertThat(saved.revision()).isEqualTo(ensured.revision() + 1);
+
+            // 绑定到 Agent 10 后只对该 Agent 可见。
+            mapper.replaceAgents(ensured.id(), List.of(10L));
+            assertThat(mapper.agentIds(ensured.id())).containsExactly(10L);
+            assertThat(mapper.assignedServers(1L, 10L)).containsExactly(server);
+            assertThat(mapper.assignedServers(1L, 11L)).isEmpty();
+            assertThat(mapper.assignedCredential(serverId, 10L)).contains(saved);
+            assertThat(mapper.assignedCredential(serverId, 11L)).isEmpty();
+
+            // 标记需重新授权，再清空凭证为 NULL（验证显式 JDBC 类型绑定）。
+            mapper.requireReauthorization(ensured.id());
+            assertThat(mapper.lockCredential(ensured.id()).orElseThrow().reauthRequired()).isTrue();
+            mapper.saveCredential(ensured.id(), null, null, null, true);
+            McpCredential cleared = mapper.lockCredential(ensured.id()).orElseThrow();
+            assertThat(cleared.accessToken()).isNull();
+            assertThat(cleared.refreshToken()).isNull();
+            assertThat(cleared.expiresAt()).isNull();
+            assertThat(cleared.reauthRequired()).isFalse();
+
+            // 替换为空列表会清空绑定，停用服务后不再出现在已分配列表。
+            mapper.replaceAgents(ensured.id(), List.of());
+            assertThat(mapper.agentIds(ensured.id())).isEmpty();
+            mapper.update(serverId, "Docs v2", false);
+            assertThat(mapper.server(1L, serverId, false).orElseThrow().enabled()).isFalse();
         }
     }
 
-    @Test
-    void constructsCredentialRecordWithUtcExpiry() throws Exception {
-        var resultSet = resultSet(
-            "id", "access_token", "refresh_token",
-            "expires_at", "reauth_required", "revision");
-        when(resultSet.next()).thenReturn(true, false);
-        when(resultSet.getLong("id")).thenReturn(21L);
-        when(resultSet.getString("access_token")).thenReturn("access");
-        when(resultSet.getString("refresh_token")).thenReturn("refresh");
-        when(resultSet.getObject("expires_at", LocalDateTime.class))
-            .thenReturn(LocalDateTime.of(2030, 1, 1, 0, 0));
-        when(resultSet.getBoolean("reauth_required")).thenReturn(false);
-        when(resultSet.getLong("revision")).thenReturn(3L);
-
-        try (SqlSession session = factory(resultSet).openSession()) {
-            McpCredential credential =
-                session.getMapper(McpMapper.class).lockCredential(21L).orElseThrow();
-
-            assertThat(credential)
-                .isEqualTo(new McpCredential(21L, "access", "refresh",
-                    Instant.parse("2030-01-01T00:00:00Z"), false, 3L));
+    private static void seedProjectAndAgents(IsolatedMysql db) throws Exception {
+        try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                INSERT INTO users(id,email,display_name,password_hash) VALUES (1,'a@example.org','A','unused');
+                INSERT INTO projects(id,created_by,name) VALUES (1,1,'P1'),(2,1,'P2');
+                INSERT INTO agents(id,project_id,name,default_agent,status)
+                  VALUES (10,1,'Default',1,'ACTIVE'),(11,1,'Reviewer',0,'ACTIVE');
+                """);
         }
-    }
-
-    @Test
-    void serverInsertUsesGeneratedKeysForTheDraftId() {
-        var configuration = MapperTestSupport.configuration(McpMapper.class);
-        var statement =
-            configuration.getMappedStatement(McpMapper.class.getName() + ".insertServer");
-
-        assertThat(statement.getKeyProperties()).containsExactly("id");
-        assertThat(statement.getKeyGenerator())
-            .isInstanceOf(org.apache.ibatis.executor.keygen.Jdbc3KeyGenerator.class);
-        assertThat(statement.getBoundSql(new McpMapper.McpServerDraft(
-            11L, "Docs", "https://example.com/mcp", "BEARER")).getSql())
-            .contains("INSERT INTO mcp_servers", "VALUES (?, ?, ?, ?)");
-    }
-
-    @Test
-    void createReturnsTheGeneratedServerId() throws Exception {
-        DataSource dataSource = mock(DataSource.class);
-        Connection connection = mock(Connection.class);
-        PreparedStatement statement = mock(PreparedStatement.class);
-        ResultSet keys = mock(ResultSet.class);
-        ResultSetMetaData keyMetadata = mock(ResultSetMetaData.class);
-        when(dataSource.getConnection()).thenReturn(connection);
-        when(connection.prepareStatement(anyString(), eq(PreparedStatement.RETURN_GENERATED_KEYS)))
-            .thenReturn(statement);
-        when(statement.execute()).thenReturn(false);
-        when(statement.getUpdateCount()).thenReturn(1);
-        when(statement.getGeneratedKeys()).thenReturn(keys);
-        when(keys.getMetaData()).thenReturn(keyMetadata);
-        when(keyMetadata.getColumnCount()).thenReturn(1);
-        when(keys.next()).thenReturn(true, false);
-        when(keys.getLong(1)).thenReturn(55L);
-        var configuration = MapperTestSupport.configuration(McpMapper.class);
-        configuration.setEnvironment(
-            new Environment("test", new JdbcTransactionFactory(), dataSource));
-        var factory = new MybatisSqlSessionFactoryBuilder().build(configuration);
-
-        try (SqlSession session = factory.openSession()) {
-            long id = session.getMapper(McpMapper.class).create(
-                11L, "Docs", "https://example.com/mcp", AuthMode.BEARER);
-
-            assertThat(id).isEqualTo(55L);
-        }
-    }
-
-    @Test
-    void clearingCredentialTokensBindsExplicitJdbcTypes() {
-        var configuration = MapperTestSupport.configuration(McpMapper.class);
-        var parameters = new HashMap<String, Object>();
-        parameters.put("id", 21L);
-        parameters.put("access", null);
-        parameters.put("refresh", null);
-        parameters.put("expiry", null);
-        parameters.put("replace", true);
-
-        var mappings =
-            configuration
-                .getMappedStatement(McpMapper.class.getName() + ".saveCredential")
-                .getBoundSql(parameters)
-                .getParameterMappings();
-
-        assertThat(mappings)
-            .anySatisfy(mapping -> {
-                assertThat(mapping.getProperty()).isEqualTo("access");
-                assertThat(mapping.getJdbcType()).isEqualTo(org.apache.ibatis.type.JdbcType.LONGVARCHAR);
-            })
-            .anySatisfy(mapping -> {
-                assertThat(mapping.getProperty()).isEqualTo("refresh");
-                assertThat(mapping.getJdbcType()).isEqualTo(org.apache.ibatis.type.JdbcType.LONGVARCHAR);
-            })
-            .anySatisfy(mapping -> {
-                assertThat(mapping.getProperty()).isEqualTo("expiry");
-                assertThat(mapping.getJdbcType()).isEqualTo(org.apache.ibatis.type.JdbcType.TIMESTAMP);
-            });
-    }
-
-    private SqlSessionFactory factory(ResultSet resultSet) throws Exception {
-        DataSource dataSource = mock(DataSource.class);
-        Connection connection = mock(Connection.class);
-        PreparedStatement statement = mock(PreparedStatement.class);
-        when(dataSource.getConnection()).thenReturn(connection);
-        when(connection.prepareStatement(anyString())).thenReturn(statement);
-        when(statement.execute()).thenReturn(true);
-        when(statement.getResultSet()).thenReturn(resultSet);
-        // MyBatis 在取到第一个结果集前会反复读取 update count；默认值 0 会造成死循环。
-        when(statement.getUpdateCount()).thenReturn(-1);
-        when(statement.executeQuery()).thenReturn(resultSet);
-        var configuration = MapperTestSupport.configuration(McpMapper.class);
-        configuration.setEnvironment(
-            new Environment("test", new JdbcTransactionFactory(), dataSource));
-        return new MybatisSqlSessionFactoryBuilder().build(configuration);
-    }
-
-    private ResultSet resultSet(String... columns) throws Exception {
-        ResultSet resultSet = mock(ResultSet.class);
-        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
-        when(resultSet.getMetaData()).thenReturn(metadata);
-        when(metadata.getColumnCount()).thenReturn(columns.length);
-        for (int index = 0; index < columns.length; index++) {
-            when(metadata.getColumnName(index + 1)).thenReturn(columns[index]);
-            when(metadata.getColumnLabel(index + 1)).thenReturn(columns[index]);
-        }
-        return resultSet;
     }
 }

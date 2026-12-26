@@ -1,6 +1,5 @@
 package qg.qgent.memory.service;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -124,12 +123,7 @@ public class TopicMemoryExtractionService {
         Set<Long> scannedTopicIds = new HashSet<>();
         while (true) {
             List<TopicEntity> page =
-                topics.selectList(
-                    Wrappers.<TopicEntity>lambdaQuery()
-                        .eq(TopicEntity::getKind, TopicEntity.KIND_TOPIC)
-                        .gt(afterTopicId != null, TopicEntity::getId, afterTopicId)
-                        .orderByAsc(TopicEntity::getId)
-                        .last("LIMIT " + properties.getScanPageSize()));
+                topics.selectTopicsForMemoryScan(afterTopicId, properties.getScanPageSize());
             Map<Long, Long> latestByTopic = latestSequences(page);
             for (TopicEntity topic : page) {
                 scannedTopicIds.add(topic.getId());

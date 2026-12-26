@@ -1,6 +1,5 @@
 package qg.qgent.chat.service;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -295,10 +294,7 @@ public class MessageService {
     }
 
     private TopicEntity lockTopicById(Long topicId) {
-        return topicMapper.selectOne(
-            Wrappers.<TopicEntity>lambdaQuery()
-                .eq(TopicEntity::getId, topicId)
-                .last("FOR UPDATE"));
+        return topicMapper.selectByIdForUpdate(topicId);
     }
 
     private MessageResponse doSend(
@@ -360,11 +356,7 @@ public class MessageService {
             }
             throw new ApiException(HttpStatus.CONFLICT, "MESSAGE_SEND_CONFLICT", "消息发送冲突，请重试");
         }
-        topicMapper.update(
-            null,
-            Wrappers.<TopicEntity>lambdaUpdate()
-                .set(TopicEntity::getLastMessageAt, LocalDateTime.now(ZoneOffset.UTC))
-                .eq(TopicEntity::getId, topicId));
+        topicMapper.updateLastMessageAt(topicId, LocalDateTime.now(ZoneOffset.UTC));
         // 项目级实时事件：新消息信号（REST 存真相，前端收到后刷新消息列表）
         eventService.publish(
             projectId,
@@ -466,12 +458,7 @@ public class MessageService {
         String scope = "topic-messages:" + topicId;
         Long before = KeysetPagination.decodeCursor(cursor, scope, "group-messages:" + topicId);
         List<MessageEntity> rows =
-            messageMapper.selectList(
-                Wrappers.<MessageEntity>lambdaQuery()
-                    .eq(MessageEntity::getTopicId, topicId)
-                    .lt(before != null, MessageEntity::getSequenceNo, before)
-                    .orderByDesc(MessageEntity::getSequenceNo)
-                    .last("limit " + (pageSize + 1)));
+            messageMapper.selectPageBeforeSequence(topicId, before, pageSize + 1);
         Map<Long, MessageResponse> bySequence =
             views.assemble(rows, projectId).stream()
                 .collect(
@@ -564,10 +551,7 @@ public class MessageService {
     }
 
     private MessageEntity findByClientMessageId(Long topicId, String clientMessageId) {
-        return messageMapper.selectOne(
-            Wrappers.<MessageEntity>lambdaQuery()
-                .eq(MessageEntity::getTopicId, topicId)
-                .eq(MessageEntity::getClientMessageId, clientMessageId));
+        return messageMapper.selectByClientMessageId(topicId, clientMessageId);
     }
 
     private String normalizeType(String type) {

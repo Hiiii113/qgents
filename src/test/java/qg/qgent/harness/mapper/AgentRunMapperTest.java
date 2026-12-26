@@ -3,63 +3,48 @@ package qg.qgent.harness.mapper;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
-import qg.qgent.support.MapperTestSupport;
-import qg.qgent.support.TestIds;
+import qg.qgent.harness.entity.AgentRunEntity;
+import qg.qgent.harness.entity.RunStatus;
+import qg.qgent.support.IsolatedMysql;
 
 class AgentRunMapperTest {
 
     @Test
-    void selectsRecentRootsWithOptionalActiveOnlyFilter() {
-        var configuration = MapperTestSupport.configuration(AgentRunMapper.class);
-        var allSql =
-            configuration
-                .getMappedStatement(AgentRunMapper.class.getName() + ".selectRecentRoots")
-                .getBoundSql(
-                    Map.of(
-                        "projectId", TestIds.next(),
-                        "topicId", TestIds.next(),
-                        "activeOnly", false,
-                        "limit", 20))
-                .getSql();
-        var activeSql =
-            configuration
-                .getMappedStatement(AgentRunMapper.class.getName() + ".selectRecentRoots")
-                .getBoundSql(
-                    Map.of(
-                        "projectId", TestIds.next(),
-                        "topicId", TestIds.next(),
-                        "activeOnly", true,
-                        "limit", 20))
-                .getSql();
-        assertThat(allSql)
-            .contains("FROM agent_runs")
-            .contains("parent_run_id IS NULL")
-            .doesNotContain("RUNNING");
-        assertThat(activeSql)
-            .contains("parent_run_id IS NULL")
-            .contains("status IN ('RUNNING', 'CANCELLING')");
+    void selectsRecentRootsWithActiveOnlyFilterAndOrdersChildrenById() throws Exception {
+        try (var db = new IsolatedMysql(AgentRunMapper.class)) {
+            var mapper = db.mapper(AgentRunMapper.class);
+            AgentRunEntity succeededRoot = insert(mapper, 1L, null, RunStatus.SUCCEEDED);
+            AgentRunEntity runningRoot = insert(mapper, 2L, null, RunStatus.RUNNING);
+            AgentRunEntity cancellingRoot = insert(mapper, 3L, null, RunStatus.CANCELLING);
+            insert(mapper, 11L, runningRoot.getId(), RunStatus.RUNNING);
+            insert(mapper, 10L, cancellingRoot.getId(), RunStatus.RUNNING);
+
+            assertThat(mapper.selectRecentRoots(1L, 1L, false, 20))
+                .extracting(AgentRunEntity::getId)
+                .containsExactlyInAnyOrder(
+                    succeededRoot.getId(), runningRoot.getId(), cancellingRoot.getId());
+            assertThat(mapper.selectRecentRoots(1L, 1L, true, 20))
+                .extracting(AgentRunEntity::getId)
+                .containsExactlyInAnyOrder(runningRoot.getId(), cancellingRoot.getId());
+            assertThat(mapper.selectChildrenByParentIds(List.of(runningRoot.getId(), cancellingRoot.getId())))
+                .extracting(AgentRunEntity::getId)
+                .containsExactly(10L, 11L);
+        }
     }
 
-    @Test
-    void selectsChildrenByParentRunIdsInOrder() throws Exception {
-        try (var db = new qg.qgent.support.IsolatedMysql(AgentRunMapper.class)) {
-            var mapper = db.mapper(AgentRunMapper.class);
-            for (long id : List.of(3L, 2L, 1L)) {
-                var run = new qg.qgent.harness.entity.AgentRunEntity();
-                run.setId(id);
-                run.setParentRunId(id + 10);
-                run.setProjectId(1L);
-                run.setTopicId(1L);
-                run.setAgentId(1L);
-                run.setCreatedBy(1L);
-                run.setInstruction("test");
-                run.setStatus(qg.qgent.harness.entity.RunStatus.RUNNING);
-                mapper.insert(run);
-            }
-            assertThat(mapper.selectChildrenByParentIds(List.of(13L, 11L)))
-                .extracting("id").containsExactly(1L, 3L);
-        }
+    private static AgentRunEntity insert(
+        AgentRunMapper mapper, Long id, Long parentRunId, RunStatus status) {
+        var run = new AgentRunEntity();
+        run.setId(id);
+        run.setParentRunId(parentRunId);
+        run.setProjectId(1L);
+        run.setTopicId(1L);
+        run.setAgentId(1L);
+        run.setCreatedBy(1L);
+        run.setInstruction("test");
+        run.setStatus(status);
+        mapper.insert(run);
+        return run;
     }
 }

@@ -6,6 +6,23 @@
         SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM messages WHERE topic_id = #{topicId}
     </select>
 
+    <select id="selectByClientMessageId" resultType="qg.qgent.chat.entity.MessageEntity">
+        SELECT id, topic_id, sequence_no, author_user_id, sender_type, sender_agent_id,
+               client_message_id, message_type, content, mentions, reply_to_message_id, created_at
+        FROM messages
+        WHERE topic_id = #{topicId} AND client_message_id = #{clientMessageId}
+    </select>
+
+    <select id="selectPageBeforeSequence" resultType="qg.qgent.chat.entity.MessageEntity">
+        SELECT id, topic_id, sequence_no, author_user_id, sender_type, sender_agent_id,
+               client_message_id, message_type, content, mentions, reply_to_message_id, created_at
+        FROM messages
+        WHERE topic_id = #{topicId}
+        <if test="beforeSequence != null">AND sequence_no &lt; #{beforeSequence}</if>
+        ORDER BY sequence_no DESC
+        LIMIT #{limit}
+    </select>
+
     <select id="selectLatestSequencesByTopicIds" resultType="qg.qgent.chat.mapper.view.TopicLatestSequenceRow">
         SELECT topic_id, MAX(sequence_no) AS latest_sequence
         FROM messages

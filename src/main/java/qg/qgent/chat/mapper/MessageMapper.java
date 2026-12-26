@@ -27,6 +27,14 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
      */
     Long nextSequence(@Param("topicId") Long topicId);
 
+    MessageEntity selectByClientMessageId(
+        @Param("topicId") Long topicId, @Param("clientMessageId") String clientMessageId);
+
+    List<MessageEntity> selectPageBeforeSequence(
+        @Param("topicId") Long topicId,
+        @Param("beforeSequence") Long beforeSequence,
+        @Param("limit") int limit);
+
     /**
      * 批量查询指定 Topic 的最新消息序号；topicIds 非空，没有消息的 Topic 不返回。
      */

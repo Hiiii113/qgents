@@ -2,21 +2,31 @@ package qg.qgent.user.mapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.util.Map;
 import org.junit.jupiter.api.Test;
-import qg.qgent.support.MapperTestSupport;
-import qg.qgent.support.TestIds;
+import qg.qgent.support.IsolatedMysql;
 import qg.qgent.user.entity.UserEntity;
 
 class UserMapperTest {
+
     @Test
-    void lockingQueryLoadsUserProfile() {
-        var configuration = MapperTestSupport.configuration(UserMapper.class);
-        var locking =
-                configuration.getMappedStatement(UserMapper.class.getName() + ".selectByIdForUpdate");
-        assertThat(locking.getBoundSql(Map.of("userId", TestIds.next())).getSql())
-                .contains("email", "display_name", "avatar_url", "FOR UPDATE");
-        assertThat(locking.getResultMaps().getFirst().getType()).isEqualTo(UserEntity.class);
-        assertThat(configuration.isMapUnderscoreToCamelCase()).isTrue();
+    void lockingAndEmailQueriesLoadFullUserProfile() throws Exception {
+        try (var db = new IsolatedMysql(UserMapper.class)) {
+            try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+                statement.execute("""
+                    INSERT INTO users(id,email,display_name,avatar_url,password_hash,status)
+                      VALUES (1,'alice@example.org','Alice','https://assets.example/a.png','hash','ACTIVE');
+                    """);
+            }
+            UserMapper mapper = db.mapper(UserMapper.class);
+
+            UserEntity locked = mapper.selectByIdForUpdate(1L);
+            assertThat(locked.getEmail()).isEqualTo("alice@example.org");
+            assertThat(locked.getDisplayName()).isEqualTo("Alice");
+            assertThat(locked.getAvatarUrl()).isEqualTo("https://assets.example/a.png");
+
+            UserEntity byEmail = mapper.selectByEmail("alice@example.org");
+            assertThat(byEmail.getId()).isEqualTo(1L);
+            assertThat(byEmail.getAvatarUrl()).isEqualTo("https://assets.example/a.png");
+        }
     }
 }
