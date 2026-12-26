@@ -105,6 +105,54 @@ class TopicMemoryExtractionServiceTest {
     }
 
     @Test
+    void unreadableWorkerMetadataDoesNotPreventRetry() throws Exception {
+        Long project = TestIds.next(), topic = TestIds.next();
+        givenTopic(project, topic, minutesAgo(20), List.of(message(topic, 1, 7L, "结论")));
+        Path path = corruptMetadata(project, topic);
+        when(model.complete(any(), any())).thenReturn("# Topic 记忆");
+
+        service.extract(project, topic);
+        verify(model, times(0)).complete(any(), any());
+        java.nio.file.Files.delete(path);
+        service.extract(project, topic);
+
+        assertThat(memories.meta(project, topic).lastProcessedSequence()).isEqualTo(1);
+    }
+
+    @Test
+    void coldScanBacksOffMalformedMetadataAndStillExtractsTheFollowingTopic() throws Exception {
+        Long project = TestIds.next(), corrupt = TestIds.next(), healthy = TestIds.next();
+        givenTopic(project, healthy, minutesAgo(20), List.of(
+            message(healthy, 1, 7L, "一"), message(healthy, 2, 7L, "二"), message(healthy, 3, 7L, "三")));
+        var corruptTopic = new TopicEntity();
+        corruptTopic.setId(corrupt);
+        corruptTopic.setProjectId(project);
+        when(groups.selectTopicsForMemoryScan(null, SCAN_PAGE_SIZE)).thenAnswer(invocation -> {
+            var healthyTopic = new TopicEntity();
+            healthyTopic.setId(healthy);
+            healthyTopic.setProjectId(project);
+            healthyTopic.setLastMessageAt(minutesAgo(20));
+            return List.of(corruptTopic, healthyTopic);
+        });
+        latestSequences.put(corrupt, 3L);
+        Path path = corruptMetadata(project, corrupt);
+        when(model.complete(any(), any())).thenReturn("# Topic 记忆");
+
+        service.scan();
+        service.scan();
+
+        verify(metaStore, times(1)).read(path.getParent());
+        assertThat(memories.meta(project, healthy).lastProcessedSequence()).isEqualTo(3);
+        verify(model, times(1)).complete(any(), any());
+    }
+
+    private Path corruptMetadata(Long project, Long topic) throws java.io.IOException {
+        Path directory = root.resolve(project.toString()).resolve("topics").resolve(topic.toString());
+        java.nio.file.Files.createDirectories(directory);
+        return java.nio.file.Files.writeString(directory.resolve("memory-meta.json"), "{");
+    }
+
+    @Test
     void extractsWhenRegularThresholdAndIdleTimeAreMet() {
         Long projectId = TestIds.next();
         Long topicId = TestIds.next();
