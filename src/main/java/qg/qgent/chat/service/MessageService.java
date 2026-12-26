@@ -456,7 +456,7 @@ public class MessageService {
         Long projectId, Long topicId, String cursor, int limit) {
         int pageSize = KeysetPagination.pageSize(limit);
         String scope = "topic-messages:" + topicId;
-        Long before = KeysetPagination.decodeCursor(cursor, scope, "group-messages:" + topicId);
+        Long before = KeysetPagination.decodeCursor(cursor, scope);
         List<MessageEntity> rows =
             messageMapper.selectPageBeforeSequence(topicId, before, pageSize + 1);
         Map<Long, MessageResponse> bySequence =
