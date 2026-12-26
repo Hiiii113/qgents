@@ -24,10 +24,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +47,6 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
-import reactor.core.Disposable;
 import qg.qgent.harness.entity.FailureCode;
 
 class OpenAiModelClientTest {
@@ -96,7 +100,7 @@ class OpenAiModelClientTest {
                     finish("stop"));
         List<String> deltas = new ArrayList<>();
 
-        ModelClient.Reply reply = client.stream(request("你好"), deltas::add).block(WAIT);
+        ModelClient.Reply reply = client.stream(request("你好"), deltas::add, () -> false, WAIT);
 
         assertThat(deltas).containsExactly("你好", "，世界");
         assertThat(reply.message().text()).isEqualTo("你好，世界");
@@ -121,7 +125,7 @@ class OpenAiModelClientTest {
         properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
         OpenAiModelClient defaultClient = new OpenAiModelClient(properties, JSON);
         try {
-            defaultClient.stream(request("hello"), delta -> {}).block(WAIT);
+            defaultClient.stream(request("hello"), delta -> {}, () -> false, WAIT);
 
             assertThat(defaultClient.contextWindow()).isEqualTo(1_048_576L);
             assertThat(defaultClient.maxTokens()).isEqualTo(65_536L);
@@ -144,7 +148,7 @@ class OpenAiModelClientTest {
         properties.setMaxTokens(16_384L);
         OpenAiModelClient customClient = new OpenAiModelClient(properties, JSON);
         try {
-            customClient.stream(request("hello"), delta -> {}).block(WAIT);
+            customClient.stream(request("hello"), delta -> {}, () -> false, WAIT);
 
             assertThat(customClient.contextWindow()).isEqualTo(262_144L);
             assertThat(customClient.maxTokens()).isEqualTo(16_384L);
@@ -178,7 +182,7 @@ class OpenAiModelClientTest {
                     "32768"));
         OpenAiModelClient overriddenClient = new OpenAiModelClient(overridden, JSON);
         try {
-            overriddenClient.stream(request("override"), delta -> {}).block(WAIT);
+            overriddenClient.stream(request("override"), delta -> {}, () -> false, WAIT);
 
             assertThat(overriddenClient.contextWindow()).isEqualTo(524_288L);
             assertThat(overriddenClient.maxTokens()).isEqualTo(32_768L);
@@ -241,7 +245,7 @@ class OpenAiModelClientTest {
                      "usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}
                     """.replace("\n", ""));
 
-        ModelClient.Reply reply = client.stream(request("读 a.txt"), delta -> {}).block(WAIT);
+        ModelClient.Reply reply = client.stream(request("读 a.txt"), delta -> {}, () -> false, WAIT);
 
         assertThat(reply.finishReason()).isEqualTo("tool_calls");
         assertThat(reply.message().toolCalls())
@@ -267,7 +271,7 @@ class OpenAiModelClientTest {
                               "completion_tokens_details":{"reasoning_tokens":10}}}
                     """.replace("\n", ""));
 
-        ModelClient.Reply reply = client.stream(request("统计"), delta -> {}).block(WAIT);
+        ModelClient.Reply reply = client.stream(request("统计"), delta -> {}, () -> false, WAIT);
 
         assertThat(bodies.get(0).path("stream_options").path("include_usage").asBoolean()).isTrue();
         assertThat(reply.usage()).isEqualTo(new ModelClient.Usage(120, 35, 80, 10));
@@ -287,7 +291,7 @@ class OpenAiModelClientTest {
                               "prompt_cache_hit_tokens":150}}
                     """.replace("\n", ""));
 
-        ModelClient.Reply reply = client.stream(request("缓存"), delta -> {}).block(WAIT);
+        ModelClient.Reply reply = client.stream(request("缓存"), delta -> {}, () -> false, WAIT);
 
         assertThat(reply.usage()).isEqualTo(new ModelClient.Usage(200, 20, 150, 0));
     }
@@ -315,7 +319,7 @@ class OpenAiModelClientTest {
                             new ModelMessage.ToolResponse("call_2", "list_dir", "[]")))),
                 List.of());
 
-        client.stream(request, delta -> {}).block(WAIT);
+        client.stream(request, delta -> {}, () -> false, WAIT);
 
         JsonNode messages = bodies.get(0).get("messages");
         assertThat(messages.size()).isEqualTo(5);
@@ -346,7 +350,7 @@ class OpenAiModelClientTest {
                         "看图", List.of(URI.create("https://example.com/a.png")))),
                 List.of());
 
-        client.stream(request, delta -> {}).block(WAIT);
+        client.stream(request, delta -> {}, () -> false, WAIT);
 
         JsonNode content = bodies.get(0).get("messages").get(0).get("content");
         assertThat(content.isArray()).isTrue();
@@ -366,7 +370,7 @@ class OpenAiModelClientTest {
     void streamClassifiesRetryableUpstreamStatuses(int status, FailureCode expected) {
         responder = (exchange, body) -> error(exchange, status, "upstream unavailable");
 
-        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}, () -> false, WAIT))
                 .isInstanceOfSatisfying(
                         ModelFailureException.class,
                         failure -> assertThat(failure.code()).isEqualTo(expected));
@@ -376,7 +380,7 @@ class OpenAiModelClientTest {
     void streamLeavesNonRetryableUpstreamStatusUnclassified() {
         responder = (exchange, body) -> error(exchange, 400, "bad request");
 
-        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}, () -> false, WAIT))
                 .isNotInstanceOf(ModelFailureException.class);
     }
 
@@ -399,7 +403,7 @@ class OpenAiModelClientTest {
                                 errorCode.isEmpty() ? null : errorCode,
                                 errorMessage);
 
-        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}, () -> false, WAIT))
                 .isInstanceOfSatisfying(
                         ModelFailureException.class,
                         failure -> {
@@ -420,7 +424,7 @@ class OpenAiModelClientTest {
                                 "invalid_value",
                                 "Invalid value for max_tokens");
 
-        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}).block(WAIT))
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}, () -> false, WAIT))
                 .isNotInstanceOf(ModelFailureException.class);
     }
 
@@ -476,7 +480,7 @@ class OpenAiModelClientTest {
                                     "function",
                                     Map.of("name", "read_file", "arguments", "{}"))))));
 
-        assertThatThrownBy(() -> client.stream(request("读文件"), delta -> {}).block(WAIT))
+        assertThatThrownBy(() -> client.stream(request("读文件"), delta -> {}, () -> false, WAIT))
             .isInstanceOf(IllegalStateException.class);
     }
 
@@ -489,34 +493,180 @@ class OpenAiModelClientTest {
             peer.setSoTimeout(15_000);
             OpenAiModelClient client = client(peer.getLocalPort());
             try {
-                AtomicBoolean signalled = new AtomicBoolean();
+                AtomicBoolean cancelled = new AtomicBoolean();
                 CountDownLatch receivedText = new CountDownLatch(1);
-                Disposable subscription =
-                    client
-                        .stream(request("你好"), delta -> receivedText.countDown())
-                        .subscribe(
-                            reply -> signalled.set(true), error -> signalled.set(true));
-                try (Socket socket = peer.accept()) {
-                    socket.setSoTimeout(15_000);
-                    InputStream input = socket.getInputStream();
-                    readRequest(input);
-                    if (streamStarted) {
-                        String headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
-                            + "Connection: close\r\n\r\n";
-                        String firstChunk = "data: " + chunk(Map.of("content", "你好")) + "\n\n";
-                        OutputStream output = socket.getOutputStream();
-                        output.write((headers + firstChunk).getBytes(StandardCharsets.UTF_8));
-                        output.flush();
-                        assertThat(receivedText.await(5, TimeUnit.SECONDS)).isTrue();
+                try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var result = executor.submit(
+                        () -> client.stream(request("你好"), delta -> receivedText.countDown(), cancelled::get, WAIT));
+                    try (Socket socket = peer.accept()) {
+                        socket.setSoTimeout(15_000);
+                        InputStream input = socket.getInputStream();
+                        readRequest(input);
+                        if (streamStarted) {
+                            writeRawStream(socket, "data: " + chunk(Map.of("content", "你好")) + "\n\n");
+                            assertThat(receivedText.await(5, TimeUnit.SECONDS)).isTrue();
+                        }
+                        cancelled.set(true);
+                        assertThat(input.read()).as("取消后应断开模型连接").isEqualTo(-1);
                     }
-                    subscription.dispose();
-                    assertThat(input.read()).as("取消后应断开模型连接").isEqualTo(-1);
+                    assertThatThrownBy(() -> result.get(1, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(CancellationException.class);
                 }
-                assertThat(signalled).isFalse();
             } finally {
                 client.destroy();
             }
         }
+    }
+
+    @Test
+    @Timeout(10)
+    void timeoutClosesConnectionAfterPartialText() throws Exception {
+        try (ServerSocket peer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            peer.setSoTimeout(5_000);
+            OpenAiModelClient local = client(peer.getLocalPort());
+            try {
+                CountDownLatch receivedText = new CountDownLatch(1);
+                var result = executor.submit(() -> local.stream(
+                    request("你好"), text -> receivedText.countDown(), () -> false, Duration.ofSeconds(2)));
+                try (Socket socket = peer.accept()) {
+                    socket.setSoTimeout(5_000);
+                    InputStream input = socket.getInputStream();
+                    readRequest(input);
+                    writeRawStream(socket, "data: " + chunk(Map.of("content", "部分正文")) + "\n\n");
+                    assertThat(receivedText.await(1, TimeUnit.SECONDS)).isTrue();
+                    assertThat(input.read()).as("超时后应断开模型连接").isEqualTo(-1);
+                }
+                assertStreamFailure(result, FailureCode.UPSTREAM_TIMEOUT);
+            } finally {
+                local.destroy();
+            }
+        }
+    }
+
+    @Test
+    void preservesTrailingUsageAfterExtraPostFinishChoices() {
+        String usage = """
+            {"id":"chatcmpl-1","created":1700000000,"model":"test-model","choices":[],
+             "usage":{"prompt_tokens":48,"completion_tokens":6,"total_tokens":54}}
+            """.strip().replace("\n", "");
+        responder = (exchange, body) -> sse(
+            exchange, chunk(Map.of("content", "正文")), finish("stop"), chunk(Map.of()), usage);
+        List<String> deltas = new ArrayList<>();
+
+        var reply = client.stream(request("你好"), deltas::add, () -> false, WAIT);
+
+        assertThat(deltas).containsExactly("正文");
+        assertThat(reply.message().text()).isEqualTo("正文");
+        assertThat(reply.finishReason()).isEqualTo("stop");
+        assertThat(reply.usage()).isEqualTo(new ModelClient.Usage(48, 6, 0, 0));
+        assertThat(requests).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {429, 503, 200})
+    void retriesTransientFailureBeforeAnyText(int status) {
+        AtomicInteger attempts = new AtomicInteger();
+        responder = (exchange, body) -> {
+            int attempt = attempts.incrementAndGet();
+            if (attempt <= 2) {
+                if (status == 200) {
+                    if (attempt == 1) sse(exchange);
+                    else sse(exchange, chunk(Map.of("role", "assistant")), finish("stop"));
+                } else {
+                    error(exchange, status, "please retry");
+                }
+                return;
+            }
+            sse(exchange, chunk(Map.of("content", "恢复")), finish("stop"));
+        };
+        List<String> deltas = new ArrayList<>();
+
+        var reply = client.stream(request("你好"), deltas::add, () -> false, WAIT);
+
+        assertThat(requests).hasSize(3);
+        assertThat(deltas).containsExactly("恢复");
+        assertThat(reply.message().text()).isEqualTo("恢复");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @Timeout(15)
+    void retriesConnectionResetOnlyBeforeText(boolean sentText) throws Exception {
+        try (ServerSocket peer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            peer.setSoTimeout(5_000);
+            OpenAiModelClient local = client(peer.getLocalPort());
+            try {
+                CountDownLatch firstDelta = new CountDownLatch(1);
+                List<String> deltas = new CopyOnWriteArrayList<>();
+                var result = executor.submit(() -> local.stream(request("你好"), text -> {
+                    deltas.add(text);
+                    firstDelta.countDown();
+                }, () -> false, WAIT));
+                try (Socket socket = peer.accept()) {
+                    socket.setSoTimeout(5_000);
+                    readRequest(socket.getInputStream());
+                    if (sentText) {
+                        String first = "data: " + chunk(Map.of("content", "部分正文")) + "\n\n";
+                        writeRawStream(socket, first);
+                        assertThat(firstDelta.await(5, TimeUnit.SECONDS)).isTrue();
+                    }
+                    socket.setSoLinger(true, 0);
+                }
+                if (sentText) {
+                    assertStreamFailure(result, FailureCode.UPSTREAM_SERVER_ERROR);
+                    assertThat(deltas).containsExactly("部分正文");
+                } else {
+                    try (Socket retry = peer.accept()) {
+                        retry.setSoTimeout(5_000);
+                        readRequest(retry.getInputStream());
+                        writeRawStream(retry, "data: " + chunk(Map.of("content", "恢复")) + "\n\n"
+                            + "data: " + finish("stop") + "\n\ndata: [DONE]\n\n");
+                    }
+                    assertThat(result.get(2, TimeUnit.SECONDS).message().text()).isEqualTo("恢复");
+                    assertThat(deltas).containsExactly("恢复");
+                }
+            } finally {
+                local.destroy();
+            }
+        }
+    }
+
+    private static void assertStreamFailure(Future<ModelClient.Reply> result, FailureCode expected) {
+        assertThatThrownBy(() -> result.get(2, TimeUnit.SECONDS))
+            .isInstanceOfSatisfying(ExecutionException.class, exception ->
+                assertThat(exception.getCause()).isInstanceOfSatisfying(
+                    ModelFailureException.class, failure -> assertThat(failure.code()).isEqualTo(expected)));
+    }
+
+    @Test
+    @Timeout(10)
+    void cancellationStopsTransientRetriesDuringBackoff() throws Exception {
+        CountDownLatch twiceLimited = new CountDownLatch(1);
+        responder = (exchange, body) -> {
+            error(exchange, 429, "rate limited");
+            if (requests.size() == 2) twiceLimited.countDown();
+        };
+        AtomicBoolean cancelled = new AtomicBoolean();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = executor.submit(
+                () -> client.stream(request("你好"), delta -> {}, cancelled::get, WAIT));
+            assertThat(twiceLimited.await(5, TimeUnit.SECONDS)).isTrue();
+            cancelled.set(true);
+
+            assertThatThrownBy(() -> result.get(1, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(CancellationException.class);
+            assertThat(requests).hasSize(2);
+        }
+    }
+
+    private static void writeRawStream(Socket socket, String events) throws IOException {
+        String headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            + "Connection: close\r\n\r\n";
+        OutputStream output = socket.getOutputStream();
+        output.write((headers + events).getBytes(StandardCharsets.UTF_8));
+        output.flush();
     }
 
     private static OpenAiModelClient client(int port) {

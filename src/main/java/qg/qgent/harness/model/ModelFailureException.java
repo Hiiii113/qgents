@@ -1,12 +1,15 @@
 package qg.qgent.harness.model;
 
 import com.openai.errors.OpenAIServiceException;
+import java.io.EOFException;
+import java.net.ProtocolException;
+import java.net.SocketException;
 import java.util.List;
 import java.util.Locale;
 import qg.qgent.harness.entity.FailureCode;
 
 /**
- * 可分类的上游模型失败；识别 429、5xx 以及 HTTP 400 上下文长度超限，其余错误保持原样。
+ * 可分类的上游模型失败；识别 429、5xx、连接中断以及 HTTP 400 上下文长度超限，其余错误保持原样。
  */
 public final class ModelFailureException extends RuntimeException {
     private static final List<String> CONTEXT_LENGTH_CODES =
@@ -52,7 +55,7 @@ public final class ModelFailureException extends RuntimeException {
     }
 
     /**
-     * 把 SDK 的 HTTP 状态错误翻译成可识别分类（429、5xx、400 上下文超限），其他异常原样返回。
+     * 把 SDK 的 HTTP 状态错误翻译成可识别分类（429、5xx、连接中断、400 上下文超限），其他异常原样返回。
      */
     public static Throwable translate(Throwable error) {
         Throwable current = error;
@@ -69,6 +72,11 @@ public final class ModelFailureException extends RuntimeException {
                     return contextLengthExceeded(error);
                 }
                 return error;
+            }
+            if (current instanceof SocketException || current instanceof EOFException
+                || (current instanceof ProtocolException
+                    && "unexpected end of stream".equals(current.getMessage()))) {
+                return new ModelFailureException(FailureCode.UPSTREAM_SERVER_ERROR, error);
             }
             current = current.getCause();
         }

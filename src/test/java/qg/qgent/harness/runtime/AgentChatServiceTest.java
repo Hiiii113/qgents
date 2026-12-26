@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -38,7 +39,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
@@ -54,6 +54,7 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.github.tool.GitHubCapability;
+import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.briefing.BriefingService;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
@@ -105,7 +106,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("已收到"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("已收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.history().recentMessages(actor, project, group, 30))
                 .thenReturn(
@@ -125,7 +126,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         ModelMessage.UserMessage first =
                 (ModelMessage.UserMessage) prompts.getValue().messages().get(1);
         assertThat(first.images()).isEmpty();
@@ -145,7 +146,7 @@ class AgentChatServiceTest {
                 message = TestIds.next();
         Long agent = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("已收到"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("已收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), agent, "你好");
@@ -163,7 +164,7 @@ class AgentChatServiceTest {
         CountDownLatch secondStarted = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenAnswer(invocation -> {
+        when(model.streamAttempt(any(), any(), any())).thenAnswer(invocation -> {
             if (calls.incrementAndGet() == 1) {
                 firstStarted.countDown();
                 await(releaseFirst);
@@ -198,7 +199,7 @@ class AgentChatServiceTest {
         CountDownLatch othersStarted = new CountDownLatch(2);
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenAnswer(invocation -> {
+        when(model.streamAttempt(any(), any(), any())).thenAnswer(invocation -> {
             if (calls.incrementAndGet() == 1) {
                 firstStarted.countDown();
                 await(releaseFirst);
@@ -251,7 +252,7 @@ class AgentChatServiceTest {
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger modelCalls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -329,7 +330,7 @@ class AgentChatServiceTest {
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -377,7 +378,7 @@ class AgentChatServiceTest {
         CountDownLatch releaseFinishing = new CountDownLatch(1);
         AtomicInteger modelCalls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = modelCalls.incrementAndGet();
@@ -458,7 +459,7 @@ class AgentChatServiceTest {
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -495,7 +496,7 @@ class AgentChatServiceTest {
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             if (calls.incrementAndGet() == 1) {
@@ -544,7 +545,7 @@ class AgentChatServiceTest {
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
@@ -722,7 +723,7 @@ class AgentChatServiceTest {
                                 return res;
                             });
 
-            when(model.stream(any(), any()))
+            when(model.streamAttempt(any(), any(), any()))
                     .thenAnswer(
                             invocation -> {
                                 ModelClient.Request req = invocation.getArgument(0);
@@ -773,7 +774,7 @@ class AgentChatServiceTest {
                 frontendAgent = TestIds.next(),
                 outsideAgent = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         reply(
                                 "<@USER:%d> <@AGENT:%d> <@AGENT:%d> <@AGENT:%d> 登录接口已完成，代码 `<@AGENT:%d>` 请验收。"
@@ -824,7 +825,7 @@ class AgentChatServiceTest {
                 topic = TestIds.next(),
                 frontendAgent = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("@前端 Agent 普通正文不触发"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("@前端 Agent 普通正文不触发"));
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
         when(fixture.groups().members(actor, project, topic))
                 .thenReturn(
@@ -956,7 +957,7 @@ class AgentChatServiceTest {
                                 return res;
                             });
 
-            when(model.stream(any(), any()))
+            when(model.streamAttempt(any(), any(), any()))
                     .thenAnswer(
                             invocation -> {
                                 ModelClient.Request req = invocation.getArgument(0);
@@ -994,16 +995,15 @@ class AgentChatServiceTest {
     void runTaskExecutesWithoutPostingChatMessageAndReturnsMetrics() {
         Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             java.util.function.Consumer<String> delta = invocation.getArgument(1);
                             delta.accept("评测回复");
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage("评测回复", List.of(), null),
-                                            "stop",
-                                            new ModelClient.Usage(80, 15, 40, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage("评测回复", List.of(), null),
+                                        "stop",
+                                        new ModelClient.Usage(80, 15, 40, 0));
                         });
         var fixture = fixture(model, actor, project, group, null, childExecutor);
 
@@ -1035,16 +1035,15 @@ class AgentChatServiceTest {
         try {
             Long actor = TestIds.next(), project = TestIds.next(), group = TestIds.next();
             ModelClient model = model();
-            when(model.stream(any(), any()))
+            when(model.streamAttempt(any(), any(), any()))
                     .thenAnswer(
                             invocation -> {
                                 java.util.function.Consumer<String> delta = invocation.getArgument(1);
                                 delta.accept("有用量");
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage("有用量", List.of(), null),
-                                                "stop",
-                                                new ModelClient.Usage(80, 15, 40, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage("有用量", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(80, 15, 40, 0));
                             });
             var used = fixture(model, actor, project, group, null, childExecutor);
             used.service()
@@ -1054,7 +1053,7 @@ class AgentChatServiceTest {
                             "统计缓存命中");
 
             ModelClient failingModel = model();
-            when(failingModel.stream(any(), any()))
+            when(failingModel.streamAttempt(any(), any(), any()))
                     .thenThrow(new IllegalStateException("模型不可用"));
             Long failedActor = TestIds.next(),
                     failedProject = TestIds.next(),
@@ -1109,7 +1108,7 @@ class AgentChatServiceTest {
                 conversation = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("在私聊里回复"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("在私聊里回复"));
         var fixture = fixture(model, actor, project, conversation, message, childExecutor);
 
         fixture.service()
@@ -1125,7 +1124,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         ModelClient.Request request = prompts.getValue();
         assertThat(request.messages()).hasSize(2);
         assertThat(text(request.messages().getFirst()))
@@ -1146,7 +1145,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("已记住"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("已记住"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.agentMemories().view(project, fixture.agentId())).thenReturn("# 你负责后端接口");
 
@@ -1154,7 +1153,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         ModelClient.Request request = prompts.getValue();
         assertThat(request.messages())
                 .anySatisfy(item -> assertThat(text(item)).contains("# 你负责后端接口"));
@@ -1170,14 +1169,14 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("收到"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "开始评审");
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         assertThat(((ModelMessage.SystemMessage) prompts.getValue().messages().getFirst()).text())
                 .contains("You are 评审助手", "负责代码评审", "你只评审 Pull Request");
     }
@@ -1189,7 +1188,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("不应被调用"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("不应被调用"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         when(fixture.agents().requireActiveProjectAgent(project, fixture.agentId()))
                 .thenThrow(
@@ -1204,7 +1203,7 @@ class AgentChatServiceTest {
 
         verify(fixture.runs(), never()).startRoot(any(), any(), any(), any(), any(), any());
         verify(fixture.messages(), never()).sendAsAgent(any(), any(), any());
-        verify(model, never()).stream(any(), any());
+        verify(model, never()).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1215,7 +1214,7 @@ class AgentChatServiceTest {
                 message = TestIds.next();
         ModelClient model = model();
         // 空白回复让本次运行失败：失败也要按失败文案回复，不能留下静默的空白消息。
-        when(model.stream(any(), any())).thenReturn(reply(""));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply(""));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "帮我申请一个评审助手");
@@ -1238,12 +1237,10 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any()))
-                .thenReturn(
-                        Mono.error(
-                                new ModelFailureException(
-                                        FailureCode.UPSTREAM_RATE_LIMITED,
-                                        new IllegalStateException("429"))))
+        when(model.streamAttempt(any(), any(), any()))
+                .thenThrow(new ModelFailureException(
+                                    FailureCode.UPSTREAM_RATE_LIMITED,
+                                    new IllegalStateException("429")))
                 .thenReturn(reply("限流恢复后的答复"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
@@ -1259,7 +1256,7 @@ class AgentChatServiceTest {
                                                 .equals(request.getContent().get("text"))));
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(fixture.root().getFailureCode()).isNull();
-        verify(model, times(2)).stream(any(), any());
+        verify(model, times(2)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1269,12 +1266,10 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any()))
-                .thenReturn(
-                        Mono.error(
-                                new ModelFailureException(
-                                        FailureCode.UPSTREAM_RATE_LIMITED,
-                                        new IllegalStateException("429"))));
+        when(model.streamAttempt(any(), any(), any()))
+                .thenThrow(new ModelFailureException(
+                                    FailureCode.UPSTREAM_RATE_LIMITED,
+                                    new IllegalStateException("429")));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "你好");
@@ -1290,7 +1285,7 @@ class AgentChatServiceTest {
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(fixture.root().getFailureCode())
                 .isEqualTo(FailureCode.UPSTREAM_RATE_LIMITED);
-        verify(model, times(2)).stream(any(), any());
+        verify(model, times(3)).streamAttempt(any(), any(), any());
         verify(fixture.sessions()).stopExecutionsByAgentRun(fixture.root().getId());
     }
 
@@ -1308,7 +1303,7 @@ class AgentChatServiceTest {
         CountDownLatch childStarted = new CountDownLatch(1),
                 releaseChild = new CountDownLatch(1),
                 rootFinishedText = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1399,14 +1394,14 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("已了解"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("已了解"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "后端群最近怎么样？");
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         assertThat(prompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .contains("read_memory", "search_chat_history", "read_chat_message");
@@ -1422,7 +1417,7 @@ class AgentChatServiceTest {
         ModelClient model = model();
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<String> toolResult = new AtomicReference<>();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (calls.incrementAndGet() == 1) {
@@ -1468,7 +1463,7 @@ class AgentChatServiceTest {
         AtomicReference<Long> childRunId = new AtomicReference<>();
         AtomicReference<List<ModelMessage>> continuedChildHistory = new AtomicReference<>();
         CountDownLatch rootContinued = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1535,7 +1530,7 @@ class AgentChatServiceTest {
         CountDownLatch childFinishStarted = new CountDownLatch(1),
                 releaseChildFinish = new CountDownLatch(1);
         CountDownLatch rootReachedThirdCall = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1626,7 +1621,7 @@ class AgentChatServiceTest {
         AtomicInteger rootCalls = new AtomicInteger();
         var workspacesByRun = new ConcurrentHashMap<Long, Long>();
         CountDownLatch codeCalls = new CountDownLatch(3), releaseCodeCalls = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1700,7 +1695,7 @@ class AgentChatServiceTest {
         ModelClient model = model();
         AtomicInteger rootCalls = new AtomicInteger();
         var locations = new ConcurrentHashMap<Long, CodeLocation>();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1798,7 +1793,7 @@ class AgentChatServiceTest {
         ModelClient model = model();
         CountDownLatch childStarted = new CountDownLatch(1), releaseChild = new CountDownLatch(1);
         AtomicInteger rootCalls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1853,7 +1848,7 @@ class AgentChatServiceTest {
                 releaseSecond = new CountDownLatch(1);
         CountDownLatch rootContinuedAfterStop = new CountDownLatch(1);
         CopyOnWriteArrayList<List<String>> childToolNames = new CopyOnWriteArrayList<>();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -1967,7 +1962,7 @@ class AgentChatServiceTest {
         CountDownLatch childStarted = new CountDownLatch(1),
                 commandAwaitStarted = new CountDownLatch(1);
         CountDownLatch releaseCommandAwait = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -2062,7 +2057,7 @@ class AgentChatServiceTest {
         CountDownLatch commandAwaitStarted = new CountDownLatch(1),
                 releaseCommandAwait = new CountDownLatch(1);
         CountDownLatch stopResponseReturned = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) return reply("子 Agent 已完成模型工作");
@@ -2157,7 +2152,7 @@ class AgentChatServiceTest {
         AtomicReference<Long> childRunId = new AtomicReference<>();
         CountDownLatch rootModelBlocked = new CountDownLatch(1);
         CountDownLatch releaseRootModel = new CountDownLatch(1);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) return reply("已完成的子任务");
@@ -2233,7 +2228,7 @@ class AgentChatServiceTest {
         ModelClient model = model();
         AtomicInteger rootCalls = new AtomicInteger(), childCalls = new AtomicInteger();
         AtomicReference<Long> childRunId = new AtomicReference<>();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     ModelClient.Request request = invocation.getArgument(0);
                     if (childPrompt(request)) {
@@ -2290,14 +2285,14 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("已了解"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("已了解"));
         var member = fixture(model, actor, project, group, message, childExecutor);
 
         member.service().replyToMention(member.event(), member.agentId(), "审批一下");
 
         org.mockito.ArgumentCaptor<ModelClient.Request> memberPrompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(memberPrompts.capture(), any());
+        verify(model).streamAttempt(memberPrompts.capture(), any(), any());
         assertThat(memberPrompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .doesNotContain(
@@ -2310,7 +2305,7 @@ class AgentChatServiceTest {
                 .doesNotContain("current requester is a project admin");
 
         ModelClient adminModel = model();
-        when(adminModel.stream(any(), any())).thenReturn(reply("已审批"));
+        when(adminModel.streamAttempt(any(), any(), any())).thenReturn(reply("已审批"));
         Long adminActor = TestIds.next(),
                 adminProject = TestIds.next(),
                 adminTopic = TestIds.next(),
@@ -2329,7 +2324,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> adminPrompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(adminModel).stream(adminPrompts.capture(), any());
+        verify(adminModel).streamAttempt(adminPrompts.capture(), any(), any());
         assertThat(adminPrompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .contains(
@@ -2347,7 +2342,7 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("收到"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
         ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", actor.toString(), "先看历史");
         earlier.setId(Long.toString(TestIds.next()));
@@ -2361,7 +2356,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         String input = text(prompts.getValue().messages().get(1));
         assertThat(input)
                 .startsWith("<project_memory>")
@@ -2384,14 +2379,14 @@ class AgentChatServiceTest {
                 group = TestIds.next(),
                 message = TestIds.next();
         ModelClient model = model();
-        when(model.stream(any(), any())).thenReturn(reply("收到"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "等待子任务");
 
         org.mockito.ArgumentCaptor<ModelClient.Request> prompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model).stream(prompts.capture(), any());
+        verify(model).streamAttempt(prompts.capture(), any(), any());
         ModelClient.ToolDefinition wait =
                 prompts.getValue().tools().stream()
                         .filter(tool -> "wait_subagent".equals(tool.name()))
@@ -2410,22 +2405,21 @@ class AgentChatServiceTest {
                 message = TestIds.next();
         ModelClient model = model();
         AtomicInteger calls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             if (calls.incrementAndGet() == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.AssistantMessage.ToolCall(
-                                                                        "call-1",
-                                                                        "read_memory",
-                                                                        "{\"scope\":\"agent\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(80, 15, 40, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.AssistantMessage.ToolCall(
+                                                                    "call-1",
+                                                                    "read_memory",
+                                                                    "{\"scope\":\"agent\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(80, 15, 40, 0));
                             }
                             throw new IllegalStateException("意外中断");
                         });
@@ -2458,7 +2452,7 @@ class AgentChatServiceTest {
         ModelClient model = model();
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request request = invocation.getArgument(0);
@@ -2576,7 +2570,7 @@ class AgentChatServiceTest {
             ExecutorService childExecutor,
             int maxSubagents,
             McpToolCallbacks mcpCallbacks) {
-        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 12, 4, Duration.ofMinutes(5));
+        AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofMinutes(5));
         AgentRunService runs = mock(AgentRunService.class);
         AgentStreamService streams = mock(AgentStreamService.class);
         when(streams.sink(any())).thenReturn(RunStreamSink.NONE);
@@ -2755,7 +2749,7 @@ class AgentChatServiceTest {
     }
 
     private ModelClient model() {
-        ModelClient model = mock(ModelClient.class);
+        ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         when(model.contextWindow()).thenReturn(qg.qgent.harness.model.AiModelProperties.DEFAULT_CONTEXT_WINDOW);
         return model;
     }
@@ -2770,7 +2764,7 @@ class AgentChatServiceTest {
         // 1. Eval run (triggerMessageId == null) with project admin: real actor, no fabricated message ID or sequence.
         ModelClient evalModel = model();
         when(evalModel.modelName()).thenReturn("deepseek-flash");
-        when(evalModel.stream(any(), any())).thenReturn(reply("eval done"));
+        when(evalModel.streamAttempt(any(), any(), any())).thenReturn(reply("eval done"));
         var evalFixture = fixture(evalModel, actor, project, topic, null, childExecutor);
         when(evalFixture.access().isProjectAdmin(project, actor)).thenReturn(true);
         when(evalFixture.history().recentMessages(actor, project, topic, 30))
@@ -2785,7 +2779,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> evalCaptor =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(evalModel).stream(evalCaptor.capture(), any());
+        verify(evalModel).streamAttempt(evalCaptor.capture(), any(), any());
         ModelClient.Request evalRequest = evalCaptor.getValue();
         assertThat(evalRequest.messages()).hasSize(2);
         assertThat(evalRequest.messages().get(0)).isInstanceOf(ModelMessage.SystemMessage.class);
@@ -2822,7 +2816,7 @@ class AgentChatServiceTest {
         // 2. Agent-triggered Topic mention when initiating actor is admin: real AGENT sender, no admin privilege.
         ModelClient agentTriggeredModel = model();
         when(agentTriggeredModel.modelName()).thenReturn("deepseek-flash");
-        when(agentTriggeredModel.stream(any(), any())).thenReturn(reply("acked"));
+        when(agentTriggeredModel.streamAttempt(any(), any(), any())).thenReturn(reply("acked"));
         Long triggerMessageId = TestIds.next();
         var agentFixture =
                 fixture(agentTriggeredModel, actor, project, topic, triggerMessageId, childExecutor);
@@ -2845,7 +2839,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> agentCaptor =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(agentTriggeredModel).stream(agentCaptor.capture(), any());
+        verify(agentTriggeredModel).streamAttempt(agentCaptor.capture(), any(), any());
         String agentSystem = text(agentCaptor.getValue().messages().get(0));
         String agentUser = text(agentCaptor.getValue().messages().get(1));
         assertThat(agentSystem).doesNotContain("current requester is a project admin");
@@ -2863,7 +2857,7 @@ class AgentChatServiceTest {
         // 3. Direct message via runTask: no Topic memory, real DM metadata.
         ModelClient dmModel = model();
         when(dmModel.modelName()).thenReturn("deepseek-flash");
-        when(dmModel.stream(any(), any())).thenReturn(reply("dm done"));
+        when(dmModel.streamAttempt(any(), any(), any())).thenReturn(reply("dm done"));
         Long dmConversationId = TestIds.next(), dmMessageId = TestIds.next();
         var dmFixture = fixture(dmModel, actor, project, dmConversationId, dmMessageId, childExecutor);
 
@@ -2884,7 +2878,7 @@ class AgentChatServiceTest {
 
         org.mockito.ArgumentCaptor<ModelClient.Request> dmCaptor =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(dmModel).stream(dmCaptor.capture(), any());
+        verify(dmModel).streamAttempt(dmCaptor.capture(), any(), any());
         assertThat(text(dmCaptor.getValue().messages().get(0)))
                 .contains("Direct chats have no Topic memory")
                 .doesNotContain("<collaboration>");
@@ -2914,57 +2908,54 @@ class AgentChatServiceTest {
         when(model.contextWindow()).thenReturn(10_000L);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             requests.add(invocation.getArgument(0));
                             int n = calls.incrementAndGet();
                             if (n == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-skill-1",
-                                                                        "activate_skill",
-                                                                        "{\"skillId\":\"" + skillId + "\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(1_500, 30, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-skill-1",
+                                                                    "activate_skill",
+                                                                    "{\"skillId\":\"" + skillId + "\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(1_500, 30, 0, 0));
                             }
                             if (n <= 7) {
                                 long prompt = n == 7 ? 8_500L : 2_000L;
                                 if (n == 7) {
                                     currentSkillBody.set(skillV2);
                                 }
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-mem-" + n,
-                                                                        "read_memory",
-                                                                        "{\"scope\":\"project\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-mem-" + n,
+                                                                    "read_memory",
+                                                                    "{\"scope\":\"project\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             if (n == 8) {
                                 // Skill result from round 1 has been folded; re-call activate_skill.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-skill-2",
-                                                                        "activate_skill",
-                                                                        "{\"skillId\":\"" + skillId + "\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(6_000, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-skill-2",
+                                                                    "activate_skill",
+                                                                    "{\"skillId\":\"" + skillId + "\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(6_000, 20, 0, 0));
                             }
                             return reply("Followed updated release guide v2");
                         });
@@ -3021,42 +3012,39 @@ class AgentChatServiceTest {
         when(model.contextWindow()).thenReturn(10_000L);
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger mainCalls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             requests.add(req);
                             if (req.tools().isEmpty()) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "## Goal\nFinish audit\n## Constraints\nNo schema changes\n## Progress\nChecked memory\n## Key Decisions\nIn-memory summary only\n## Remaining Work\nReply\n## Critical Context\nDone",
-                                                        List.of(),
-                                                        null),
-                                                "stop",
-                                                new ModelClient.Usage(350, 75, 40, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "## Goal\nFinish audit\n## Constraints\nNo schema changes\n## Progress\nChecked memory\n## Key Decisions\nIn-memory summary only\n## Remaining Work\nReply\n## Critical Context\nDone",
+                                                    List.of(),
+                                                    null),
+                                            "stop",
+                                            new ModelClient.Usage(350, 75, 40, 0));
                             }
                             int n = mainCalls.incrementAndGet();
                             if (n <= 7) {
                                 long prompt = n == 7 ? 9_500L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-mem-" + n,
-                                                                        "read_memory",
-                                                                        "{\"scope\":\"project\"}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 10, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-mem-" + n,
+                                                                    "read_memory",
+                                                                    "{\"scope\":\"project\"}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 10, 0));
                             }
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage("Audit complete", List.of(), null),
-                                            "stop",
-                                            new ModelClient.Usage(1_100, 30, 100, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage("Audit complete", List.of(), null),
+                                        "stop",
+                                        new ModelClient.Usage(1_100, 30, 100, 0));
                         });
 
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
@@ -3103,11 +3091,9 @@ class AgentChatServiceTest {
     void contextLengthOverflowRecoversOnceOrDeliversClearFailureReason() {
         Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
         ModelClient failingModel = model();
-        when(failingModel.stream(any(), any()))
-                .thenReturn(
-                        Mono.error(
-                                ModelFailureException.contextLengthExceeded(
-                                        new IllegalStateException("maximum context length"))));
+        when(failingModel.streamAttempt(any(), any(), any()))
+                .thenThrow(ModelFailureException.contextLengthExceeded(
+                                    new IllegalStateException("maximum context length")));
         var failingFixture =
                 fixture(failingModel, actor, project, topic, TestIds.next(), childExecutor);
 
@@ -3126,27 +3112,25 @@ class AgentChatServiceTest {
                                 }));
         assertThat(failingFixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(failingFixture.root().getFailureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
-        verify(failingModel, times(1)).stream(any(), any());
+        verify(failingModel, times(1)).streamAttempt(any(), any(), any());
     }
 
     private boolean childPrompt(ModelClient.Request request) {
         return text(request.messages().getFirst()).contains("temporary subagent");
     }
 
-    private Mono<ModelClient.Reply> reply(String content) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(content, List.of(), null), null));
+    private ModelClient.Reply reply(String content) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(content, List.of(), null), null);
     }
 
-    private Mono<ModelClient.Reply> toolCall(String name, String arguments) {
+    private ModelClient.Reply toolCall(String name, String arguments) {
         return toolCalls(new ModelMessage.ToolCall("call-1", name, arguments));
     }
 
-    private Mono<ModelClient.Reply> toolCalls(ModelMessage.ToolCall... calls) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage("", List.of(calls), null), null));
+    private ModelClient.Reply toolCalls(ModelMessage.ToolCall... calls) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage("", List.of(calls), null), null);
     }
 
     private McpSchema.Tool mcpTool(String name) {

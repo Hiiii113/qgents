@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -33,7 +34,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpStatus;
-import reactor.core.publisher.Mono;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.agent.service.AgentApplicationService;
@@ -115,7 +115,7 @@ class ToolOutputBoundaryFlowTest {
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             requests.add(inv.getArgument(0));
             return switch (round.incrementAndGet()) {
                 case 1 -> toolCall("c-mem", "read_memory", "{\"scope\":\"project\"}");
@@ -193,7 +193,7 @@ class ToolOutputBoundaryFlowTest {
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             requests.add(inv.getArgument(0));
             return switch (round.incrementAndGet()) {
                 case 1 -> toolCall("c-unauth", "write_memory", "{\"scope\":\"project\",\"content\":\"改写\"}");
@@ -250,7 +250,7 @@ class ToolOutputBoundaryFlowTest {
             return round.incrementAndGet() == 1
                 ? toolCall("c-dm-topic", "read_memory", "{\"scope\":\"topic\"}")
                 : reply("私聊无 Topic 记忆");
-        }).when(fx.model).stream(any(), any());
+        }).when(fx.model).streamAttempt(any(), any(), any());
 
         fx.chatService.runTask(fx.directTask(), "尝试在私聊读 Topic 记忆");
 
@@ -292,7 +292,7 @@ class ToolOutputBoundaryFlowTest {
 
         List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
         AtomicInteger round = new AtomicInteger();
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             requests.add(inv.getArgument(0));
             return switch (round.incrementAndGet()) {
                 case 1 -> toolCall("c-search", "search_chat_history", "{\"query\":\"登录\"}");
@@ -353,7 +353,7 @@ class ToolOutputBoundaryFlowTest {
         List<ModelClient.Request> rootRequests = new CopyOnWriteArrayList<>();
         AtomicInteger rootRound = new AtomicInteger();
 
-        when(fx.model.stream(any(), any())).thenAnswer(inv -> {
+        when(fx.model.streamAttempt(any(), any(), any())).thenAnswer(inv -> {
             ModelClient.Request req = inv.getArgument(0);
             boolean isChild = ((ModelMessage.SystemMessage) req.messages().getFirst()).text().contains("temporary subagent");
             if (isChild) {
@@ -400,21 +400,19 @@ class ToolOutputBoundaryFlowTest {
         return ((ModelMessage.ToolResponseMessage) last).responses().getFirst().responseData();
     }
 
-    private static Mono<ModelClient.Reply> reply(String text) {
-        return Mono.just(
-            new ModelClient.Reply(
-                new ModelMessage.AssistantMessage(text, List.of(), null),
-                "stop",
-                ModelClient.Usage.ZERO));
+    private static ModelClient.Reply reply(String text) {
+        return new ModelClient.Reply(
+            new ModelMessage.AssistantMessage(text, List.of(), null),
+            "stop",
+            ModelClient.Usage.ZERO);
     }
 
-    private static Mono<ModelClient.Reply> toolCall(String id, String name, String argsJson) {
-        return Mono.just(
-            new ModelClient.Reply(
-                new ModelMessage.AssistantMessage(
-                    "", List.of(new ModelMessage.ToolCall(id, name, argsJson)), null),
-                "tool_calls",
-                ModelClient.Usage.ZERO));
+    private static ModelClient.Reply toolCall(String id, String name, String argsJson) {
+        return new ModelClient.Reply(
+            new ModelMessage.AssistantMessage(
+                "", List.of(new ModelMessage.ToolCall(id, name, argsJson)), null),
+            "tool_calls",
+            ModelClient.Usage.ZERO);
     }
 
     private static final class Fixture {
@@ -425,7 +423,7 @@ class ToolOutputBoundaryFlowTest {
         final Long agentId = TestIds.next();
         final Long defaultWorkspaceId = TestIds.next();
 
-        final ModelClient model = mock(ModelClient.class);
+        final ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         final ProjectAccessService access = mock(ProjectAccessService.class);
         final TopicService topics = mock(TopicService.class);
         final ChatHistoryService history = mock(ChatHistoryService.class);
@@ -672,7 +670,7 @@ class ToolOutputBoundaryFlowTest {
                     mock(SandboxCommands.class),
                     workspaceService,
                     repoService,
-                    new AgentLoop(model, json, 10, 4, Duration.ofSeconds(15)),
+                    new AgentLoop(model, HarnessMetrics.noop(), 10, 4, Duration.ofSeconds(15)),
                     json,
                     briefing,
                     skills,

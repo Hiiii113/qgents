@@ -6,7 +6,7 @@ package qg.qgent.harness.entity;
 public enum FailureCode {
     /** 上游模型接口返回 HTTP 429。 */
     UPSTREAM_RATE_LIMITED,
-    /** 上游模型接口返回 5xx。 */
+    /** 上游模型接口返回 5xx、连接中断或未返回任何 choice。 */
     UPSTREAM_SERVER_ERROR,
     /** 单轮模型调用超过时限。 */
     UPSTREAM_TIMEOUT,

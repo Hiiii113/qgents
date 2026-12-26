@@ -8,11 +8,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
@@ -206,7 +206,7 @@ class ChildRunsTest {
 
     private static AgentLoop.Conversation conversation() {
         return new AgentLoop(
-                        mock(ModelClient.class), new ObjectMapper(), 1, 1, Duration.ofMinutes(1))
+                        mock(ModelClient.class), HarnessMetrics.noop(), 1, 1, Duration.ofMinutes(1))
                 .conversation("子 Agent", List.of());
     }
 }

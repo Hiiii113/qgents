@@ -12,6 +12,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -28,8 +30,10 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
+import qg.qgent.harness.metrics.HarnessMetrics;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.model.ModelClient;
+import qg.qgent.harness.model.ModelStream;
 import qg.qgent.harness.model.ModelFailureException;
 import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.tool.ParallelTool;
@@ -39,10 +43,9 @@ import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.support.TestIds;
-import reactor.core.publisher.Mono;
 
 class AgentLoopTest {
-    private final ModelClient model = mock(ModelClient.class);
+    private final ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
 
     @org.junit.jupiter.api.BeforeEach
     void stubDefaultContextWindow() {
@@ -55,13 +58,13 @@ class AgentLoopTest {
     }
 
     private AgentLoop loop(int rounds, Duration timeout) {
-        return new AgentLoop(model, new ObjectMapper(), rounds, 4, timeout);
+        return new AgentLoop(model, HarnessMetrics.noop(), rounds, 4, timeout);
     }
 
     @Test
     void textReplyFinishesWithoutExecutingTools() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any())).thenReturn(reply("你好"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("你好"));
         Counter tools = new Counter();
         AgentLoop.Result result =
                 loop.run(
@@ -73,13 +76,13 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         assertThat(result.text()).isEqualTo("你好");
         assertThat(tools.calls).isZero();
-        verify(model, times(1)).stream(any(), any());
+        verify(model, times(1)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void executesToolThenPassesResultBackToModel() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any())).thenReturn(toolCall("count"), reply("完成"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(toolCall("count"), reply("完成"));
         Counter tools = new Counter();
         AgentLoop.Result result =
                 loop.run(
@@ -92,7 +95,7 @@ class AgentLoopTest {
         assertThat(tools.calls).isEqualTo(1);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().get(1).messages())
                 .anySatisfy(message -> {
                     if (message instanceof ModelMessage.ToolResponseMessage response) {
@@ -112,7 +115,7 @@ class AgentLoopTest {
     @Test
     void continuingChildConversationKeepsEarlierToolResults() {
         AgentLoop loop = loop(4);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(toolCall("count"), reply("第一轮完成"), reply("补充后完成"));
         Counter tools = new Counter();
         AgentLoop.Conversation conversation =
@@ -138,7 +141,7 @@ class AgentLoopTest {
         assertThat(resumed.text()).isEqualTo("补充后完成");
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(3)).stream(requests.capture(), any());
+        verify(model, times(3)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().getLast().messages())
                 .anySatisfy(
                         message -> assertThat(text(message)).contains("再说明刚才工具返回的数字"))
@@ -158,36 +161,34 @@ class AgentLoopTest {
         String largePayload = "result-block-".repeat(80); // 1040 chars > foldable threshold
         String smallPayload = "short-ok";
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-1-big", "big", "{}"),
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-1-small", "small", "{}")),
-                                                        "think-round-1"),
-                                                "tool_calls",
-                                                new ModelClient.Usage(1_000, 40, 0, 10)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-1-big", "big", "{}"),
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-1-small", "small", "{}")),
+                                                    "think-round-1"),
+                                            "tool_calls",
+                                            new ModelClient.Usage(1_000, 40, 0, 10));
                             }
                             if (n <= 7) {
                                 long prompt = n == 7 ? 7_950L : 1_000L + n * 300L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-" + n, "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 30, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-" + n, "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 30, 0, 0));
                             }
                             return reply("done");
                         });
@@ -204,7 +205,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(8)).stream(requests.capture(), any());
+        verify(model, times(8)).streamAttempt(requests.capture(), any(), any());
         // Round 7 has only 6 prior rounds: nothing folded yet.
         assertThat(response(requests.getAllValues().get(6).messages(), "call-1-big").responseData())
                 .contains(largePayload);
@@ -235,31 +236,29 @@ class AgentLoopTest {
         AgentLoop loop = loop(12);
         String largePayload = "x".repeat(600);
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(1_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(1_000, 10, 0, 0));
                             }
                             if (n <= 7) {
                                 // Round 7: 7900 prompt + ~20 assistant + ~10 small tool response < 8000 (80%).
                                 long prompt = n == 7 ? 7_900L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             return reply("done");
                         });
@@ -276,7 +275,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(8)).stream(requests.capture(), any());
+        verify(model, times(8)).streamAttempt(requests.capture(), any(), any());
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .isEqualTo(largePayload);
     }
@@ -287,41 +286,38 @@ class AgentLoopTest {
         AgentLoop loop = loop(12);
         String hugePayload = "a".repeat(12_000); // ~3000 estimated tokens each
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n <= 6) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(4_000, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(4_000, 20, 0, 0));
                             }
                             if (n == 7) {
                                 // Reported promptTokens is 5000 even though prior 6 huge payloads sum to >18000 heuristic tokens.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(5_000, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(5_000, 20, 0, 0));
                             }
                             if (n == 8) {
                                 // Now add a genuinely large new tool result (~3000 tokens) on top of 5200 promptTokens -> >= 8000.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(5_200, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(5_200, 20, 0, 0));
                             }
                             return reply("done");
                         });
@@ -337,7 +333,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(9)).stream(requests.capture(), any());
+        verify(model, times(9)).streamAttempt(requests.capture(), any(), any());
         // Round 8 stayed anchored on 5000 + small delta (~5030 < 8000): no double counting, no fold!
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .isEqualTo(hugePayload);
@@ -369,74 +365,68 @@ class AgentLoopTest {
         ImageTools imageTools = new ImageTools(conversation, () -> {});
         LargeSchemaTools largeSchemaTools = new LargeSchemaTools();
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(1_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(1_000, 10, 0, 0));
                             }
                             if (n <= 6) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 10, 0, 0));
                             }
                             if (n == 7) {
                                 // Reported promptTokens is 7500 (75% < 80%), completionTokens=0 so the specific
                                 // delta input being tested must be what pushes round 8 over 80% (8000).
                                 return switch (inputKind) {
-                                    case "tool_arguments" -> Mono.just(
-                                            new ModelClient.Reply(
-                                                    new ModelMessage.AssistantMessage(
-                                                            "",
-                                                            List.of(
-                                                                    new ModelMessage.ToolCall(
-                                                                            "call-7",
-                                                                            "echo_small",
-                                                                            "{\"input\":\"" + extraText + "\"}")),
-                                                            null),
-                                                    "tool_calls",
-                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
-                                    case "reasoning_content" -> Mono.just(
-                                            new ModelClient.Reply(
-                                                    new ModelMessage.AssistantMessage(
-                                                            "",
-                                                            List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
-                                                            extraText),
-                                                    "tool_calls",
-                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
-                                    case "staged_image" -> Mono.just(
-                                            new ModelClient.Reply(
-                                                    new ModelMessage.AssistantMessage(
-                                                            "",
-                                                            List.of(
-                                                                    new ModelMessage.ToolCall(
-                                                                            "call-7",
-                                                                            "show_image",
-                                                                            "{\"attachmentId\":\"7\"}")),
-                                                            null),
-                                                    "tool_calls",
-                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
-                                    default -> Mono.just(
-                                            new ModelClient.Reply(
-                                                    new ModelMessage.AssistantMessage(
-                                                            "",
-                                                            List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
-                                                            null),
-                                                    "tool_calls",
-                                                    new ModelClient.Usage(7_500, 0, 0, 0)));
+                                    case "tool_arguments" -> new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-7",
+                                                                        "echo_small",
+                                                                        "{\"input\":\"" + extraText + "\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(7_500, 0, 0, 0));
+                                    case "reasoning_content" -> new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                        extraText),
+                                                "tool_calls",
+                                                new ModelClient.Usage(7_500, 0, 0, 0));
+                                    case "staged_image" -> new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(
+                                                                new ModelMessage.ToolCall(
+                                                                        "call-7",
+                                                                        "show_image",
+                                                                        "{\"attachmentId\":\"7\"}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(7_500, 0, 0, 0));
+                                    default -> new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage(
+                                                        "",
+                                                        List.of(new ModelMessage.ToolCall("call-7", "small", "{}")),
+                                                        null),
+                                                "tool_calls",
+                                                new ModelClient.Usage(7_500, 0, 0, 0));
                                 };
                             }
                             return reply("done");
@@ -475,7 +465,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(8)).stream(requests.capture(), any());
+        verify(model, times(8)).streamAttempt(requests.capture(), any(), any());
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .as("inputKind=%s should push occupancy >= 80%% and trigger folding", inputKind)
                 .contains("folded");
@@ -487,52 +477,48 @@ class AgentLoopTest {
         AgentLoop loop = loop(16);
         String hugePayload = "p".repeat(16_000); // ~4000 estimated tokens
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n == 1 || n == 2) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 20, 0, 0));
                             }
                             if (n <= 7) {
                                 long prompt = n == 7 ? 8_200L : 4_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             if (n <= 11) {
                                 // No fresh promptTokens reported after round 8's fold; small deltas only.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                ModelClient.Usage.ZERO));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            ModelClient.Usage.ZERO);
                             }
                             if (n == 12) {
                                 // Round 12 adds a new large payload (~4000 tokens), pushing occupancy back >= 80%.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-12", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                ModelClient.Usage.ZERO));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-12", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            ModelClient.Usage.ZERO);
                             }
                             return reply("done");
                         });
@@ -548,7 +534,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(13)).stream(requests.capture(), any());
+        verify(model, times(13)).streamAttempt(requests.capture(), any(), any());
         // Round 8 folded call-1 (~4000 tokens freed -> occupancy dropped well below 80%).
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .contains("folded");
@@ -567,21 +553,20 @@ class AgentLoopTest {
         AgentLoop loop = loop(30);
         String largePayload = "m".repeat(800);
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n <= 23) {
                                 // Stay below 80% until round 19's reply pushes round 20 to >= 80%.
                                 long prompt = n < 19 ? 4_000L : 8_500L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             return reply("done");
                         });
@@ -597,7 +582,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(24)).stream(requests.capture(), any());
+        verify(model, times(24)).streamAttempt(requests.capture(), any(), any());
         // Round 19: still below 80%, nothing folded.
         assertThat(response(requests.getAllValues().get(18).messages(), "call-1").responseData())
                 .isEqualTo(largePayload);
@@ -628,21 +613,20 @@ class AgentLoopTest {
         AgentLoop loop = loop(16);
         String largePayload = "f".repeat(800);
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n <= 12) {
                                 // Only rounds 1 and 6 produce large outputs; every round is >= 80%.
                                 String toolName = (n == 1 || n == 6) ? "big" : "small";
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, toolName, "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(8_500, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, toolName, "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(8_500, 20, 0, 0));
                             }
                             return reply("done");
                         });
@@ -658,7 +642,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(13)).stream(requests.capture(), any());
+        verify(model, times(13)).streamAttempt(requests.capture(), any(), any());
         // Rounds 2..7 were >= 80% with nothing foldable (all within recent 6 rounds). That did NOT start
         // an interval, so round 8 folds call-1 immediately as soon as it ages out.
         assertThat(response(requests.getAllValues().get(6).messages(), "call-1").responseData())
@@ -680,31 +664,29 @@ class AgentLoopTest {
         AgentLoop loop = loop(12);
         String hugePayload = "f".repeat(8_000); // ~2000 tokens
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = call.incrementAndGet();
                             if (n == 1) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-1", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 20, 0, 0));
                             }
                             if (n <= 7) {
                                 // Round 7 reaches 9200 (>= 90%), but folding call-1 frees ~2000 tokens -> ~7200 (< 90%).
                                 long prompt = n == 7 ? 9_200L : 4_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             return reply("done");
                         });
@@ -722,7 +704,7 @@ class AgentLoopTest {
         // Only 8 main calls, zero extra summarization calls.
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(8)).stream(requests.capture(), any());
+        verify(model, times(8)).streamAttempt(requests.capture(), any(), any());
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .contains("folded");
     }
@@ -749,7 +731,7 @@ class AgentLoopTest {
                 """;
         RecordingSink sink = new RecordingSink();
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
@@ -757,35 +739,32 @@ class AgentLoopTest {
                             if (req.tools().isEmpty()) {
                                 // Summary call: emit delta to verify it does NOT leak to RunStreamSink.
                                 delta.accept(summaryBody);
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(summaryBody, List.of(), null),
-                                                "stop",
-                                                new ModelClient.Usage(300, 90, 50, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(summaryBody, List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(300, 90, 50, 0));
                             }
                             int n = call.incrementAndGet();
                             if (n <= 7) {
                                 // Round 7 prompt = 9400: even after folding call-1 (~135 tokens), occupancy stays >= 9000!
                                 long prompt = n == 7 ? 9_400L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        n == 1 ? "Checking src/App.java" : "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-" + n,
-                                                                        n == 1 ? "big" : "small",
-                                                                        "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 10, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    n == 1 ? "Checking src/App.java" : "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-" + n,
+                                                                    n == 1 ? "big" : "small",
+                                                                    "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 10, 0));
                             }
                             delta.accept("final answer");
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage("final answer", List.of(), null),
-                                            "stop",
-                                            new ModelClient.Usage(1_200, 40, 200, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage("final answer", List.of(), null),
+                                        "stop",
+                                        new ModelClient.Usage(1_200, 40, 200, 0));
                         });
 
         AgentLoop.Result result =
@@ -812,7 +791,7 @@ class AgentLoopTest {
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
         // 7 main rounds + 1 summary call + 1 post-compaction round 8 main call = 9 total calls.
-        verify(model, times(9)).stream(requests.capture(), any());
+        verify(model, times(9)).streamAttempt(requests.capture(), any(), any());
 
         // Inspect summary request (index 7): independent English prompt, 6 required sections, empty tools.
         ModelClient.Request summaryReq = requests.getAllValues().get(7);
@@ -855,7 +834,7 @@ class AgentLoopTest {
         String largePayload = "c".repeat(800);
         AtomicInteger mainCall = new AtomicInteger();
         AtomicInteger summaryCalls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
@@ -867,26 +846,24 @@ class AgentLoopTest {
                             if (n <= 7) {
                                 // Round 7 -> round 8 triggers fold at 85% (starts 4-round fold cooldown: rounds 9, 10, 11 blocked from folding).
                                 long prompt = n == 7 ? 8_500L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             if (n == 8) {
                                 // Round 8 finishes -> round 9 is INSIDE the 4-round fold cooldown (9 - 8 = 1 < 4),
                                 // yet occupancy hits 93% (9300 >= 9000): must compact immediately without waiting for round 12!
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(9_300L, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-8", "big", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(9_300L, 20, 0, 0));
                             }
                             return reply("done after cooldown compaction");
                         });
@@ -906,7 +883,7 @@ class AgentLoopTest {
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
         // 8 main calls + 1 summary call + 1 round-9 main call = 10 calls.
-        verify(model, times(10)).stream(requests.capture(), any());
+        verify(model, times(10)).streamAttempt(requests.capture(), any(), any());
         // Round 8 folded call-1 (did not compact).
         assertThat(response(requests.getAllValues().get(7).messages(), "call-1").responseData())
                 .contains("folded");
@@ -923,21 +900,20 @@ class AgentLoopTest {
         when(model.contextWindow()).thenReturn(10_000L);
         AgentLoop loop = loop(10);
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             assertThat(req.tools()).as("summarizer must not be called").isNotEmpty();
                             int n = call.incrementAndGet();
                             if (n <= 6) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(9_500L, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(9_500L, 20, 0, 0));
                             }
                             return reply("done within 6 rounds");
                         });
@@ -952,7 +928,7 @@ class AgentLoopTest {
 
         assertThat(result.success()).isTrue();
         assertThat(result.text()).isEqualTo("done within 6 rounds");
-        verify(model, times(7)).stream(any(), any());
+        verify(model, times(7)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -961,7 +937,7 @@ class AgentLoopTest {
         AgentLoop loop = loop(14);
         AtomicInteger mainCall = new AtomicInteger();
         AtomicInteger summaryCall = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
@@ -976,14 +952,13 @@ class AgentLoopTest {
                             if (n <= 8) {
                                 // Round 7 -> round 8 compacts round 1; round 8 -> round 9 compacts summary1 + round 2 + appended mention!
                                 long prompt = (n == 7 || n == 8) ? 9_500L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "Assistant note round " + n,
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 20, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "Assistant note round " + n,
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 20, 0, 0));
                             }
                             return reply("finished after two compactions");
                         });
@@ -1022,7 +997,7 @@ class AgentLoopTest {
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
         // 7 main + summary1 + round8 main + summary2 + round9 main = 11 calls.
-        verify(model, times(11)).stream(requests.capture(), any());
+        verify(model, times(11)).streamAttempt(requests.capture(), any(), any());
 
         // Second summary request (index 9) must include previous summary AND newly aged round 2 + appended mention.
         ModelClient.Request secondSummaryReq = requests.getAllValues().get(9);
@@ -1059,28 +1034,26 @@ class AgentLoopTest {
         AgentLoop loop = loop(12);
         AtomicBoolean cancelled = new AtomicBoolean();
         AtomicInteger mainCall = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             if (req.tools().isEmpty()) {
                                 cancelled.set(true);
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage("partial summary", List.of(), null),
-                                                "stop",
-                                                new ModelClient.Usage(250, 30, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage("partial summary", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(250, 30, 0, 0));
                             }
                             int n = mainCall.incrementAndGet();
                             long prompt = n == 7 ? 9_500L : 2_000L;
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage(
-                                                    "",
-                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                    null),
-                                            "tool_calls",
-                                            new ModelClient.Usage(prompt, 10, 0, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage(
+                                                "",
+                                                List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                null),
+                                        "tool_calls",
+                                        new ModelClient.Usage(prompt, 10, 0, 0));
                         });
 
         AgentLoop.Result result =
@@ -1097,7 +1070,7 @@ class AgentLoopTest {
         assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 6 + 9_500L + 250L);
         assertThat(result.metrics().completionTokens()).isEqualTo(10L * 7 + 30L);
         // Stopped during round 8 compaction before round 8 main model call.
-        verify(model, times(8)).stream(any(), any());
+        verify(model, times(8)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1106,7 +1079,7 @@ class AgentLoopTest {
         AgentLoop loop = loop(14);
         AtomicInteger mainCall = new AtomicInteger();
         AtomicBoolean subagentDelivered = new AtomicBoolean();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
@@ -1116,14 +1089,13 @@ class AgentLoopTest {
                             int n = mainCall.incrementAndGet();
                             if (n <= 7) {
                                 long prompt = n == 7 ? 9_500L : 2_000L;
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(prompt, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(prompt, 10, 0, 0));
                             }
                             if (n == 8) {
                                 return reply("Waiting on child agent...");
@@ -1159,7 +1131,7 @@ class AgentLoopTest {
         assertThat(result.rounds()).isEqualTo(9);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(10)).stream(requests.capture(), any());
+        verify(model, times(10)).streamAttempt(requests.capture(), any(), any());
         List<ModelMessage> round9 = requests.getAllValues().get(9).messages();
         assertThat(round9)
                 .anySatisfy(m -> assertThat(text(m)).contains("Wait for subagent and combine results."))
@@ -1173,42 +1145,38 @@ class AgentLoopTest {
         RecordingSink sink = new RecordingSink();
         AtomicInteger mainCall = new AtomicInteger();
         AtomicInteger summaryCalls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             if (req.tools().isEmpty()) {
                                 summaryCalls.incrementAndGet();
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "## Goal\nRecovered from overflow.", List.of(), null),
-                                                "stop",
-                                                new ModelClient.Usage(400, 80, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "## Goal\nRecovered from overflow.", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(400, 80, 0, 0));
                             }
                             int n = mainCall.incrementAndGet();
                             if (n <= 7) {
                                 // Stay well below 80% so no proactive fold/compaction happens.
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "Step " + n,
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "Step " + n,
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 10, 0, 0));
                             }
                             if (n == 8) {
-                                return Mono.error(
-                                        ModelFailureException.contextLengthExceeded(
-                                                new IllegalStateException("maximum context length")));
+                                throw ModelFailureException.contextLengthExceeded(
+                                            new IllegalStateException("maximum context length"));
                             }
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage(
-                                                    "Recovered answer", List.of(), null),
-                                            "stop",
-                                            new ModelClient.Usage(1_500, 50, 0, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage(
+                                                "Recovered answer", List.of(), null),
+                                        "stop",
+                                        new ModelClient.Usage(1_500, 50, 0, 0));
                         });
 
         AgentLoop.Result result =
@@ -1231,7 +1199,7 @@ class AgentLoopTest {
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
         // 7 rounds + overflowing round 8 + 1 summary + 1 retried round 8 = 10 calls.
-        verify(model, times(10)).stream(requests.capture(), any());
+        verify(model, times(10)).streamAttempt(requests.capture(), any(), any());
         List<ModelMessage> retried = requests.getAllValues().get(9).messages();
         assertThat(text(retried.get(0))).isEqualTo("Sys");
         assertThat(text(retried.get(1))).isEqualTo("Initial task");
@@ -1247,11 +1215,9 @@ class AgentLoopTest {
     @Test
     void contextLengthExceededFailsCleanlyWhenNoCompactableHistoryExists() {
         AgentLoop loop = loop(5);
-        when(model.stream(any(), any()))
-                .thenReturn(
-                        Mono.error(
-                                ModelFailureException.contextLengthExceeded(
-                                        new IllegalStateException("maximum context length"))));
+        when(model.streamAttempt(any(), any(), any()))
+                .thenThrow(ModelFailureException.contextLengthExceeded(
+                                    new IllegalStateException("maximum context length")));
 
         AgentLoop.Result result =
                 loop.run(
@@ -1265,7 +1231,7 @@ class AgentLoopTest {
         assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
         assertThat(result.text()).contains("上下文", "上限");
         assertThat(result.rounds()).isEqualTo(1);
-        verify(model, times(1)).stream(any(), any());
+        verify(model, times(1)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1274,33 +1240,30 @@ class AgentLoopTest {
         AgentLoop loop = loop(12);
         AtomicInteger mainCall = new AtomicInteger();
         AtomicInteger summaryCalls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             if (req.tools().isEmpty()) {
                                 summaryCalls.incrementAndGet();
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "## Goal\nStill too big.", List.of(), null),
-                                                "stop",
-                                                new ModelClient.Usage(300, 60, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "## Goal\nStill too big.", List.of(), null),
+                                            "stop",
+                                            new ModelClient.Usage(300, 60, 0, 0));
                             }
                             int n = mainCall.incrementAndGet();
                             if (n <= 7) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 10, 0, 0));
                             }
-                            return Mono.error(
-                                    ModelFailureException.contextLengthExceeded(
-                                            new IllegalStateException("still too long")));
+                            throw ModelFailureException.contextLengthExceeded(
+                                        new IllegalStateException("still too long"));
                         });
 
         AgentLoop.Result result =
@@ -1318,7 +1281,7 @@ class AgentLoopTest {
         assertThat(summaryCalls.get()).isEqualTo(1);
         assertThat(result.metrics().promptTokens()).isEqualTo(2_000L * 7 + 300L);
         // 7 rounds + initial overflow + 1 summary + 1 retried overflow = 10 calls (no infinite loop!).
-        verify(model, times(10)).stream(any(), any());
+        verify(model, times(10)).streamAttempt(any(), any(), any());
     }
 
     @ParameterizedTest
@@ -1327,33 +1290,30 @@ class AgentLoopTest {
         when(model.contextWindow()).thenReturn(100_000L);
         AgentLoop loop = loop(12);
         AtomicInteger mainCall = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
                             if (req.tools().isEmpty()) {
                                 if (truncated) {
-                                    return Mono.just(
-                                            new ModelClient.Reply(
-                                                    new ModelMessage.AssistantMessage("partial summary", List.of(), null),
-                                                    "length"));
+                                    return new ModelClient.Reply(
+                                                new ModelMessage.AssistantMessage("partial summary", List.of(), null),
+                                                "length");
                                 }
                                 return reply("   ");
                             }
                             int n = mainCall.incrementAndGet();
                             if (n <= 7) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 10, 0, 0));
                             }
-                            return Mono.error(
-                                    ModelFailureException.contextLengthExceeded(
-                                            new IllegalStateException("maximum context length")));
+                            throw ModelFailureException.contextLengthExceeded(
+                                        new IllegalStateException("maximum context length"));
                         });
 
         AgentLoop.Result result =
@@ -1369,7 +1329,7 @@ class AgentLoopTest {
         assertThat(result.text()).contains("摘要");
         assertThat(result.rounds()).isEqualTo(8);
         // 7 rounds + overflow + 1 failed summary = 9 calls, no retry!
-        verify(model, times(9)).stream(any(), any());
+        verify(model, times(9)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1377,7 +1337,7 @@ class AgentLoopTest {
         when(model.contextWindow()).thenReturn(100_000L);
         AgentLoop loop = loop(12);
         AtomicInteger call = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             ModelClient.Request req = invocation.getArgument(0);
@@ -1386,16 +1346,15 @@ class AgentLoopTest {
                                     .isNotEmpty();
                             int n = call.incrementAndGet();
                             if (n <= 7) {
-                                return Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(2_000, 10, 0, 0)));
+                                return new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(new ModelMessage.ToolCall("call-" + n, "small", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(2_000, 10, 0, 0));
                             }
-                            return Mono.error(new IllegalStateException("HTTP 400 invalid argument"));
+                            throw new IllegalStateException("HTTP 400 invalid argument");
                         });
 
         Throwable thrown =
@@ -1410,13 +1369,13 @@ class AgentLoopTest {
 
         assertThat(thrown).isInstanceOf(LoopFailure.class).hasMessage("HTTP 400 invalid argument");
         assertThat(((LoopFailure) thrown).snapshot().metrics().promptTokens()).isEqualTo(14_000L);
-        verify(model, times(8)).stream(any(), any());
+        verify(model, times(8)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void completionNoticeDrainedAtFinalBoundaryIsSentBackToModel() {
         AgentLoop loop = loop(4);
-        when(model.stream(any(), any())).thenReturn(reply("仍有工作"), reply("已汇总"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("仍有工作"), reply("已汇总"));
         AtomicInteger drains = new AtomicInteger();
         AgentLoop.UpdateSource updates =
                 new AgentLoop.UpdateSource() {
@@ -1439,7 +1398,7 @@ class AgentLoopTest {
         assertThat(result.text()).isEqualTo("已汇总");
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().getLast().messages())
                 .anySatisfy(message -> assertThat(text(message)).contains("子 Agent 已完成"));
     }
@@ -1447,7 +1406,7 @@ class AgentLoopTest {
     @Test
     void repeatedToolCallsStopAtConfiguredLimit() {
         AgentLoop loop = loop(2);
-        when(model.stream(any(), any())).thenReturn(toolCall("count"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(toolCall("count"));
         Counter tools = new Counter();
         AgentLoop.Result result =
                 loop.run(
@@ -1459,14 +1418,14 @@ class AgentLoopTest {
         assertThat(result.success()).isFalse();
         assertThat(result.text()).contains("最大调用轮次");
         assertThat(tools.calls).isEqualTo(2);
-        verify(model, times(2)).stream(any(), any());
+        verify(model, times(2)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void defaultMaxRoundsContinuesPast30RoundsToCompletion() {
-        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 4, Duration.ofMinutes(5));
+        AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 100, 4, Duration.ofMinutes(5));
         AtomicInteger calls = new AtomicInteger();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             int n = calls.incrementAndGet();
@@ -1486,13 +1445,13 @@ class AgentLoopTest {
         assertThat(result.text()).isEqualTo("完成");
         assertThat(result.rounds()).isEqualTo(36);
         assertThat(tools.calls).isEqualTo(35);
-        verify(model, times(36)).stream(any(), any());
+        verify(model, times(36)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void defaultMaxRoundsStopsAt100Rounds() {
-        AgentLoop loop = new AgentLoop(model, new ObjectMapper(), 4, Duration.ofMinutes(5));
-        when(model.stream(any(), any())).thenReturn(toolCall("count"));
+        AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 100, 4, Duration.ofMinutes(5));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(toolCall("count"));
         Counter tools = new Counter();
 
         AgentLoop.Result result =
@@ -1508,7 +1467,7 @@ class AgentLoopTest {
         assertThat(result.rounds()).isEqualTo(100);
         assertThat(result.text()).contains("最大调用轮次", "100");
         assertThat(tools.calls).isEqualTo(100);
-        verify(model, times(100)).stream(any(), any());
+        verify(model, times(100)).streamAttempt(any(), any(), any());
     }
 
     @Test
@@ -1526,7 +1485,7 @@ class AgentLoopTest {
         assertThat(overridden).isEqualTo(35);
 
         AgentLoop loop = loop(overridden);
-        when(model.stream(any(), any())).thenReturn(toolCall("count"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(toolCall("count"));
         Counter tools = new Counter();
 
         AgentLoop.Result result =
@@ -1540,7 +1499,7 @@ class AgentLoopTest {
         assertThat(result.success()).isFalse();
         assertThat(result.rounds()).isEqualTo(35);
         assertThat(tools.calls).isEqualTo(35);
-        verify(model, times(35)).stream(any(), any());
+        verify(model, times(35)).streamAttempt(any(), any(), any());
     }
 
     private static StandardEnvironment loadApplicationYaml(java.util.Map<String, Object> overrides)
@@ -1559,7 +1518,7 @@ class AgentLoopTest {
     @Test
     void unknownToolReturnsErrorAndLetsModelRecover() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any())).thenReturn(toolCall("missing"), reply("已修正"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(toolCall("missing"), reply("已修正"));
         AgentLoop.Result result =
                 loop.run(
                         TestIds.next(),
@@ -1570,7 +1529,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         ModelMessage.ToolResponseMessage response =
                 (ModelMessage.ToolResponseMessage) requests.getAllValues().get(1).messages().getLast();
         assertThat(response.responses().getFirst().responseData()).contains("TOOL_NOT_FOUND");
@@ -1579,7 +1538,7 @@ class AgentLoopTest {
     @Test
     void annotatedParallelResultsArePassedBackWithOriginalCallIds() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         toolCalls(
                                 new ModelMessage.ToolCall("read-a", "read", "{}"),
@@ -1596,7 +1555,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         ModelMessage.ToolResponseMessage response =
                 (ModelMessage.ToolResponseMessage) requests.getAllValues().get(1).messages().getLast();
         assertThat(response.responses())
@@ -1620,7 +1579,7 @@ class AgentLoopTest {
         AgentLoop.Conversation conversation =
                 loop.conversation("Agent", List.of(new ModelMessage.UserMessage("查看图片")));
         ImageTools tools = new ImageTools(conversation, () -> {});
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         toolCalls(
                                 new ModelMessage.ToolCall(
@@ -1639,7 +1598,7 @@ class AgentLoopTest {
         assertThat(result.success()).isTrue();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         List<ModelMessage> instructions =
                 requests.getAllValues().get(1).messages();
         assertThat(instructions.get(instructions.size() - 2))
@@ -1661,7 +1620,7 @@ class AgentLoopTest {
         AgentLoop.Conversation conversation =
                 loop.conversation("Agent", List.of(new ModelMessage.UserMessage("查看图片")));
         ImageTools tools = new ImageTools(conversation, () -> {});
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(toolCall("show_image", "{\"attachmentId\":\"7\"}"));
 
         AgentLoop.Result result =
@@ -1673,7 +1632,7 @@ class AgentLoopTest {
 
         assertThat(result.success()).isFalse();
         assertThat(result.text()).contains("最大调用轮次");
-        when(model.stream(any(), any())).thenReturn(reply("完成"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("完成"));
         loop.run(
                 TestIds.next(),
                 conversation,
@@ -1681,7 +1640,7 @@ class AgentLoopTest {
                 () -> false);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().get(1).messages())
                 .noneMatch(message ->
                         message instanceof ModelMessage.UserMessage user && !user.images().isEmpty());
@@ -1694,7 +1653,7 @@ class AgentLoopTest {
                 loop.conversation("Agent", List.of(new ModelMessage.UserMessage("查看图片")));
         AtomicBoolean cancelled = new AtomicBoolean();
         ImageTools tools = new ImageTools(conversation, () -> cancelled.set(true));
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(toolCall("show_image", "{\"attachmentId\":\"7\"}"));
 
         AgentLoop.Result result =
@@ -1706,9 +1665,9 @@ class AgentLoopTest {
 
         assertThat(result.success()).isFalse();
         assertThat(result.text()).contains("取消");
-        verify(model, times(1)).stream(any(), any());
+        verify(model, times(1)).streamAttempt(any(), any(), any());
         cancelled.set(false);
-        when(model.stream(any(), any())).thenReturn(reply("完成"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(reply("完成"));
         loop.run(
                 TestIds.next(),
                 conversation,
@@ -1716,7 +1675,7 @@ class AgentLoopTest {
                 () -> false);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().get(1).messages())
                 .noneMatch(message ->
                         message instanceof ModelMessage.UserMessage user && !user.images().isEmpty());
@@ -1731,7 +1690,7 @@ class AgentLoopTest {
                 loop.conversation("Agent", List.of(new ModelMessage.UserMessage("第二张")));
         ImageTools firstTools = new ImageTools(first, () -> {});
         ImageTools secondTools = new ImageTools(second, () -> {});
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         toolCall("show_image", "{\"attachmentId\":\"1\"}"), reply("一"),
                         toolCall("show_image", "{\"attachmentId\":\"2\"}"), reply("二"));
@@ -1749,7 +1708,7 @@ class AgentLoopTest {
 
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(4)).stream(requests.capture(), any());
+        verify(model, times(4)).streamAttempt(requests.capture(), any(), any());
         assertThat(
                         ((ModelMessage.UserMessage) requests.getAllValues().get(1).messages().getLast())
                                 .text())
@@ -1788,7 +1747,7 @@ class AgentLoopTest {
     @Test
     void forwardsModelTextChunksInOrderAndKeepsAggregatedAnswer() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             Consumer<String> delta = invocation.getArgument(1);
@@ -1816,17 +1775,16 @@ class AgentLoopTest {
     @Test
     void aggregatesStreamedToolCallAndReportsToolLifecycle() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
-                        Mono.just(
-                                new ModelClient.Reply(
-                                        new ModelMessage.AssistantMessage(
-                                                "先查一下",
-                                                List.of(
-                                                        new ModelMessage.ToolCall(
-                                                                "call-9", "count", "{}")),
-                                                null),
-                                        "tool_calls")),
+                        new ModelClient.Reply(
+                                    new ModelMessage.AssistantMessage(
+                                            "先查一下",
+                                            List.of(
+                                                    new ModelMessage.ToolCall(
+                                                            "call-9", "count", "{}")),
+                                            null),
+                                    "tool_calls"),
                         reply("完成"));
         Counter tools = new Counter();
         RecordingSink sink = new RecordingSink();
@@ -1846,7 +1804,7 @@ class AgentLoopTest {
         assertThat(sink.rounds).isEqualTo(2);
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         ModelMessage.ToolResponseMessage response =
                 (ModelMessage.ToolResponseMessage) requests.getAllValues().get(1).messages().getLast();
         assertThat(response.responses().getFirst().id()).isEqualTo("call-9");
@@ -1855,13 +1813,12 @@ class AgentLoopTest {
     @Test
     void lengthTruncatedTextReplyIsDeliveredWithAnExplicitMarker() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
-                        Mono.just(
-                                new ModelClient.Reply(
-                                        new ModelMessage.AssistantMessage(
-                                                "写到一半被截断", List.of(), null),
-                                        "LENGTH")));
+                        new ModelClient.Reply(
+                                    new ModelMessage.AssistantMessage(
+                                            "写到一半被截断", List.of(), null),
+                                    "LENGTH"));
         RecordingSink sink = new RecordingSink();
 
         AgentLoop.Result result =
@@ -1877,13 +1834,13 @@ class AgentLoopTest {
         // 部分正文照常交付，但必须显式标记截断。
         assertThat(result.text()).isEqualTo("写到一半被截断" + AgentLoop.TRUNCATED_TEXT_MARKER);
         assertThat(sink.rounds).isEqualTo(1);
-        verify(model, times(1)).stream(any(), any());
+        verify(model, times(1)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void truncationRecoveryCounterResetsAfterANormalRound() {
         AgentLoop loop = loop(6);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         truncatedToolCall("count"),
                         toolCall("count"),
@@ -1905,24 +1862,23 @@ class AgentLoopTest {
         assertThat(result.failureCode()).isEqualTo(FailureCode.AGENT_FAILURE);
         assertThat(tools.calls).isEqualTo(1);
         // 中间的正常轮已经清零计数，所以第三轮连续截断才失败。
-        verify(model, times(5)).stream(any(), any());
+        verify(model, times(5)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void unexpectedFailureCarriesRoundsAndUsageForSettlement() {
         AgentLoop loop = loop(4);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
-                        Mono.just(
-                                new ModelClient.Reply(
-                                        new ModelMessage.AssistantMessage(
-                                                "",
-                                                List.of(
-                                                        new ModelMessage.ToolCall(
-                                                                "call-1", "count", "{}")),
-                                                null),
-                                        "tool_calls",
-                                        new ModelClient.Usage(100, 20, 60, 5))))
+                        new ModelClient.Reply(
+                                    new ModelMessage.AssistantMessage(
+                                            "",
+                                            List.of(
+                                                    new ModelMessage.ToolCall(
+                                                            "call-1", "count", "{}")),
+                                            null),
+                                    "tool_calls",
+                                    new ModelClient.Usage(100, 20, 60, 5)))
                 .thenThrow(new IllegalStateException("模型不可用"));
         Counter tools = new Counter();
 
@@ -1975,7 +1931,7 @@ class AgentLoopTest {
     @Test
     void truncatedToolCallIsDiscardedAndGuidedRetrySucceeds() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(truncatedToolCall("count"), reply("拆小后完成"));
         Counter tools = new Counter();
 
@@ -1992,7 +1948,7 @@ class AgentLoopTest {
         assertThat(tools.calls).isZero();
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         List<ModelMessage> retry = requests.getAllValues().get(1).messages();
         assertThat(retry).noneMatch(ModelMessage.AssistantMessage.class::isInstance);
         assertThat(retry)
@@ -2009,7 +1965,7 @@ class AgentLoopTest {
     @Test
     void twoConsecutiveTruncatedToolCallsStillRecoverOnSecondRetry() {
         AgentLoop loop = loop(5);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         truncatedToolCall("count"),
                         truncatedToolCall("count"),
@@ -2028,13 +1984,13 @@ class AgentLoopTest {
         assertThat(result.text()).isEqualTo("第二次重试成功");
         assertThat(result.rounds()).isEqualTo(3);
         assertThat(tools.calls).isZero();
-        verify(model, times(3)).stream(any(), any());
+        verify(model, times(3)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void truncationRecoveryStopsAfterConfiguredRetries() {
         AgentLoop loop = loop(5);
-        when(model.stream(any(), any())).thenReturn(truncatedToolCall("count"));
+        when(model.streamAttempt(any(), any(), any())).thenReturn(truncatedToolCall("count"));
         Counter tools = new Counter();
 
         AgentLoop.Result result =
@@ -2052,7 +2008,7 @@ class AgentLoopTest {
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
         // 第一次是原始回复，之后最多两次引导重试。
-        verify(model, times(3)).stream(requests.capture(), any());
+        verify(model, times(3)).streamAttempt(requests.capture(), any(), any());
         assertThat(requests.getAllValues().get(2).messages())
                 .filteredOn(
                         message ->
@@ -2064,8 +2020,8 @@ class AgentLoopTest {
     @Test
     void retriesRateLimitedModelCallOnceWhenNoTextWasEmitted() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
-                .thenReturn(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+        when(model.streamAttempt(any(), any(), any()))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
                 .thenReturn(reply("重试成功"));
         RecordingSink sink = new RecordingSink();
 
@@ -2083,15 +2039,16 @@ class AgentLoopTest {
         assertThat(result.failureCode()).isNull();
         assertThat(result.rounds()).isEqualTo(1);
         assertThat(sink.rounds).isEqualTo(1);
-        verify(model, times(2)).stream(any(), any());
+        verify(model, times(2)).streamAttempt(any(), any(), any());
     }
 
     @Test
-    void retriesOnlyOnceAndKeepsTheSecondFailureCode() {
+    void stopsAtRetryLimitAndKeepsTheLastFailureCode() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
-                .thenReturn(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
-                .thenReturn(upstreamFailure(FailureCode.UPSTREAM_SERVER_ERROR));
+        when(model.streamAttempt(any(), any(), any()))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_SERVER_ERROR));
 
         AgentLoop.Result result =
                 loop.run(
@@ -2103,22 +2060,18 @@ class AgentLoopTest {
         assertThat(result.success()).isFalse();
         assertThat(result.text()).isEqualTo("模型服务暂时不可用，请稍后重试");
         assertThat(result.failureCode()).isEqualTo(FailureCode.UPSTREAM_SERVER_ERROR);
-        verify(model, times(2)).stream(any(), any());
+        verify(model, times(3)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void doesNotRetryUpstreamFailureAfterTextWasEmitted() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     Consumer<String> delta = invocation.getArgument(1);
-                    return Mono.<ModelClient.Reply>create(sink -> {
-                        delta.accept("部分正文");
-                        sink.error(
-                                new ModelFailureException(
-                                        FailureCode.UPSTREAM_SERVER_ERROR,
-                                        new IllegalStateException("503")));
-                    });
+                    delta.accept("部分正文");
+                    throw new ModelFailureException(
+                            FailureCode.UPSTREAM_SERVER_ERROR, new IllegalStateException("503"));
                 })
                 .thenReturn(reply("不应重试"));
         RecordingSink sink = new RecordingSink();
@@ -2135,18 +2088,18 @@ class AgentLoopTest {
         assertThat(result.success()).isFalse();
         assertThat(result.failureCode()).isEqualTo(FailureCode.UPSTREAM_SERVER_ERROR);
         assertThat(sink.deltas).containsExactly("部分正文");
-        verify(model, times(1)).stream(any(), any());
+        verify(model, times(1)).streamAttempt(any(), any(), any());
     }
 
-    private static Mono<ModelClient.Reply> upstreamFailure(FailureCode code) {
-        return Mono.error(new ModelFailureException(code, new IllegalStateException(code.name())));
+    private static ModelFailureException upstreamFailure(FailureCode code) {
+        return new ModelFailureException(code, new IllegalStateException(code.name()));
     }
 
     @Test
     void cancellationDuringStreamStopsForwardingLaterChunks() {
         AgentLoop loop = loop(3);
         AtomicBoolean cancelled = new AtomicBoolean();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             Consumer<String> delta = invocation.getArgument(1);
@@ -2173,15 +2126,22 @@ class AgentLoopTest {
     }
 
     @Test
-    void cancellationUnsubscribesEvenWhenModelSendsNoChunks() throws Exception {
+    void cancellationStopsStreamEvenWhenModelSendsNoChunks() throws Exception {
         AgentLoop loop = loop(3);
         AtomicBoolean cancelled = new AtomicBoolean();
         CountDownLatch subscribed = new CountDownLatch(1);
         CountDownLatch upstreamCancelled = new CountDownLatch(1);
-        when(model.stream(any(), any()))
-                .thenReturn(Mono.<ModelClient.Reply>never()
-                        .doOnRequest(ignored -> subscribed.countDown())
-                        .doOnCancel(upstreamCancelled::countDown));
+        when(model.streamAttempt(any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    ModelStream stream = invocation.getArgument(2);
+                    subscribed.countDown();
+                    try {
+                        return stream.await(new CompletableFuture<ModelClient.Reply>());
+                    } catch (CancellationException cancelledStream) {
+                        upstreamCancelled.countDown();
+                        throw cancelledStream;
+                    }
+                });
 
         try (var executor = Executors.newSingleThreadExecutor()) {
             var running = executor.submit(() -> loop.run(
@@ -2202,16 +2162,20 @@ class AgentLoopTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @Timeout(5)
-    void modelTimeoutUnsubscribesAndDoesNotExecuteTools(boolean receivedText) {
+    void modelTimeoutStopsStreamAndDoesNotExecuteTools(boolean receivedText) {
         AgentLoop loop = loop(3, Duration.ofMillis(500));
         AtomicBoolean upstreamCancelled = new AtomicBoolean();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     Consumer<String> delta = invocation.getArgument(1);
-                    return Mono.<ModelClient.Reply>create(sink -> {
-                        sink.onCancel(() -> upstreamCancelled.set(true));
-                        if (receivedText) delta.accept("部分正文");
-                    });
+                    ModelStream stream = invocation.getArgument(2);
+                    if (receivedText) delta.accept("部分正文");
+                    try {
+                        return stream.await(new CompletableFuture<ModelClient.Reply>());
+                    } catch (ModelFailureException timeout) {
+                        upstreamCancelled.set(true);
+                        throw timeout;
+                    }
                 });
         Counter tools = new Counter();
 
@@ -2226,23 +2190,22 @@ class AgentLoopTest {
         assertThat(upstreamCancelled).isTrue();
         assertThat(tools.calls).isZero();
         // 有正文时不再重试；无正文时整轮只重试一次。
-        verify(model, times(receivedText ? 1 : 2)).stream(any(), any());
+        verify(model, times(receivedText ? 1 : 2)).streamAttempt(any(), any(), any());
     }
 
     @Test
     void keepsReasoningContentForTheNextRound() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
-                        Mono.just(
-                                new ModelClient.Reply(
-                                        new ModelMessage.AssistantMessage(
-                                                "",
-                                                List.of(
-                                                        new ModelMessage.ToolCall(
-                                                                "call-1", "count", "{}")),
-                                                "思考"),
-                                        "tool_calls")),
+                        new ModelClient.Reply(
+                                    new ModelMessage.AssistantMessage(
+                                            "",
+                                            List.of(
+                                                    new ModelMessage.ToolCall(
+                                                            "call-1", "count", "{}")),
+                                            "思考"),
+                                    "tool_calls"),
                         reply("完成"));
         RecordingSink sink = new RecordingSink();
 
@@ -2260,7 +2223,7 @@ class AgentLoopTest {
         assertThat(sink.deltas).doesNotContain("思", "考");
         ArgumentCaptor<ModelClient.Request> requests =
                 ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(model, times(2)).stream(requests.capture(), any());
+        verify(model, times(2)).streamAttempt(requests.capture(), any(), any());
         ModelMessage.AssistantMessage assistant =
                 requests.getAllValues().get(1).messages().stream()
                         .filter(ModelMessage.AssistantMessage.class::isInstance)
@@ -2283,12 +2246,11 @@ class AgentLoopTest {
                 .orElseThrow(() -> new AssertionError("需要工具结果 " + callId));
     }
 
-    private Mono<ModelClient.Reply> toolCallWithReasoning(String id, String name, String reasoning) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(
-                                "", List.of(new ModelMessage.ToolCall(id, name, "{}")), reasoning),
-                        "tool_calls"));
+    private ModelClient.Reply toolCallWithReasoning(String id, String name, String reasoning) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(
+                            "", List.of(new ModelMessage.ToolCall(id, name, "{}")), reasoning),
+                    "tool_calls");
     }
 
     private static String text(ModelMessage message) {
@@ -2328,17 +2290,16 @@ class AgentLoopTest {
         }
     }
 
-    private Mono<ModelClient.Reply> reply(String text) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(text, List.of(), null), null));
+    private ModelClient.Reply reply(String text) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(text, List.of(), null), null);
     }
 
     @Test
     void cancellationWhileWaitingForModelPreventsToolExecution() {
         AgentLoop loop = loop(3);
         AtomicBoolean cancelled = new AtomicBoolean();
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
                     cancelled.set(true);
                     return toolCall("count");
@@ -2353,13 +2314,13 @@ class AgentLoopTest {
                         cancelled::get);
         assertThat(result.success()).isFalse();
         assertThat(tools.calls).isZero();
-        verify(model).stream(any(), any());
+        verify(model).streamAttempt(any(), any(), any());
     }
 
     @Test
     void cancellationBetweenToolsStopsTheRemainingBatch() {
         AgentLoop loop = loop(3);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenReturn(
                         toolCalls(
                                 new ModelMessage.ToolCall("call-1", "count", "{}"),
@@ -2374,36 +2335,34 @@ class AgentLoopTest {
                         () -> tools.calls > 0);
         assertThat(result.success()).isFalse();
         assertThat(tools.calls).isEqualTo(1);
-        verify(model).stream(any(), any());
+        verify(model).streamAttempt(any(), any(), any());
     }
 
     @Test
     void accumulatesUsageTtftAndToolMetricsAcrossRounds() {
         AgentLoop loop = loop(4);
-        when(model.stream(any(), any()))
+        when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(
                         invocation ->
-                                Mono.just(
-                                        new ModelClient.Reply(
-                                                new ModelMessage.AssistantMessage(
-                                                        "",
-                                                        List.of(
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-1", "count", "{}"),
-                                                                new ModelMessage.ToolCall(
-                                                                        "call-2", "missing_tool", "{}")),
-                                                        null),
-                                                "tool_calls",
-                                                new ModelClient.Usage(100, 20, 60, 5))))
+                                new ModelClient.Reply(
+                                            new ModelMessage.AssistantMessage(
+                                                    "",
+                                                    List.of(
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-1", "count", "{}"),
+                                                            new ModelMessage.ToolCall(
+                                                                    "call-2", "missing_tool", "{}")),
+                                                    null),
+                                            "tool_calls",
+                                            new ModelClient.Usage(100, 20, 60, 5)))
                 .thenAnswer(
                         invocation -> {
                             Consumer<String> delta = invocation.getArgument(1);
                             delta.accept("完成");
-                            return Mono.just(
-                                    new ModelClient.Reply(
-                                            new ModelMessage.AssistantMessage("完成", List.of(), null),
-                                            "stop",
-                                            new ModelClient.Usage(140, 30, 100, 0)));
+                            return new ModelClient.Reply(
+                                        new ModelMessage.AssistantMessage("完成", List.of(), null),
+                                        "stop",
+                                        new ModelClient.Usage(140, 30, 100, 0));
                         });
         Counter tools = new Counter();
 
@@ -2427,28 +2386,26 @@ class AgentLoopTest {
         assertThat(result.metrics().failedToolCalls()).isEqualTo(1);
     }
 
-    private Mono<ModelClient.Reply> truncatedToolCall(String name) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage(
-                                "",
-                                List.of(new ModelMessage.ToolCall("call-1", name, "{\"arg\":")),
-                                null),
-                        "length"));
+    private ModelClient.Reply truncatedToolCall(String name) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage(
+                            "",
+                            List.of(new ModelMessage.ToolCall("call-1", name, "{\"arg\":")),
+                            null),
+                    "length");
     }
 
-    private Mono<ModelClient.Reply> toolCall(String name) {
+    private ModelClient.Reply toolCall(String name) {
         return toolCall(name, "{}");
     }
 
-    private Mono<ModelClient.Reply> toolCall(String name, String arguments) {
+    private ModelClient.Reply toolCall(String name, String arguments) {
         return toolCalls(new ModelMessage.ToolCall("call-1", name, arguments));
     }
 
-    private Mono<ModelClient.Reply> toolCalls(ModelMessage.ToolCall... calls) {
-        return Mono.just(
-                new ModelClient.Reply(
-                        new ModelMessage.AssistantMessage("", List.of(calls), null), null));
+    private ModelClient.Reply toolCalls(ModelMessage.ToolCall... calls) {
+        return new ModelClient.Reply(
+                    new ModelMessage.AssistantMessage("", List.of(calls), null), null);
     }
 
     private static List<ToolCallback> callbacks(Object... tools) {

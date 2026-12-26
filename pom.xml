@@ -99,11 +99,6 @@
                 </exclusion>
             </exclusions>
         </dependency>
-        <!-- 模型流式结果直接以 Reactor 序列返回。 -->
-        <dependency>
-            <groupId>io.projectreactor</groupId>
-            <artifactId>reactor-core</artifactId>
-        </dependency>
         <dependency>
             <groupId>io.modelcontextprotocol.sdk</groupId>
             <artifactId>mcp</artifactId>
