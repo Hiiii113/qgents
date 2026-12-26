@@ -12,6 +12,10 @@ import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.junit.jupiter.api.Assumptions;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 使用独立临时 MySQL 库测试真实 Mapper，关闭时删除该库。 */
 public final class IsolatedMysql implements AutoCloseable {
@@ -21,6 +25,7 @@ public final class IsolatedMysql implements AutoCloseable {
     private final String username;
     private final String password;
     private final SqlSession session;
+    private final MysqlDataSource dataSource;
 
     public IsolatedMysql(Class<?>... mappers) throws Exception {
         password = System.getenv("QGENTS_TEST_MYSQL_PASSWORD");
@@ -42,13 +47,24 @@ public final class IsolatedMysql implements AutoCloseable {
              var statement = connection.createStatement()) {
             statement.execute(Files.readString(Path.of("src/main/resources/db/qgents_schema.sql")));
         }
-        var dataSource = new MysqlDataSource();
+        dataSource = new MysqlDataSource();
         dataSource.setURL(url);
         dataSource.setUser(username);
         dataSource.setPassword(password);
         var configuration = MapperTestSupport.configuration(mappers);
         configuration.setEnvironment(new Environment("isolated-test", new JdbcTransactionFactory(), dataSource));
         session = new MybatisSqlSessionFactoryBuilder().build(configuration).openSession(true);
+    }
+
+    public SqlSessionTemplate transactionalSession(Class<?>... mappers) {
+        var configuration = MapperTestSupport.configuration(mappers);
+        configuration.setEnvironment(
+            new Environment("isolated-spring-test", new SpringManagedTransactionFactory(), dataSource));
+        return new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(configuration));
+    }
+
+    public TransactionTemplate transactions() {
+        return new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
     public void seedPlanMembers() throws java.sql.SQLException {
