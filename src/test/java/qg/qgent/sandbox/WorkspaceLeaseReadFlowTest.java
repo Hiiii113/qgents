@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -62,11 +63,16 @@ class WorkspaceLeaseReadFlowTest {
         workspace.setId(WORKSPACE_ID);
         workspace.setProjectId(PROJECT_ID);
         when(workspaceMapper.selectById(WORKSPACE_ID)).thenReturn(workspace);
+        var executions = mock(CommandExecutionService.class);
+        doAnswer(invocation -> {
+            sandboxes.destroy(invocation.getArgument(0));
+            return null;
+        }).when(executions).destroySandbox(any());
         sessions =
             new SandboxSessionManager(
                 sandboxes,
                 directories,
-                mock(CommandExecutionService.class),
+                executions,
                 new SandboxProperties(),
                 workspaceMapper);
         WorkspacePathResolver paths = new WorkspacePathResolver(directories);

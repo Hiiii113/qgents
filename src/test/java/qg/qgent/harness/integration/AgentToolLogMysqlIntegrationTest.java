@@ -72,9 +72,9 @@ import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.model.ModelClient;
-import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.model.ModelMessage.AssistantMessage;
 import qg.qgent.harness.model.ModelMessage.ToolCall;
+import qg.qgent.harness.model.ModelMessage;
 import qg.qgent.harness.runtime.AgentChatService;
 import qg.qgent.harness.runtime.AgentLoop;
 import qg.qgent.harness.runtime.AgentStreamService;
@@ -99,11 +99,10 @@ import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionMapper;
 import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
+import qg.qgent.sandbox.metrics.SandboxMetrics;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
 import qg.qgent.sandbox.runtime.SandboxAllocation;
@@ -179,9 +178,7 @@ class AgentToolLogMysqlIntegrationTest {
         configuration.setDefaultEnumTypeHandler(EnumTypeHandler.class);
         Class<?>[] mappers = {
             AgentRunMapper.class,
-            AgentRunToolMapper.class,
-            ToolExecutionMapper.class,
-            ToolExecutionLogMapper.class
+            AgentRunToolMapper.class
         };
         for (Class<?> mapper : mappers) {
             configuration.addMapper(mapper);
@@ -234,8 +231,6 @@ class AgentToolLogMysqlIntegrationTest {
 
         AgentRunMapper runMapper = sqlSession.getMapper(AgentRunMapper.class);
         AgentRunToolMapper toolMapper = sqlSession.getMapper(AgentRunToolMapper.class);
-        ToolExecutionMapper executionMapper = sqlSession.getMapper(ToolExecutionMapper.class);
-        ToolExecutionLogMapper executionLogMapper = sqlSession.getMapper(ToolExecutionLogMapper.class);
 
         TopicService topics = mock(TopicService.class);
         TopicEntity topic = new TopicEntity();
@@ -308,12 +303,9 @@ class AgentToolLogMysqlIntegrationTest {
                         sandboxes,
                         paths,
                         new CommandRunTool(commandExecutor),
-                        executionMapper,
-                        executionLogMapper,
-                        json,
                         sandboxProps,
                         sandboxPool,
-                        Clock.systemUTC());
+                        SandboxMetrics.noop());
 
         WorkspaceMapper workspaceMapper = mock(WorkspaceMapper.class);
         WorkspaceEntity ws = new WorkspaceEntity();
@@ -726,7 +718,7 @@ class AgentToolLogMysqlIntegrationTest {
         assertThat(longVal(modelTool.get("model-alpha:read_file"), "subagent_calls")).isEqualTo(1L);
         assertThat(longVal(modelTool.get("model-alpha:read_file"), "total_calls")).isEqualTo(3L);
 
-        // Query 4: 命令工具关联 tool_executions，同一运行中的多个命令精确对应
+        // Query 4: 按工具调用 ID 区分同一运行中的多个命令
         Map<String, Map<String, Object>> commandsByCall = indexBy(runQuery(queries.get(3)), "tool_call_id");
         assertThat(commandsByCall).containsKeys(
                 "beta-cmd-nonzero", "beta-cmd-startfail", "beta-cmd-timeout", "beta-cmd-cancel");
@@ -735,29 +727,21 @@ class AgentToolLogMysqlIntegrationTest {
         assertThat(nonZeroRow.get("run_id")).isEqualTo(betaOutcome.runId());
         assertThat(nonZeroRow.get("tool_state")).isEqualTo("ok");
         assertThat(nonZeroRow.get("tool_error_code")).isNull();
-        assertThat(nonZeroRow.get("execution_status")).isEqualTo("SUCCEEDED");
-        assertThat(nonZeroRow.get("exit_code")).isEqualTo(5);
 
         Map<String, Object> startFailRow = commandsByCall.get("beta-cmd-startfail");
         assertThat(startFailRow.get("run_id")).isEqualTo(betaOutcome.runId());
         assertThat(startFailRow.get("tool_state")).isEqualTo("failed");
         assertThat(startFailRow.get("tool_error_code")).isEqualTo("DOCKER_EXEC_FAILED");
-        assertThat(startFailRow.get("execution_status")).isEqualTo("FAILED");
-        assertThat(startFailRow.get("exit_code")).isNull();
 
         Map<String, Object> timeoutRow = commandsByCall.get("beta-cmd-timeout");
         assertThat(timeoutRow.get("run_id")).isEqualTo(betaOutcome.runId());
         assertThat(timeoutRow.get("tool_state")).isEqualTo("failed");
         assertThat(timeoutRow.get("tool_error_code")).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
-        assertThat(timeoutRow.get("execution_status")).isEqualTo("TIMED_OUT");
-        assertThat(timeoutRow.get("exit_code")).isNull();
 
         Map<String, Object> cancelledRow = commandsByCall.get("beta-cmd-cancel");
         assertThat(cancelledRow.get("run_id")).isEqualTo(cancelOutcome.runId());
         assertThat(cancelledRow.get("tool_state")).isEqualTo("cancelled");
         assertThat(cancelledRow.get("tool_error_code")).isNull();
-        assertThat(cancelledRow.get("execution_status")).isEqualTo("CANCELLED");
-        assertThat(cancelledRow.get("exit_code")).isNull();
 
         // Query 5: 单次调用明细（验证 interrupted/running 耗时为 NULL，已完成调用耗时非空且 >= 0）
         Map<String, Map<String, Object>> details = indexBy(runQuery(queries.get(4)), "tool_call_id");

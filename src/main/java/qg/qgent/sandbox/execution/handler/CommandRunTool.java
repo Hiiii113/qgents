@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import qg.qgent.sandbox.execution.output.CommandOutput;
+import qg.qgent.sandbox.execution.output.CommandOutputWindow;
 import qg.qgent.sandbox.execution.output.CommandTail;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
@@ -12,9 +13,9 @@ import qg.qgent.sandbox.runtime.SandboxAllocation;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 在沙箱容器内执行参数数组；普通命令保存完整输出，带凭证命令只保存有界脱敏输出。
@@ -28,29 +29,7 @@ public class CommandRunTool {
     /**
      * 命令进程退出码、两个输出流的尾部窗口，以及截断后在沙箱 /tmp 中的完整日志状态。
      */
-    public record Outcome(
-        int exitCode,
-        CommandTail stdout,
-        CommandTail stderr,
-        String fullLogPath,
-        boolean fullLogSaveFailed) {
-
-        /**
-         * 持久化与返回给模型的结果形状；不包含临时环境变量或宿主机路径。
-         */
-        public Map<String, Object> toMap() {
-            Map<String, Object> value = new LinkedHashMap<>();
-            value.put("stdout", stdout.toMap());
-            value.put("stderr", stderr.toMap());
-            value.put("outputAvailable", true);
-            if (fullLogPath != null) {
-                value.put("fullLogPath", fullLogPath);
-            }
-            if (fullLogSaveFailed) {
-                value.put("fullLogSaveFailed", true);
-            }
-            return value;
-        }
+    public record Outcome(int exitCode, CommandOutputWindow output) {
     }
 
     /**
@@ -63,13 +42,9 @@ public class CommandRunTool {
         List<String> command,
         Duration timeout,
         Map<String, String> environment,
-        Long executionId)
+        UUID executionId)
         throws InterruptedException {
-        if (command == null || command.isEmpty()) {
-            throw new IllegalArgumentException("Command must not be empty");
-        }
         String workingDirectory = directory == null || directory.isBlank() ? "." : directory;
-        Map<String, String> credentials = environment == null ? Map.of() : environment;
         try {
             Path root = localWorkspace.toRealPath();
             Path target = root.resolve(workingDirectory).normalize().toRealPath();
@@ -81,27 +56,29 @@ public class CommandRunTool {
                     + (target.equals(root)
                     ? ""
                     : "/" + root.relativize(target).toString().replace('\\', '/'));
-            Path output = CommandOutput.directory(root, executionId);
+            Path output = CommandOutput.directory(localWorkspace, executionId);
             CommandExecutionResult result;
-            if (credentials.isEmpty()) {
+            if (environment.isEmpty()) {
                 result =
-                    executor.execute(sandbox, cwd, command, timeout, credentials, output);
+                    executor.execute(sandbox, cwd, command, timeout, environment, output);
             } else {
-                result = executor.execute(sandbox, cwd, command, timeout, credentials);
-                CommandOutput.save(output, result, credentials);
+                result = executor.execute(sandbox, cwd, command, timeout, environment);
+                CommandOutput.save(output, result, environment);
             }
-            return outcome(sandbox, executionId, output, result.getExitCode(), credentials, credentials.isEmpty());
+            return new Outcome(result.getExitCode(),
+                output(sandbox, executionId, localWorkspace, environment, environment.isEmpty()));
         } catch (java.io.IOException exception) {
             throw new IllegalArgumentException("Working directory does not exist", exception);
         }
     }
 
-    public Outcome outcome(
-        SandboxAllocation sandbox, Long executionId, Path output, int exitCode,
-        Map<String, String> credentials, boolean stageLog) {
+    public CommandOutputWindow output(
+        SandboxAllocation sandbox, UUID executionId, Path workspace,
+        Map<String, String> environment, boolean stageLog) {
+        Path output = CommandOutput.directory(workspace, executionId);
         CommandOutput.CombinedTail combined = CommandOutput.tail(output);
-        CommandTail stdout = redact(combined.stdout(), credentials);
-        CommandTail stderr = redact(combined.stderr(), credentials);
+        CommandTail stdout = redact(combined.stdout(), environment);
+        CommandTail stderr = redact(combined.stderr(), environment);
         String fullLogPath = null;
         boolean fullLogSaveFailed = false;
         if (stageLog && combined.truncated()) {
@@ -118,8 +95,7 @@ public class CommandRunTool {
                 fullLogSaveFailed = true;
             }
         }
-        return new Outcome(
-            exitCode, stdout, stderr, fullLogPath, fullLogSaveFailed);
+        return new CommandOutputWindow(stdout, stderr, fullLogPath, fullLogSaveFailed);
     }
 
     /**

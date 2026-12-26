@@ -111,7 +111,7 @@ class SandboxSessionManagerTest {
 
         sessions.release(workspaceId, runId);
 
-        verify(sandboxes).destroy(sandbox.getId());
+        verify(executions).destroySandbox(sandbox.getId());
         Long otherRunId = TestIds.next();
         sessions.acquireLease(otherRunId, projectId, workspaceId);
     }
@@ -159,10 +159,11 @@ class SandboxSessionManagerTest {
                 invocation -> {
                     waitingForCommands.countDown();
                     assertThat(releaseCommands.await(5, TimeUnit.SECONDS)).isTrue();
+                    sandboxes.destroy(sandbox.getId());
                     return null;
                 })
             .when(executions)
-            .stopAndAwaitBySandbox(sandbox.getId());
+            .destroySandbox(sandbox.getId());
 
         try (var executor = Executors.newSingleThreadExecutor()) {
             var release = executor.submit(() -> sessions.release(workspaceId, runId));
@@ -189,7 +190,7 @@ class SandboxSessionManagerTest {
         sessions.release(workspaceId, TestIds.next());
 
         assertThat(sessions.require(workspaceId).agentRunId()).isEqualTo(runId);
-        verify(sandboxes, never()).destroy(any());
+        verify(executions, never()).destroySandbox(any());
     }
 
     @Test

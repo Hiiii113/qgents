@@ -271,8 +271,6 @@ class ToolCallExecutorTest {
                             input -> {
                                 assertThat(SandboxExecutionContext.currentAgentRunId())
                                         .isEqualTo(runId);
-                                assertThat(SandboxExecutionContext.currentToolCallId())
-                                        .isEqualTo(input);
                                 assertThat(MDC.get("requestId")).isEqualTo("parallel-request");
                                 return input;
                             });
@@ -286,7 +284,6 @@ class ToolCallExecutorTest {
                     .extracting(r -> r.responseData())
                     .containsExactly("0", "1");
             assertThat(SandboxExecutionContext.currentAgentRunId()).isNull();
-            assertThat(SandboxExecutionContext.currentToolCallId()).isNull();
             assertThat(MDC.get("requestId")).isEqualTo("parallel-request");
         } finally {
             if (previous == null) MDC.clear();

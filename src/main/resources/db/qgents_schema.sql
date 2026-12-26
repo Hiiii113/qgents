@@ -399,7 +399,7 @@ CREATE TABLE IF NOT EXISTS
 -- ALTER TABLE topics
 --     ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'TOPIC' COMMENT '会话类型枚举：TOPIC 话题 / DIRECT 私聊' AFTER default_topic,
 --     ADD CONSTRAINT chk_chat_kind CHECK (kind IN ('TOPIC', 'DIRECT'));
--- -- 日常工具调用日志：补充可聚合的稳定错误码、状态约束与查询索引，命令执行补充 tool_call_id 关联：
+-- -- 日常工具调用日志：补充可聚合的稳定错误码、状态约束与查询索引：
 -- ALTER TABLE agent_run_tools
 --     ADD COLUMN error_code VARCHAR(64) NULL COMMENT '稳定错误码；取自结构化结果或异常映射，不受输出截断影响' AFTER state,
 --     ADD KEY idx_agent_run_tool_started_tool (started_at, tool),
@@ -407,9 +407,6 @@ CREATE TABLE IF NOT EXISTS
 --     ADD CONSTRAINT chk_agent_run_tool_state CHECK (
 --         state IN ('running', 'ok', 'failed', 'done', 'cancelled', 'interrupted')
 --     );
--- ALTER TABLE tool_executions
---     ADD COLUMN tool_call_id VARCHAR(128) NULL COMMENT '所属工具调用 ID，与 agent_run_tools(run_id, tool_call_id) 对应' AFTER agent_run_id,
---     ADD KEY idx_tool_execution_run_call (agent_run_id, tool_call_id);
 
 -- 全新整库初始化时上方 users 建表已含该列，此处仅服务已存在的库；已存在该列的库自动跳过。
 CREATE TABLE IF NOT EXISTS
@@ -459,43 +456,3 @@ CREATE TABLE IF NOT EXISTS project_repositories (
     CONSTRAINT fk_import_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_import_installation FOREIGN KEY (installation_id) REFERENCES github_installations(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目显式导入的 GitHub 仓库';
-
-CREATE TABLE IF NOT EXISTS tool_executions (
-    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '执行编号',
-    owner_instance_id VARCHAR(128) NOT NULL COMMENT '实际运行该执行的应用实例编号',
-    sandbox_id CHAR(36) NOT NULL COMMENT '沙箱编号',
-    agent_run_id BIGINT NULL COMMENT '实际调用的 AgentRun 编号',
-    tool_call_id VARCHAR(128) NULL COMMENT '所属工具调用 ID，与 agent_run_tools(run_id, tool_call_id) 对应',
-    workspace_id BIGINT NULL COMMENT '实际使用的 Workspace 编号',
-    tool_name VARCHAR(64) NOT NULL COMMENT '服务端注册的工具名称',
-    arguments_json JSON NOT NULL COMMENT '工具结构化参数',
-    status VARCHAR(24) NOT NULL COMMENT '执行状态',
-    exit_code INT NULL COMMENT '进程类工具退出码',
-    result_json JSON NULL COMMENT '结构化工具结果',
-    failure_code VARCHAR(64) NULL COMMENT '稳定失败码',
-    failure_reason VARCHAR(1024) NULL COMMENT '失败原因',
-    created_at DATETIME(6) NOT NULL COMMENT '创建时间（UTC）',
-    started_at DATETIME(6) NULL COMMENT '开始时间（UTC）',
-    finished_at DATETIME(6) NULL COMMENT '结束时间（UTC）',
-    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-    CONSTRAINT chk_tool_execution_status CHECK (
-        status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'INTERRUPTED')
-    ),
-    KEY idx_tool_execution_sandbox (sandbox_id, owner_instance_id, created_at),
-    KEY idx_tool_execution_run (agent_run_id, created_at),
-    KEY idx_tool_execution_run_call (agent_run_id, tool_call_id),
-    KEY idx_tool_execution_workspace (workspace_id, created_at),
-    KEY idx_tool_execution_status (status, updated_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='沙箱工具执行记录';
-
-CREATE TABLE IF NOT EXISTS tool_execution_logs (
-    execution_id BIGINT NOT NULL COMMENT '工具执行编号',
-    sequence_no BIGINT NOT NULL COMMENT '执行内递增序号',
-    stream VARCHAR(16) NOT NULL COMMENT '日志流类型',
-    content TEXT NOT NULL COMMENT '经过长度限制的日志内容',
-    created_at DATETIME(6) NOT NULL COMMENT '创建时间（UTC）',
-    CONSTRAINT chk_tool_execution_log_stream CHECK (stream IN ('SYSTEM', 'STDOUT', 'STDERR')),
-    PRIMARY KEY (execution_id, sequence_no),
-    CONSTRAINT fk_tool_execution_log_execution FOREIGN KEY (execution_id)
-        REFERENCES tool_executions(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='沙箱工具执行日志';

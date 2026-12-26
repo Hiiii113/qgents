@@ -94,7 +94,7 @@ WHERE t.started_at >= UTC_TIMESTAMP(6) - INTERVAL 7 DAY
 GROUP BY COALESCE(r.model_name, 'UNKNOWN'), t.tool
 ORDER BY t.tool ASC, model_name ASC;
 
--- 4. 命令工具明细：关联 tool_executions 区分工具状态、启动失败/超时与正常非零退出码（近 7 天）
+-- 4. 命令工具明细：查询命令工具状态和错误码（近 7 天）
 SELECT
     t.run_id,
     r.parent_run_id,
@@ -103,18 +103,11 @@ SELECT
     t.tool_call_id,
     t.state AS tool_state,
     t.error_code AS tool_error_code,
-    e.id AS execution_id,
-    e.status AS execution_status,
-    e.exit_code,
-    e.failure_code AS execution_failure_code,
     ROUND(TIMESTAMPDIFF(MICROSECOND, t.started_at, t.finished_at) / 1000.0, 2) AS duration_ms,
     t.started_at,
     t.finished_at
 FROM agent_run_tools t
 INNER JOIN agent_runs r ON r.id = t.run_id
-LEFT JOIN tool_executions e
-    ON e.agent_run_id = t.run_id
-   AND e.tool_call_id = t.tool_call_id
 WHERE t.tool = 'run_command'
   AND t.started_at >= UTC_TIMESTAMP(6) - INTERVAL 7 DAY
 ORDER BY t.started_at DESC, t.id DESC;

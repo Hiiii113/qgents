@@ -18,6 +18,7 @@ import java.io.OutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
@@ -86,7 +87,7 @@ public class DockerCommandExecutor implements CommandExecutor {
     }
 
     @Override
-    public String stageFullLog(SandboxAllocation sandbox, Long executionId, Path outputDirectory) {
+    public String stageFullLog(SandboxAllocation sandbox, UUID executionId, Path outputDirectory) {
         if (sandbox == null || sandbox.getRuntimeHandle() == null) {
             throw new IllegalStateException("Sandbox container handle is missing");
         }

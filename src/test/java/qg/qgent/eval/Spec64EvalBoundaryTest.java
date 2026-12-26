@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -70,7 +71,7 @@ import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.project.service.ProjectAccessService;
-import qg.qgent.sandbox.execution.entity.ExecutionStatus;
+import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
@@ -78,14 +79,15 @@ import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.execution.output.CommandOutput;
-import qg.qgent.sandbox.execution.service.CommandExecution;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
+import qg.qgent.sandbox.metrics.SandboxMetrics;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
 import qg.qgent.sandbox.runtime.SandboxAllocation;
 import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
+import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
@@ -117,9 +119,13 @@ class Spec64EvalBoundaryTest {
 
     private final ExecutorService childExecutor = Executors.newFixedThreadPool(2);
 
+    private final ExecutorService sandboxWorkers = Executors.newSingleThreadExecutor();
+
     @AfterEach
-    void tearDown() {
+    void tearDown() throws InterruptedException {
         childExecutor.shutdownNow();
+        sandboxWorkers.shutdownNow();
+        assertThat(sandboxWorkers.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -433,7 +439,7 @@ class Spec64EvalBoundaryTest {
             }
 
             @Override
-            public String stageFullLog(SandboxAllocation sandbox, Long executionId, Path outputDirectory) {
+            public String stageFullLog(SandboxAllocation sandbox, UUID executionId, Path outputDirectory) {
                 try {
                     String fileName = "qgents-cmd-" + executionId + ".log";
                     String combined = Files.readString(outputDirectory.resolve("stdout"), StandardCharsets.UTF_8);
@@ -851,48 +857,19 @@ class Spec64EvalBoundaryTest {
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {
-                CommandRunTool runTool = new CommandRunTool(commandExecutor);
-                CommandExecutionService execService = mock(CommandExecutionService.class);
-                AtomicLong execSeq = new AtomicLong(500L);
-                Map<Long, CommandExecution> execStore = new ConcurrentHashMap<>();
-                when(execService.start(any(), any(), any(), anyLong(), any(), any(), any(), any()))
-                    .thenAnswer(inv -> {
-                        long execId = execSeq.incrementAndGet();
-                        Long wsId = inv.getArgument(3);
-                        String dir = inv.getArgument(4);
-                        @SuppressWarnings("unchecked")
-                        List<String> cmd = inv.getArgument(5);
-                        Duration timeout = inv.getArgument(6);
-                        @SuppressWarnings("unchecked")
-                        Map<String, String> envMap = inv.getArgument(7);
-                        UUID sbId = UUID.nameUUIDFromBytes(("sb-" + wsId).getBytes(StandardCharsets.UTF_8));
-                        Instant now = Instant.now();
-                        CommandRunTool.Outcome out =
-                            runTool.run(
-                                new SandboxAllocation(
-                                    sbId, 1L, "key-" + wsId, "dev-tools", "READY", "FAKE",
-                                    now, now, now.plusSeconds(300), now.plusSeconds(600), timeout, "cid-" + wsId),
-                                roots.get(wsId),
-                                dir,
-                                cmd,
-                                timeout,
-                                envMap,
-                                execId);
-                        CommandExecution ce =
-                            new CommandExecution(
-                                execId,
-                                sbId,
-                                "command.run",
-                                ExecutionStatus.SUCCEEDED,
-                                out.exitCode(),
-                                out.toMap(),
-                                null,
-                                null);
-                        execStore.put(execId, ce);
-                        return ce;
-                    });
-                when(execService.await(anyLong(), any()))
-                    .thenAnswer(inv -> execStore.get(inv.getArgument(0, Long.class)));
+                var sandboxes = mock(SandboxService.class);
+                var properties = new SandboxProperties();
+                roots.keySet().forEach(wsId -> {
+                    UUID sandboxId = UUID.nameUUIDFromBytes(("sb-" + wsId).getBytes(StandardCharsets.UTF_8));
+                    Instant now = Instant.now();
+                    when(sandboxes.findAllocation(sandboxId)).thenReturn(
+                        new SandboxAllocation(
+                            sandboxId, 1L, projectId + "/workspaces/" + wsId, "dev-tools", "READY", "FAKE",
+                            now, now, now.plusSeconds(300), now.plusSeconds(600),
+                            properties.getDefaultExecutionTimeout(), "cid-" + wsId));
+                });
+                var execService = new CommandExecutionService(sandboxes, pathResolver,
+                    new CommandRunTool(commandExecutor), properties, sandboxWorkers, SandboxMetrics.noop());
                 sandboxCommands = new SandboxCommands(sessions, execService);
             } else {
                 sandboxCommands = mock(SandboxCommands.class);

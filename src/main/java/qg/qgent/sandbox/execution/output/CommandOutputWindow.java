@@ -1,7 +1,9 @@
 package qg.qgent.sandbox.execution.output;
 
-/**
- * 一次分页读取得到的两个输出流窗口。
- */
-public record CommandOutputWindow(CommandStreamWindow stdout, CommandStreamWindow stderr) {
+/** 命令输出尾部及沙箱内完整日志的保存结果。 */
+public record CommandOutputWindow(
+    CommandTail stdout,
+    CommandTail stderr,
+    String fullLogPath,
+    boolean fullLogSaveFailed) {
 }

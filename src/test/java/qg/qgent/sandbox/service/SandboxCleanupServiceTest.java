@@ -43,6 +43,10 @@ class SandboxCleanupServiceTest {
         SandboxService sandboxes =
             new SandboxService(runtime, properties, clock, new WorkspaceOperationLock(properties));
         CommandExecutionService executions = mock(CommandExecutionService.class);
+        doAnswer(invocation -> {
+            sandboxes.destroy(invocation.getArgument(0));
+            return null;
+        }).when(executions).destroySandbox(any());
         SandboxSessionManager sessions = mock(SandboxSessionManager.class);
         SandboxCleanupService cleanup =
             new SandboxCleanupService(sandboxes, executions, sessions, Runnable::run);
@@ -52,7 +56,7 @@ class SandboxCleanupServiceTest {
 
         cleanup.cleanupExpiredSandboxes();
 
-        verify(executions).stopAndAwaitBySandbox(sandboxId);
+        verify(executions).destroySandbox(sandboxId);
         verify(sessions).forgetSandbox(sandboxId);
         assertTrue(sandboxes.find(sandboxId).isEmpty());
     }
@@ -68,11 +72,12 @@ class SandboxCleanupServiceTest {
         doAnswer(
                 invocation -> {
                     stopping.countDown();
-                    exited.await(5, TimeUnit.SECONDS);
+                    assertTrue(exited.await(5, TimeUnit.SECONDS));
+                    sandboxes.destroy(sandboxId);
                     return null;
                 })
             .when(executions)
-            .stopAndAwaitBySandbox(sandboxId);
+            .destroySandbox(sandboxId);
 
         try (var cleanupExecutor = Executors.newSingleThreadExecutor();
              var triggerExecutor = Executors.newSingleThreadExecutor()) {
@@ -88,7 +93,7 @@ class SandboxCleanupServiceTest {
             exited.countDown();
             verify(sessions, timeout(5000)).forgetSandbox(sandboxId);
             var order = inOrder(executions, sandboxes, sessions);
-            order.verify(executions).stopAndAwaitBySandbox(sandboxId);
+            order.verify(executions).destroySandbox(sandboxId);
             order.verify(sandboxes).destroy(sandboxId);
             order.verify(sessions).forgetSandbox(sandboxId);
         } finally {
@@ -114,7 +119,7 @@ class SandboxCleanupServiceTest {
 
         cleanupExecutor.runNext();
 
-        verify(sandboxes).destroy(sandboxId);
+        verify(executions).destroySandbox(sandboxId);
         verify(sessions).forgetSandbox(sandboxId);
 
         cleanup.cleanupExpiredSandboxes();

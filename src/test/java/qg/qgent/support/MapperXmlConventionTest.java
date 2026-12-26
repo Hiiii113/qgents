@@ -31,8 +31,6 @@ import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.notification.mapper.NotificationMapper;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionLogMapper;
-import qg.qgent.sandbox.execution.mapper.ToolExecutionMapper;
 import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.user.mapper.UserTopicPreferenceMapper;
 import qg.qgent.user.mapper.UserMapper;
@@ -65,8 +63,6 @@ class MapperXmlConventionTest {
         NotificationMapper.class,
         ProjectMapper.class,
         ProjectMemberMapper.class,
-        ToolExecutionLogMapper.class,
-        ToolExecutionMapper.class,
         SkillMapper.class,
         UserTopicPreferenceMapper.class,
         UserMapper.class,

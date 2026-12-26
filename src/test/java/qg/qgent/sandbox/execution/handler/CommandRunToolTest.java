@@ -18,23 +18,30 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.sandbox.execution.output.CommandOutput;
 import qg.qgent.sandbox.runtime.CommandExecutionResult;
 import qg.qgent.sandbox.runtime.CommandExecutor;
 import qg.qgent.sandbox.runtime.FakeCommandExecutor;
-import qg.qgent.support.TestIds;
 
 class CommandRunToolTest {
-    @TempDir Path root;
+    @TempDir Path temp;
+    private Path root;
+
+    @BeforeEach
+    void createWorkspace() throws Exception {
+        root = Files.createDirectory(temp.resolve("workspace"));
+    }
 
     @Test
     void selectedDirectoryOutputAndNonzeroExitAreReturnedWithTemporaryAuthentication()
         throws Exception {
         Files.createDirectory(root.resolve("selected"));
         var executor = mock(CommandExecutor.class);
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         Map<String, String> environment =
             Map.of("GIT_CONFIG_COUNT", "1", "GIT_CONFIG_VALUE_0", "very-secret-value");
         when(executor.execute(any(), anyString(), anyList(), any(), anyMap()))
@@ -53,8 +60,8 @@ class CommandRunToolTest {
                     environment,
                     executionId);
         assertThat(outcome.exitCode()).isEqualTo(17);
-        assertThat(outcome.stdout().toMap()).containsEntry("text", "101 results");
-        assertThat(outcome.stderr().toMap()).containsEntry("text", "failed [redacted]");
+        assertThat(outcome.output().stdout().text()).isEqualTo("101 results");
+        assertThat(outcome.output().stderr().text()).isEqualTo("failed [redacted]");
         Path output = CommandOutput.directory(root, executionId);
         assertThat(Files.readString(output.resolve("stderr")))
             .isEqualTo("failed [redacted]")
@@ -81,7 +88,7 @@ class CommandRunToolTest {
 
     @Test
     void nonStreamingRuntimeUsesTheSameOutputWindows() throws Exception {
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         Map<String, String> environment = Map.of();
         var outcome =
             new CommandRunTool(new FakeCommandExecutor())
@@ -97,18 +104,14 @@ class CommandRunToolTest {
         Path output = CommandOutput.directory(root, executionId);
         String stdout = Files.readString(output.resolve("stdout"));
         assertThat(stdout).contains("echo hello");
-        assertThat(CommandOutput.read(output, "stdout", 0, 16000).text()).isEqualTo(stdout);
-        assertThat(outcome.toMap()).containsEntry("outputAvailable", true);
+        assertThat(outcome.output().stdout().text()).isEqualTo(stdout);
+        assertThat(outcome.output().stdout().truncated()).isFalse();
     }
 
     @Test
-    void emptyCommandAndDefaultDirectoryAreHandled() throws Exception {
+    void defaultsToWorkspaceRoot() throws Exception {
         var tool = new CommandRunTool(new FakeCommandExecutor());
 
-        assertThatThrownBy(() ->
-                tool.run(null, root, ".", List.of(), Duration.ofSeconds(5), Map.of(), 1L))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("Command must not be empty");
         assertThat(
                 tool.run(
                         null,
@@ -116,9 +119,9 @@ class CommandRunToolTest {
                         null,
                         List.of("echo", "hi"),
                         Duration.ofSeconds(5),
-                        null,
-                        2L)
-                    .stdout()
+                        Map.of(),
+                        UUID.randomUUID())
+                    .output().stdout()
                     .text())
             .contains("echo hi");
     }
@@ -126,7 +129,7 @@ class CommandRunToolTest {
     @Test
     void truncatedNormalCommandStagesFullLogInContainerTmp() throws Exception {
         var executor = mock(CommandExecutor.class);
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         String longOutput = "EARLY_MARKER\n" + "x".repeat(60_000) + "\nTAIL_MARKER";
         when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> {
@@ -142,19 +145,16 @@ class CommandRunToolTest {
             new CommandRunTool(executor)
                 .run(null, root, ".", List.of("cat", "big.log"), Duration.ofSeconds(10), Map.of(), executionId);
 
-        assertThat(outcome.stdout().truncated()).isTrue();
-        assertThat(outcome.stdout().text()).endsWith("TAIL_MARKER").doesNotContain("EARLY_MARKER");
-        assertThat(outcome.fullLogPath()).isEqualTo(expectedPath);
-        assertThat(outcome.fullLogSaveFailed()).isFalse();
-        assertThat(outcome.toMap())
-            .containsEntry("fullLogPath", expectedPath)
-            .doesNotContainKey("fullLogSaveFailed");
+        assertThat(outcome.output().stdout().truncated()).isTrue();
+        assertThat(outcome.output().stdout().text()).endsWith("TAIL_MARKER").doesNotContain("EARLY_MARKER");
+        assertThat(outcome.output().fullLogPath()).isEqualTo(expectedPath);
+        assertThat(outcome.output().fullLogSaveFailed()).isFalse();
     }
 
     @Test
     void nonTruncatedNormalCommandDoesNotStageFullLog() throws Exception {
         var executor = mock(CommandExecutor.class);
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> {
                 Path outputDir = call.getArgument(5);
@@ -167,16 +167,16 @@ class CommandRunToolTest {
             new CommandRunTool(executor)
                 .run(null, root, ".", List.of("echo", "short"), Duration.ofSeconds(10), Map.of(), executionId);
 
-        assertThat(outcome.stdout().truncated()).isFalse();
-        assertThat(outcome.fullLogPath()).isNull();
-        assertThat(outcome.fullLogSaveFailed()).isFalse();
+        assertThat(outcome.output().stdout().truncated()).isFalse();
+        assertThat(outcome.output().fullLogPath()).isNull();
+        assertThat(outcome.output().fullLogSaveFailed()).isFalse();
         verify(executor, never()).stageFullLog(any(), any(), any());
     }
 
     @Test
     void stagingFailureRecordsFailureWithoutReturningBogusPath() throws Exception {
         var executor = mock(CommandExecutor.class);
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         when(executor.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> {
                 Path outputDir = call.getArgument(5);
@@ -192,19 +192,16 @@ class CommandRunToolTest {
                 .run(null, root, ".", List.of("cat", "big.log"), Duration.ofSeconds(10), Map.of(), executionId);
 
         assertThat(outcome.exitCode()).isZero();
-        assertThat(outcome.stdout().truncated()).isTrue();
-        assertThat(outcome.stdout().text()).endsWith("END");
-        assertThat(outcome.fullLogPath()).isNull();
-        assertThat(outcome.fullLogSaveFailed()).isTrue();
-        assertThat(outcome.toMap())
-            .doesNotContainKey("fullLogPath")
-            .containsEntry("fullLogSaveFailed", true);
+        assertThat(outcome.output().stdout().truncated()).isTrue();
+        assertThat(outcome.output().stdout().text()).endsWith("END");
+        assertThat(outcome.output().fullLogPath()).isNull();
+        assertThat(outcome.output().fullLogSaveFailed()).isTrue();
     }
 
     @Test
     void truncatedCredentialedCommandNeverStagesFullLogAndRedactsTail() throws Exception {
         var executor = mock(CommandExecutor.class);
-        Long executionId = TestIds.next();
+        UUID executionId = UUID.randomUUID();
         Map<String, String> environment = Map.of("TOKEN", "super-secret-token-12345");
         String hugeSecretLine = "prefix " + "super-secret-token-12345 ".repeat(6000) + "TAIL super-secret-token-12345";
         when(executor.execute(any(), anyString(), anyList(), any(), anyMap()))
@@ -214,10 +211,10 @@ class CommandRunToolTest {
             new CommandRunTool(executor)
                 .run(null, root, ".", List.of("git", "fetch"), Duration.ofSeconds(10), environment, executionId);
 
-        assertThat(outcome.stdout().truncated()).isTrue();
-        assertThat(outcome.stdout().text()).contains("[redacted]").doesNotContain("super-secret-token-12345");
-        assertThat(outcome.fullLogPath()).isNull();
-        assertThat(outcome.fullLogSaveFailed()).isFalse();
+        assertThat(outcome.output().stdout().truncated()).isTrue();
+        assertThat(outcome.output().stdout().text()).contains("[redacted]").doesNotContain("super-secret-token-12345");
+        assertThat(outcome.output().fullLogPath()).isNull();
+        assertThat(outcome.output().fullLogSaveFailed()).isFalse();
         verify(executor, never()).stageFullLog(any(), any(), any());
     }
 }
