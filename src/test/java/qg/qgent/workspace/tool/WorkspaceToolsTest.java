@@ -105,7 +105,7 @@ class WorkspaceToolsTest {
         assertThat(callback.description())
                 .contains("remote default branch")
                 .doesNotContain("default workspace");
-        var nested = json.readTree(callback.inputSchema()).at("/properties/repositories/items");
+        var nested = callback.inputSchema().at("/properties/repositories/items");
         assertThat(nested.at("/type").asText()).isEqualTo("object");
         assertThat(nested.at("/properties")).hasSize(3);
         assertThat(nested.at("/required"))

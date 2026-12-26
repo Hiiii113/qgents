@@ -19,7 +19,7 @@ class ToolRegistryTest {
     @Test
     void schemaMatchesLegacyShapeForEverySupportedParameterType() throws Exception {
         ToolCallback callback = callback(new Fixture(), "read_files");
-        assertThat(json.readTree(callback.inputSchema()))
+        assertThat(callback.inputSchema())
             .isEqualTo(
                 json.readTree(
                     """
@@ -51,7 +51,7 @@ class ToolRegistryTest {
     @Test
     void toolWithoutParametersKeepsEmptyPropertiesAndRequired() throws Exception {
         ToolCallback callback = callback(new Fixture(), "list_workspaces");
-        assertThat(json.readTree(callback.inputSchema()))
+        assertThat(callback.inputSchema())
             .isEqualTo(
                 json.readTree(
                     """
@@ -84,7 +84,7 @@ class ToolRegistryTest {
 
     @Test
     void recordListGeneratesNestedItemProperties() throws Exception {
-        assertThat(json.readTree(callback(new Fixture(), "prepare").inputSchema()))
+        assertThat(callback(new Fixture(), "prepare").inputSchema())
             .isEqualTo(
                 json.readTree(
                     """

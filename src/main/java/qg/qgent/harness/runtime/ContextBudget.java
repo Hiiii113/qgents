@@ -230,7 +230,7 @@ final class ContextBudget {
                 TOOL_DEFINITION_OVERHEAD_TOKENS
                     + estimateTextTokens(tool.name())
                     + estimateTextTokens(tool.description())
-                    + estimateTextTokens(tool.inputSchema());
+                    + estimateTextTokens(tool.inputSchema().toString());
         }
         return total;
     }

@@ -1,5 +1,6 @@
 package qg.qgent.harness.model;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -44,7 +45,7 @@ public interface ModelClient {
         }
     }
 
-    record ToolDefinition(String name, String description, String inputSchema) {}
+    record ToolDefinition(String name, String description, ObjectNode inputSchema) {}
 
     record Usage(
         long promptTokens, long completionTokens, long cachedTokens, long reasoningTokens) {

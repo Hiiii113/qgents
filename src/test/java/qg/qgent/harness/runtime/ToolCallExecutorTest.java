@@ -1,5 +1,7 @@
 package qg.qgent.harness.runtime;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+
 import static org.assertj.core.api.Assertions.*;
 
 import java.util.List;
@@ -141,7 +143,7 @@ class ToolCallExecutorTest {
                 ToolCallback.of(
                         "api",
                         "api",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         arguments -> arguments.startsWith("GET "),
                         arguments -> {
                             if (arguments.equals("POST /pulls")) {
@@ -333,9 +335,9 @@ class ToolCallExecutorTest {
                             throw new IllegalStateException("炸了");
                         });
         ToolCallback softFailure =
-                ToolCallback.of("soft", "soft", "{}", false, input -> ToolOutput.error("X", "soft failed"));
-        ToolCallback success = ToolCallback.of("good", "good", "{}", false, input -> ToolOutput.ok("good output"));
-        ToolCallback neutral = ToolCallback.of("plain", "plain", "{}", false, input -> ToolOutput.done("{\"value\":42}"));
+                ToolCallback.of("soft", "soft", JsonNodeFactory.instance.objectNode(), false, input -> ToolOutput.error("X", "soft failed"));
+        ToolCallback success = ToolCallback.of("good", "good", JsonNodeFactory.instance.objectNode(), false, input -> ToolOutput.ok("good output"));
+        ToolCallback neutral = ToolCallback.of("plain", "plain", JsonNodeFactory.instance.objectNode(), false, input -> ToolOutput.done("{\"value\":42}"));
 
         var result =
                 executor.execute(
@@ -410,7 +412,7 @@ class ToolCallExecutorTest {
                 ToolCallback.of(
                         "edit_file",
                         "edit",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         input -> ToolOutput.errorRaw("EDIT_CONFLICT", hugePayload));
         ToolCallback apiFailure =
@@ -471,7 +473,7 @@ class ToolCallExecutorTest {
                 ToolCallback.of(
                         "run_command",
                         "run_command",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         input -> {
                             cancelled.set(true);
@@ -542,28 +544,28 @@ class ToolCallExecutorTest {
                 ToolCallback.of(
                         "read_memory",
                         "Read memory",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         true,
                         args -> ToolOutput.ok("{\"ok\":false,\"errorCode\":\"NOT_AN_ERROR\"}"));
         ToolCallback plainFailure =
                 ToolCallback.of(
                         "write_memory",
                         "Write memory",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         args -> ToolOutput.error("MEMORY_WRITE_FORBIDDEN", "Admin approval required"));
         ToolCallback rawFailure =
                 ToolCallback.of(
                         "mcp_tool",
                         "External tool",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         args -> ToolOutput.errorRaw("MCP_TOOL_ERROR", "upstream rate limited"));
         ToolCallback doneOutput =
                 ToolCallback.of(
                         "neutral_tool",
                         "Neutral",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         args -> ToolOutput.done("neutral body"));
 
@@ -643,7 +645,7 @@ class ToolCallExecutorTest {
         return ToolCallback.of(
                 name,
                 name,
-                "{}",
+                JsonNodeFactory.instance.objectNode(),
                 parallel,
                 input -> {
                     try {

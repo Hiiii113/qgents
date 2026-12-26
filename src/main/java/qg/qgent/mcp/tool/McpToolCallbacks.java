@@ -3,6 +3,8 @@ package qg.qgent.mcp.tool;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -111,7 +113,7 @@ public class McpToolCallbacks {
         String detail = tool.description() == null || tool.description().isBlank()
             ? tool.name() : tool.description().strip();
         String description = label(server) + ": " + detail;
-        String inputSchema = encode(tool.inputSchema());
+        ObjectNode inputSchema = schema(tool.inputSchema());
         boolean parallel =
             tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
         return callback(name, description, inputSchema, parallel, arguments -> {
@@ -144,7 +146,7 @@ public class McpToolCallbacks {
     private ToolCallback status(McpServer server, ApiException error) {
         String name = toolName(server, "") + "_status";
         String description = "Check why tools from " + label(server) + " could not be loaded.";
-        String inputSchema = encode(Map.of("type", "object", "properties", Map.of()));
+        ObjectNode inputSchema = schema(Map.of("type", "object", "properties", Map.of()));
         return callback(
             name,
             description,
@@ -156,7 +158,7 @@ public class McpToolCallbacks {
     private ToolCallback callback(
         String name,
         String description,
-        String inputSchema,
+        ObjectNode inputSchema,
         boolean parallel,
         Function<Map<String, Object>, ToolOutput> call) {
         return ToolCallback.of(name, description, inputSchema, parallel, input -> {
@@ -201,11 +203,11 @@ public class McpToolCallbacks {
             .record(Math.max(0L, durationNanos), TimeUnit.NANOSECONDS);
     }
 
-    private String encode(Object value) {
-        try {
-            return json.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Cannot encode MCP tool definition or result", e);
+    private ObjectNode schema(Object value) {
+        JsonNode schema = json.valueToTree(value);
+        if (!(schema instanceof ObjectNode object)) {
+            throw new IllegalArgumentException("MCP tool input schema must be a JSON object");
         }
+        return object;
     }
 }

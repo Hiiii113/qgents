@@ -57,7 +57,7 @@ public final class ToolRegistry {
     }
 
     // 只有 type、properties、required（无参数时为空数组）、additionalProperties；模型不需要 $schema 声明。
-    private String schema(Method method) {
+    private ObjectNode schema(Method method) {
         ObjectNode schema = json.createObjectNode();
         schema.put("type", "object");
         ObjectNode properties = schema.putObject("properties");
@@ -71,7 +71,7 @@ public final class ToolRegistry {
                 parameter.getName());
         }
         schema.put("additionalProperties", false);
-        return schema.toString();
+        return schema;
     }
 
     private void parameterSchema(

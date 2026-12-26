@@ -103,7 +103,7 @@ class CodingToolsTest {
         var parallelTools = java.util.Set.of("read_file", "find_files", "grep_search");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
             assertThat(callback.description()).doesNotContainPattern("[\\u4e00-\\u9fff]");
-            assertThat(callback.inputSchema())
+            assertThat(callback.inputSchema().toString())
                 .doesNotContain("expectedHash", "sha256", "replaceAll")
                 .doesNotContainPattern("[\\u4e00-\\u9fff]");
             assertThat(callback.parallel("{}")).isEqualTo(parallelTools.contains(callback.name()));
@@ -113,16 +113,15 @@ class CodingToolsTest {
                 .filter(c -> c.name().equals("read_file"))
                 .findFirst()
                 .orElseThrow()
-                .inputSchema())
+                .inputSchema().toString())
             .contains("startLine", "lineCount", "byteOffset");
 
         JsonNode editSchema =
-            json.readTree(
-                registry.callbacks().stream()
+            registry.callbacks().stream()
                     .filter(c -> c.name().equals("edit_file"))
                     .findFirst()
                     .orElseThrow()
-                    .inputSchema());
+                    .inputSchema();
         assertThat(editSchema.get("additionalProperties").asBoolean()).isFalse();
         assertThat(editSchema.get("required"))
             .extracting(JsonNode::asText)
@@ -145,12 +144,11 @@ class CodingToolsTest {
         assertThat(itemSchema.get("properties").has("replaceAll")).isFalse();
 
         JsonNode findSchema =
-            json.readTree(
-                registry.callbacks().stream()
+            registry.callbacks().stream()
                     .filter(c -> c.name().equals("find_files"))
                     .findFirst()
                     .orElseThrow()
-                    .inputSchema());
+                    .inputSchema();
         assertThat(findSchema.get("required"))
             .extracting(JsonNode::asText)
             .containsExactly("glob");
@@ -158,12 +156,11 @@ class CodingToolsTest {
         assertThat(findSchema.get("properties").has("limit")).isTrue();
 
         JsonNode grepSchema =
-            json.readTree(
-                registry.callbacks().stream()
+            registry.callbacks().stream()
                     .filter(c -> c.name().equals("grep_search"))
                     .findFirst()
                     .orElseThrow()
-                    .inputSchema());
+                    .inputSchema();
         assertThat(grepSchema.get("required"))
             .extracting(JsonNode::asText)
             .containsExactly("pattern");

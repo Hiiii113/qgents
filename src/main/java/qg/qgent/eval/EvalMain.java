@@ -60,7 +60,7 @@ public final class EvalMain {
             EvalDatabaseGuard.requireIsolatedEvalDatabase(urlStr, dailyDbName);
         }
 
-        OpenAiModelClient judge = createJudgeClient(flags, mapper);
+        OpenAiModelClient judge = createJudgeClient(flags);
         try (ConfigurableApplicationContext ctx =
                 new SpringApplicationBuilder(QgentsApplication.class)
                     .web(WebApplicationType.NONE)
@@ -207,8 +207,7 @@ public final class EvalMain {
         }
     }
 
-    private static OpenAiModelClient createJudgeClient(
-        Map<String, String> flags, ObjectMapper mapper) {
+    private static OpenAiModelClient createJudgeClient(Map<String, String> flags) {
         boolean judgeConfigured =
             flags.containsKey("judge-base-url")
                 || flags.containsKey("judge-model")
@@ -221,7 +220,7 @@ public final class EvalMain {
             throw new IllegalArgumentException(
                 "Judge 配置不完整：--judge-base-url、--judge-model、--judge-api-key 必须同时提供");
         }
-        return OpenAiModelClient.forEndpoint(judgeUrl, judgeKey, judgeModel, 0.0, 1024, mapper);
+        return OpenAiModelClient.forEndpoint(judgeUrl, judgeKey, judgeModel, 0.0, 1024);
     }
 
     private static boolean isBlank(String value) {
