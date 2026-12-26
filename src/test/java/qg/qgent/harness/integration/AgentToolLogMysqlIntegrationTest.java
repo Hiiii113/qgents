@@ -617,17 +617,13 @@ class AgentToolLogMysqlIntegrationTest {
 
         // ---------- 场景 4：服务重启中断恢复（悬挂 running -> interrupted 且不填 finished_at）+ 1 条进行中 ----------
         AgentRunEntity crashedRun =
-                runService.startRoot(agentId, projectId, topicId, null, actorId, "崩溃前的运行");
-        crashedRun.setModelName("model-alpha");
-        runService.save(crashedRun);
+                runService.startRoot(agentId, projectId, topicId, null, actorId, "崩溃前的运行", "model-alpha");
         RunStreamSink crashedSink = streams.sink(crashedRun);
         crashedSink.toolStarted("call-interrupted", "slow_tool", "{\"step\":1}");
         runService.failInterruptedRuns();
 
         AgentRunEntity liveRun =
-                runService.startRoot(agentId, projectId, topicId, null, actorId, "正在运行的任务");
-        liveRun.setModelName("model-alpha");
-        runService.save(liveRun);
+                runService.startRoot(agentId, projectId, topicId, null, actorId, "正在运行的任务", "model-alpha");
         RunStreamSink liveSink = streams.sink(liveRun);
         liveSink.toolStarted("call-running", "slow_tool", "{\"step\":2}");
 

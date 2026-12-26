@@ -71,7 +71,6 @@ final class ChildRuns {
                 "Concurrent subagent limit reached; wait for or reuse an existing subagent");
         }
         AgentRunEntity run = runs.startChild(parent, instruction, workspaceId);
-        worker.recordModel(run);
         Execution child = new Execution(run, conversation.apply(instruction), workspaceId);
         if (!reserve(child)) {
             runs.finish(run, RunStatus.FAILED, "同时运行的子 Agent 已达到上限", 0);
@@ -113,7 +112,12 @@ final class ChildRuns {
                 return ToolOutput.error("SUBAGENT_LIMIT_REACHED", "Concurrent subagent limit reached");
             }
             child.resumeConversation(message);
-            runs.resume(child.run, message);
+            try {
+                runs.resume(child.run, message);
+            } catch (RuntimeException failure) {
+                registry.failSettlement(child, failure);
+                throw failure;
+            }
             if (!worker.submit(child)) {
                 return queueFull();
             }
@@ -176,8 +180,12 @@ final class ChildRuns {
         return ChildRunWorker.updates(child);
     }
 
-    void awaitIdle() {
-        registry.awaitIdle();
+    boolean awaitIdle() {
+        return registry.awaitIdle();
+    }
+
+    void failSettlement(Execution child, Throwable failure) {
+        registry.failSettlement(child, failure);
     }
 
     void close() {
@@ -316,12 +324,13 @@ final class ChildRuns {
             return true;
         }
 
-        synchronized void finishTurn(AgentRunEntity result) {
+        synchronized void finishTurn(Throwable failure) {
             finishing = false;
             turnFinished = true;
             busy = false;
             worker = null;
-            completion.complete(result);
+            if (failure == null) completion.complete(run);
+            else completion.completeExceptionally(failure);
             notifyAll();
         }
 

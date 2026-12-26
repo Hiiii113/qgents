@@ -139,8 +139,21 @@ abstract class AgentChatTestSupport {
             ExecutorService childExecutor,
             int maxSubagents,
             McpToolCallbacks mcpCallbacks) {
+        return fixture(model, actor, project, group, message, childExecutor, maxSubagents, mcpCallbacks, null);
+    }
+
+    protected Fixture fixture(
+            ModelClient model,
+            Long actor,
+            Long project,
+            Long group,
+            Long message,
+            ExecutorService childExecutor,
+            int maxSubagents,
+            McpToolCallbacks mcpCallbacks,
+            AgentRunService persistentRuns) {
         AgentLoop loop = new AgentLoop(model, HarnessMetrics.noop(), 12, 4, Duration.ofMinutes(5));
-        AgentRunService runs = mock(AgentRunService.class);
+        AgentRunService runs = persistentRuns == null ? mock(AgentRunService.class) : persistentRuns;
         AgentStreamService streams = mock(AgentStreamService.class);
         when(streams.sink(any())).thenReturn(RunStreamSink.NONE);
         MessageService messages = mock(MessageService.class);
@@ -172,39 +185,41 @@ abstract class AgentChatTestSupport {
         root.setRounds(0);
         root.setPromptTokens(0L);
         root.setCachedTokens(0L);
-        when(runs.startRoot(any(), any(), any(), any(), any(), any())).thenReturn(root);
-        when(runs.startChild(any(), any(), any()))
-                .thenAnswer(
-                        invocation -> run(invocation.getArgument(0), invocation.getArgument(1)));
-        when(runs.requestChildCancellation(any(), any())).thenReturn(true);
-        org.mockito.Mockito.doAnswer(
-                        invocation -> {
-                            AgentRunEntity run = invocation.getArgument(0);
-                            run.setStatus(invocation.getArgument(1, RunStatus.class));
-                            run.setResult(invocation.getArgument(2));
-                            return null;
-                        })
-                .when(runs)
-                .finish(
-                        any(AgentRunEntity.class),
-                        any(RunStatus.class),
-                        any(String.class),
-                        org.mockito.ArgumentMatchers.anyInt());
-        org.mockito.Mockito.doAnswer(
-                        invocation -> {
-                            AgentRunEntity run = invocation.getArgument(0);
-                            run.setStatus(invocation.getArgument(1, RunStatus.class));
-                            run.setResult(invocation.getArgument(2));
-                            int rounds = invocation.getArgument(3);
-                            run.setRounds((run.getRounds() == null ? 0 : run.getRounds()) + rounds);
-                            return null;
-                        })
-                .when(runs)
-                .finishRoot(
-                        any(AgentRunEntity.class),
-                        any(RunStatus.class),
-                        any(String.class),
-                        org.mockito.ArgumentMatchers.anyInt());
+        if (persistentRuns == null) {
+            when(runs.startRoot(any(), any(), any(), any(), any(), any(), any())).thenReturn(root);
+            when(runs.startChild(any(), any(), any()))
+                    .thenAnswer(
+                            invocation -> run(invocation.getArgument(0), invocation.getArgument(1)));
+            when(runs.requestChildCancellation(any(), any())).thenReturn(true);
+            org.mockito.Mockito.doAnswer(
+                            invocation -> {
+                                AgentRunEntity run = invocation.getArgument(0);
+                                run.setStatus(invocation.getArgument(1, RunStatus.class));
+                                run.setResult(invocation.getArgument(2));
+                                return null;
+                            })
+                    .when(runs)
+                    .finish(
+                            any(AgentRunEntity.class),
+                            any(RunStatus.class),
+                            any(String.class),
+                            org.mockito.ArgumentMatchers.anyInt());
+            org.mockito.Mockito.doAnswer(
+                            invocation -> {
+                                AgentRunEntity run = invocation.getArgument(0);
+                                run.setStatus(invocation.getArgument(1, RunStatus.class));
+                                run.setResult(invocation.getArgument(2));
+                                int rounds = invocation.getArgument(3);
+                                run.setRounds((run.getRounds() == null ? 0 : run.getRounds()) + rounds);
+                                return null;
+                            })
+                    .when(runs)
+                    .finishRoot(
+                            any(AgentRunEntity.class),
+                            any(RunStatus.class),
+                            any(String.class),
+                            org.mockito.ArgumentMatchers.anyInt());
+        }
         var projects = mock(ProjectMapper.class);
         var github =
                 new GitHubCapability(

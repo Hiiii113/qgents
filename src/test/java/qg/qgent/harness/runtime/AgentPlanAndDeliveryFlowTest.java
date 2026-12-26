@@ -587,7 +587,7 @@ class AgentPlanAndDeliveryFlowTest {
                     runMapper, toolMapper, topics, realtime, agentMapper, workspaceMapper, access, planService);
 
             AgentRunService runService = mock(AgentRunService.class);
-            when(runService.startRoot(any(), any(), any(), any(), any(), any()))
+            when(runService.startRoot(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     AgentRunEntity run = new AgentRunEntity();
                     run.setId(TestIds.next());

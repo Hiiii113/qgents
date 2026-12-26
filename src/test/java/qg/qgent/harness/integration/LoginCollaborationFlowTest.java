@@ -111,7 +111,8 @@ class LoginCollaborationFlowTest {
 
         AtomicInteger beCalls = new AtomicInteger();
         AtomicInteger feCalls = new AtomicInteger();
-        AtomicReference<List<String>> feSecondRoundUserTexts = new AtomicReference<>();
+        List<String> feFollowUpTasks = new CopyOnWriteArrayList<>();
+        CountDownLatch feFollowUps = new CountDownLatch(2);
 
         var harness = new CollaborationHarness();
         when(harness.model.streamAttempt(any(), any(), any()))
@@ -142,11 +143,11 @@ class LoginCollaborationFlowTest {
                                     "search_chat_history",
                                     "{\"query\":\"登录需求\"}");
                         }
-                        feSecondRoundUserTexts.set(
-                                req.messages().stream()
-                                        .filter(ModelMessage.UserMessage.class::isInstance)
-                                        .map(LoginCollaborationFlowTest::text)
-                                        .toList());
+                        if (call == 2) return reply("前端首轮开发完成");
+                        String task = text(req.messages().get(1));
+                        feFollowUpTasks.add(task);
+                        feFollowUps.countDown();
+                        if (!task.contains("POST /api/login 已就绪")) return reply("已补充明文切换");
                         return reply(
                                 "联调发现 401，请 <@AGENT:"
                                         + harness.beAgentId
@@ -203,10 +204,11 @@ class LoginCollaborationFlowTest {
         assertTrue(allDone.await(10, TimeUnit.SECONDS));
         waitUntil(() -> harness.sentMessages().stream().anyMatch(m -> m.contains("已修复登录 401 鉴权")));
 
-        // 验证前端第二轮收到了两位不同发送者的追加消息且按序出现
-        assertThat(feSecondRoundUserTexts.get())
-                .anySatisfy(msg -> assertThat(msg).contains("补充：密码输入框需要支持明文切换"))
-                .anySatisfy(msg -> assertThat(msg).contains("POST /api/login 已就绪"));
+        assertTrue(feFollowUps.await(5, TimeUnit.SECONDS));
+        assertThat(feFollowUpTasks).satisfiesExactlyInAnyOrder(
+                task -> assertThat(task).contains("补充：密码输入框需要支持明文切换").doesNotContain("POST /api/login 已就绪"),
+                task -> assertThat(task).contains("POST /api/login 已就绪").doesNotContain("补充：密码输入框需要支持明文切换"));
+        waitUntil(() -> harness.sentMessages().stream().anyMatch(message -> message.contains("已补充明文切换")));
 
         // 验证最终回复提及了人类产品经理并产生真实通知
         verify(harness.notifications, timeout(5000).atLeastOnce())
@@ -225,7 +227,7 @@ class LoginCollaborationFlowTest {
                         .filter(r -> r.getParentRunId() == null)
                         .toList();
         assertThat(roots.stream().filter(r -> r.getAgentId().equals(harness.feAgentId)).count())
-                .isEqualTo(1);
+                .isEqualTo(3);
         assertThat(roots.stream().filter(r -> r.getAgentId().equals(harness.beAgentId)).count())
                 .isEqualTo(2);
     }
@@ -385,7 +387,7 @@ class LoginCollaborationFlowTest {
         CountDownLatch firstTaskSubmitted = new CountDownLatch(1);
         CountDownLatch releaseFirstTask = new CountDownLatch(1);
         CountDownLatch beParallelDone = new CountDownLatch(1);
-        CountDownLatch feAllDone = new CountDownLatch(1);
+        CountDownLatch feAllDone = new CountDownLatch(2);
         AtomicInteger submittedCount = new AtomicInteger();
         CopyOnWriteArrayList<String> feObservedOrder = new CopyOnWriteArrayList<>();
 
@@ -460,7 +462,7 @@ class LoginCollaborationFlowTest {
         assertThat(
                         harness.runStore.allRuns().stream()
                                 .filter(r -> r.getAgentId().equals(harness.feAgentId))
-                                .findFirst()
+                                .min(java.util.Comparator.comparing(AgentRunEntity::getId))
                                 .orElseThrow()
                                 .getTriggerMessageId())
                 .isEqualTo(Long.valueOf(firstMsg.id()));
@@ -498,7 +500,7 @@ class LoginCollaborationFlowTest {
 
         // 在旧运行期间追加一条未消费的提及
         harness.sendUserMessage(
-                harness.feUserId,
+                harness.pmUserId,
                 harness.loginTopicId,
                 "旧运行期间的追问：顺便加审计",
                 List.of(mention("AGENT", harness.beAgentId)));
@@ -506,7 +508,7 @@ class LoginCollaborationFlowTest {
         // 直接停止该 Agent：旧运行取消，且未消费的追问不得触发自动重启
         assertThat(
                         harness.runStore.cancelTopicAgent(
-                                harness.feUserId,
+                                harness.pmUserId,
                                 harness.projectId,
                                 harness.loginTopicId,
                                 harness.beAgentId))
@@ -904,7 +906,7 @@ class LoginCollaborationFlowTest {
 
         @Override
         public AgentRunEntity startRoot(
-                Long agentId, Long projectId, Long conversationId, Long triggerMessageId, Long actor, String instruction) {
+                Long agentId, Long projectId, Long conversationId, Long triggerMessageId, Long actor, String instruction, String modelName) {
             AgentRunEntity run = new AgentRunEntity();
             run.setId(TestIds.next());
             run.setProjectId(projectId);
@@ -940,8 +942,8 @@ class LoginCollaborationFlowTest {
         }
 
         @Override
-        public void save(AgentRunEntity run) {
-            store.put(run.getId(), run);
+        public void updateWorkspace(Long runId, Long workspaceId) {
+            store.get(runId).setWorkspaceId(workspaceId);
         }
 
         @Override

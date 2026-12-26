@@ -21,6 +21,7 @@ import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.service.AgentPlanService;
+import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
@@ -107,7 +108,7 @@ final class AgentRunSnapshotQuery {
             adoption = dbContext.planAdoptionFor(run, plans);
         }
 
-        boolean canCancel = isAdmin || (userId != null && userId.equals(run.getCreatedBy()));
+        boolean canCancel = AgentRunService.canCancel(run, userId, isAdmin);
         return new AgentRunSnapshot(
             run.getId().toString(),
             null,

@@ -118,22 +118,41 @@ class AgentRunServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"message", "topicAgent", "runById"})
-    void stopAuthorizationUsesTheTriggerMessageSenderAndAllowsProjectAdmins(String target) {
-        AgentRunEntity run = root(messageId);
-        Long sender = TestIds.next();
-        messageFrom(messageId, sender);
+    void agentSenderIdDoesNotGrantCancellationToAUserWithTheSameId(String target) {
+        Long initiator = TestIds.next();
+        Long outsideAdmin = TestIds.next();
+        when(access.isProjectAdmin(projectId, outsideAdmin)).thenReturn(true);
+        doThrow(new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "无权访问"))
+            .when(topics).requireTopicMember(projectId, topicId, outsideAdmin);
+        var denied = new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "无权访问");
+        when(messages.getParticipantMessage(outsideAdmin, projectId, topicId, messageId)).thenThrow(denied);
+        var agentMessage = new MessageResponse(null, null, null, null, null, actor.toString(),
+            "AGENT", null, null, null, null, null);
+        when(messages.getParticipantMessage(actor, projectId, topicId, messageId)).thenReturn(agentMessage);
+
+        AgentRunEntity run = service.startRoot(agentId, projectId, topicId, messageId, initiator, "任务", null);
+        assertThat(streams.recentRuns(projectId, topicId, actor, 20).getFirst().canCancel()).isFalse();
+        assertThat(streams.recentRuns(projectId, topicId, initiator, 20).getFirst().canCancel()).isTrue();
         assertThatThrownBy(() -> cancel(target, actor, run)).isInstanceOf(ApiException.class)
             .extracting("code").isEqualTo("PROJECT_ADMIN_REQUIRED");
+        assertThatThrownBy(() -> cancel(target, outsideAdmin, run)).isInstanceOf(ApiException.class)
+            .extracting("code").isEqualTo("TOPIC_NOT_FOUND");
+        assertThatThrownBy(() -> streams.recentRuns(projectId, topicId, outsideAdmin, 20))
+            .isInstanceOf(ApiException.class);
         assertThat(status(run)).isEqualTo(RunStatus.RUNNING);
-        assertThat(cancel(target, admin, run)).isEqualTo(1);
+        assertThat(cancel(target, initiator, run)).isEqualTo(1);
+
+        var another = service.startRoot(agentId, projectId, topicId, messageId, initiator, "另一项任务", null);
+        assertThat(streams.recentRuns(projectId, topicId, admin, 20).getFirst().canCancel()).isTrue();
+        assertThat(cancel(target, admin, another)).isEqualTo(1);
     }
 
     @Test
     void topicAgentCancellationChecksEveryTriggerBeforeStoppingAnyRun() {
         AgentRunEntity first = root(messageId);
         Long otherMessage = TestIds.next();
-        AgentRunEntity second = root(otherMessage);
-        messageFrom(otherMessage, TestIds.next());
+        AgentRunEntity second = service.startRoot(
+            agentId, projectId, topicId, otherMessage, TestIds.next(), "任务", null);
         assertThatThrownBy(() -> service.cancelTopicAgent(actor, projectId, topicId, agentId))
             .isInstanceOf(ApiException.class);
         assertThat(status(first)).isEqualTo(RunStatus.RUNNING);
@@ -241,7 +260,7 @@ class AgentRunServiceTest {
     }
 
     private AgentRunEntity root(Long trigger) {
-        return service.startRoot(agentId, projectId, topicId, trigger, actor, "任务");
+        return service.startRoot(agentId, projectId, topicId, trigger, actor, "任务", null);
     }
 
     private RunStatus status(AgentRunEntity run) {

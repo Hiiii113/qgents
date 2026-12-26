@@ -765,7 +765,7 @@ class WorkspaceEnvironmentFlowTest {
             when(agents.requireActiveProjectAgent(projectId, agentId)).thenReturn(agent);
 
             this.runService = mock(AgentRunService.class);
-            when(runService.startRoot(any(), any(), any(), any(), any(), any()))
+            when(runService.startRoot(any(), any(), any(), any(), any(), any(), any()))
                     .thenAnswer(
                             inv -> {
                                 AgentRunEntity run = new AgentRunEntity();

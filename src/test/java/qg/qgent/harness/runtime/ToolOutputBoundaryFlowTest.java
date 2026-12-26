@@ -571,7 +571,7 @@ class ToolOutputBoundaryFlowTest {
                     runMapper, toolMapper, topics, mock(RealtimeHub.class), agentMapper, workspaceMapper, access, planService);
 
             AgentRunService runService = mock(AgentRunService.class);
-            when(runService.startRoot(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            when(runService.startRoot(any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
                 AgentRunEntity run = new AgentRunEntity();
                 run.setId(TestIds.next());
                 run.setAgentId(inv.getArgument(0));
