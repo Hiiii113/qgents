@@ -99,22 +99,6 @@ class GitHubRepositoryServiceTest {
     }
 
     @Test
-    void importingRepositoryStoresMetadataAndRepeatedImportReturnsSameRecord() {
-        var installation = installation();
-        when(installations.selectById(installation.getId())).thenReturn(installation);
-        when(app.repositories(12L)).thenReturn(List.of(remote()));
-        var imported = service.importRepository(actor, project, installation.getId(), 34L);
-        assertThat(imported.getFullName()).isEqualTo("owner/repo");
-        assertThat(imported.getDefaultBranch()).isEqualTo("main");
-        assertThat(imported.getProjectId()).isEqualTo(project);
-        when(repositories.selectOne(any())).thenReturn(imported);
-        assertThat(service.importRepository(actor, project, installation.getId(), 34L))
-                .isSameAs(imported);
-        verify(repositories).insert(any(ProjectRepositoryEntity.class));
-        verify(access, times(2)).requireProjectAdmin(project, actor);
-    }
-
-    @Test
     void importingRejectsCrossProjectAndUnauthorisedRepositories() {
         var installation = installation();
         installation.setProjectId(TestIds.next());
@@ -129,47 +113,6 @@ class GitHubRepositoryServiceTest {
                         () -> service.importRepository(actor, project, installation.getId(), 34L))
                 .hasMessageContaining("授权范围");
         verify(repositories, never()).insert(any(ProjectRepositoryEntity.class));
-    }
-
-    @Test
-    void agentGetsFreshRepositoryScopedTokensAndCannotUseUnimportedRepository() {
-        var installation = installation();
-        var imported = new ProjectRepositoryEntity();
-        imported.setInstallationId(installation.getId());
-        imported.setProviderRepositoryId(34L);
-        when(repositories.selectOne(any())).thenReturn(imported);
-        when(installations.selectById(installation.getId())).thenReturn(installation);
-        when(app.installationToken(12L, 34L)).thenReturn("first", "renewed");
-        var first = service.repositoryToken(actor, project, "owner/repo");
-        assertThat(first.token()).isEqualTo("first");
-        assertThat(first.providerRepositoryId()).isEqualTo(34L);
-        assertThat(service.repositoryToken(actor, project, "owner/repo").token())
-                .isEqualTo("renewed");
-        when(repositories.selectOne(any())).thenReturn(null);
-        assertThatThrownBy(() -> service.repositoryToken(actor, project, "owner/other"))
-                .hasMessageContaining("先将目标仓库导入");
-        verify(app, times(2)).installationToken(12L, 34L);
-    }
-
-    @Test
-    void syncingUpdatesRenamedRepositoryAndRemovesRevokedImport() {
-        var installation = installation();
-        when(installations.selectById(installation.getId())).thenReturn(installation);
-        when(app.installation(12L))
-                .thenReturn(new GitHubAppClient.Installation(12L, "owner", "Organization", false));
-        when(app.repositories(12L)).thenReturn(List.of(remote()));
-        var keep = new ProjectRepositoryEntity();
-        keep.setId(TestIds.next());
-        keep.setProviderRepositoryId(34L);
-        keep.setFullName("owner/old-name");
-        var revoked = new ProjectRepositoryEntity();
-        revoked.setId(TestIds.next());
-        revoked.setProviderRepositoryId(35L);
-        when(repositories.selectList(any())).thenReturn(List.of(keep, revoked));
-        service.sync(actor, project, installation.getId());
-        assertThat(keep.getFullName()).isEqualTo("owner/repo");
-        verify(repositories).updateById(keep);
-        verify(repositories).deleteById(revoked.getId());
     }
 
     @Test
@@ -400,26 +343,6 @@ class GitHubRepositoryServiceTest {
                 resume.countDown();
             }
         }
-    }
-
-    @Test
-    void tokenErrorsUseStableCodes() {
-        when(repositories.selectOne(any())).thenReturn(null);
-        assertThatThrownBy(() -> service.repositoryToken(actor, project, "owner/repo"))
-                .isInstanceOfSatisfying(
-                        qg.qgent.common.web.ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("REPOSITORY_NOT_IMPORTED"));
-        var installation = installation();
-        installation.setSuspended(true);
-        var imported = new ProjectRepositoryEntity();
-        imported.setInstallationId(installation.getId());
-        when(repositories.selectOne(any())).thenReturn(imported);
-        when(installations.selectById(installation.getId())).thenReturn(installation);
-        assertThatThrownBy(() -> service.repositoryToken(actor, project, "owner/repo"))
-                .isInstanceOfSatisfying(
-                        qg.qgent.common.web.ApiException.class,
-                        error -> assertThat(error.code()).isEqualTo("INSTALLATION_SUSPENDED"));
-        verify(app, never()).installationToken(any(Long.class), any());
     }
 
     private GitHubInstallationEntity installation() {

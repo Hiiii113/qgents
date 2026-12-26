@@ -252,11 +252,7 @@ public class GitHubRepositoryService {
                     .eq(
                         ProjectRepositoryEntity::getProviderRepositoryId,
                         providerRepositoryId));
-        if (repository == null) throw notImported();
-        var installation = requireInstallation(projectId, repository.getInstallationId());
-        if (Boolean.TRUE.equals(installation.getSuspended())) throw suspended();
-        return app.installationToken(
-            installation.getProviderInstallationId(), providerRepositoryId);
+        return resolveToken(projectId, repository).token();
     }
 
     /**
@@ -288,6 +284,10 @@ public class GitHubRepositoryService {
                 Wrappers.<ProjectRepositoryEntity>lambdaQuery()
                     .eq(ProjectRepositoryEntity::getProjectId, projectId)
                     .eq(ProjectRepositoryEntity::getFullName, fullName));
+        return resolveToken(projectId, repository);
+    }
+
+    private RepositoryToken resolveToken(Long projectId, ProjectRepositoryEntity repository) {
         if (repository == null) throw notImported();
         var installation = requireInstallation(projectId, repository.getInstallationId());
         if (Boolean.TRUE.equals(installation.getSuspended())) throw suspended();
