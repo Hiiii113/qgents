@@ -23,11 +23,11 @@ import qg.qgent.memory.service.ProjectMemoryService;
 public class MemoryController {
 
     private final ProjectMemoryService memories;
-    private final TopicMemoryService groupMemories;
+    private final TopicMemoryService topicMemories;
 
-    public MemoryController(ProjectMemoryService memories, TopicMemoryService groupMemories) {
+    public MemoryController(ProjectMemoryService memories, TopicMemoryService topicMemories) {
         this.memories = memories;
-        this.groupMemories = groupMemories;
+        this.topicMemories = topicMemories;
     }
 
     @Operation(summary = "读取项目长期记忆", description = "返回 memory.md 全文和最后修改时间；项目成员均可读取。")
@@ -46,7 +46,7 @@ public class MemoryController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         HttpServletRequest request) {
-        return ok(groupMemories.get(userId, projectId, topicId), request);
+        return ok(topicMemories.get(userId, projectId, topicId), request);
     }
 
     private <T> ApiResponse<T> ok(T data, HttpServletRequest request) {

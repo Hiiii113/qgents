@@ -9,7 +9,7 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * 创建群时可同时邀请项目成员及可用 Agent。创建者自动加入。
+ * 创建 Topic时可同时邀请项目成员及可用 Agent。创建者自动加入。
  */
 @Data
 public class TopicCreateRequest {

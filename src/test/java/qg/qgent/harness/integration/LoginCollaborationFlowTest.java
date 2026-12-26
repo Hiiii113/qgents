@@ -726,8 +726,8 @@ class LoginCollaborationFlowTest {
                                     beAgentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口"));
             when(topics.members(anyLong(), eq(projectId), eq(loginTopicId))).thenReturn(loginMembers);
             when(topics.members(anyLong(), eq(projectId), eq(otherTopicId))).thenReturn(loginMembers);
-            when(topics.groupAgentIds(loginTopicId)).thenReturn(List.of(feAgentId, beAgentId));
-            when(topics.groupAgentIds(otherTopicId)).thenReturn(List.of(beAgentId));
+            when(topics.topicAgentIds(loginTopicId)).thenReturn(List.of(feAgentId, beAgentId));
+            when(topics.topicAgentIds(otherTopicId)).thenReturn(List.of(beAgentId));
             when(topics.memberUserIds(anyLong())).thenReturn(Set.of(pmUserId, feUserId));
             when(topics.requireTopic(eq(projectId), eq(loginTopicId), anyLong())).thenReturn(loginTopic);
             when(topics.requireTopic(eq(projectId), eq(otherTopicId), anyLong())).thenReturn(otherTopic);

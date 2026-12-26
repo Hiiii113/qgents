@@ -6,7 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * Topic 内用户和 Agent 的成员视图；默认 Topic用户来自项目成员，新建群用户来自邀请名单。
+ * Topic 内用户和 Agent 的成员视图；默认 Topic用户来自项目成员，受限 Topic用户来自邀请名单。
  */
 @Data
 @NoArgsConstructor

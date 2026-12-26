@@ -7,7 +7,7 @@ import qg.qgent.chat.mapper.view.TopicMemberRow;
 import java.util.List;
 
 /**
- * 新建群的用户成员；默认 Topic仍直接使用项目成员。
+ * 受限 Topic的用户成员；默认 Topic仍直接使用项目成员。
  */
 @Mapper
 public interface TopicUserMapper {

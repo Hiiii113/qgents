@@ -6,9 +6,29 @@
         SELECT user_id FROM topic_users WHERE topic_id = #{topicId}
     </select>
 
-    <select id="listByProject" resultType="qg.qgent.chat.entity.TopicEntity">
-        SELECT * FROM topics WHERE project_id = #{projectId} AND kind = 'TOPIC'
-        ORDER BY default_topic DESC, created_at ASC
+    <select id="listVisibleByProject" resultType="qg.qgent.chat.entity.TopicEntity">
+        SELECT t.*
+        FROM topics t
+        WHERE t.project_id = #{projectId}
+          AND t.kind = 'TOPIC'
+          AND (t.default_topic = 1 OR EXISTS (
+              SELECT 1 FROM topic_users u WHERE u.topic_id = t.id AND u.user_id = #{userId}
+          ))
+        ORDER BY t.default_topic DESC, t.created_at ASC
+    </select>
+
+    <select id="countMembersByTopicIds" resultType="qg.qgent.chat.mapper.view.TopicMemberCountRow">
+        SELECT t.id AS topic_id,
+               CASE WHEN t.default_topic = 1 THEN
+                   (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = t.project_id)
+               ELSE
+                   (SELECT COUNT(*) FROM topic_users u WHERE u.topic_id = t.id)
+               END + (SELECT COUNT(*) FROM topic_agents a WHERE a.topic_id = t.id) AS member_count
+        FROM topics t
+        WHERE t.id IN
+        <foreach collection="topicIds" item="topicId" open="(" separator="," close=")">
+            #{topicId}
+        </foreach>
     </select>
 
 </mapper>

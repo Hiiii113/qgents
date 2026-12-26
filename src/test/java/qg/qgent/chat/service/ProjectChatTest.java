@@ -37,7 +37,7 @@ class ProjectChatTest {
                     projectMembers,
                     users,
                     mock(MessageMapper.class),
-                    mock(TopicReadStateMapper.class),
+                    new ConversationState(mock(MessageMapper.class), mock(TopicReadStateMapper.class)),
                     mock(UserTopicPreferenceMapper.class),
                     access,
                     mock(EventService.class),
@@ -150,7 +150,7 @@ class ProjectChatTest {
         group.setProjectId(projectId);
         group.setDefaultTopic(false);
         when(groups.selectById(topicId)).thenReturn(group);
-        when(groups.listByProject(projectId)).thenReturn(List.of(group));
+        when(groups.listVisibleByProject(projectId, actor)).thenReturn(List.of());
         when(users.selectUserIds(topicId)).thenReturn(List.of(TestIds.next()));
         assertThatThrownBy(() -> service.requireTopicMember(projectId, topicId, actor))
                 .isInstanceOf(ApiException.class);

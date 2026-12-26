@@ -10,10 +10,10 @@ import org.apache.ibatis.annotations.Param;
 public interface TopicReadStateMapper {
 
     /**
-     * 推进某用户在某群的已读游标，只前进不后退：目标游标小于当前值时忽略。
+     * 推进某用户在会话的已读游标，只前进不后退：目标游标小于当前值时忽略。
      * <p>
      * 采用 MySQL {@code INSERT ... ON DUPLICATE KEY UPDATE} 并用 {@code GREATEST} 保证单调不减，
-     * 天然满足幂等（重复调用无副作用）。调用方需已校验项目/群归属。
+     * 天然满足幂等（重复调用无副作用）。调用方需已校验项目及会话归属。
      *
      * @param userId  用户 ID
      * @param topicId 项目Topic ID

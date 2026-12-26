@@ -6,7 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * 设置 / 取消群置顶接口响应：返回该 Topic最新的置顶状态。
+ * 设置 / 取消Topic 置顶接口响应：返回该 Topic最新的置顶状态。
  */
 @Data
 @NoArgsConstructor

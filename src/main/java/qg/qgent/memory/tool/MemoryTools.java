@@ -14,7 +14,7 @@ import qg.qgent.memory.service.TopicMemoryService;
 /** 三层记忆的统一入口；身份与写入目标由运行绑定，不能由模型指定。 */
 public final class MemoryTools {
     private final ProjectMemoryService projects;
-    private final TopicMemoryService groups;
+    private final TopicMemoryService topics;
     private final AgentMemoryService agents;
     private final Long actor;
     private final Long projectId;
@@ -22,12 +22,12 @@ public final class MemoryTools {
     private final Long agentId;
     private final boolean projectWritable;
 
-    public MemoryTools(ProjectMemoryService projects, TopicMemoryService groups,
+    public MemoryTools(ProjectMemoryService projects, TopicMemoryService topics,
                        AgentMemoryService agents,
                        Long actor, Long projectId, Long topicId, Long agentId,
                        boolean projectWritable) {
         this.projects = projects;
-        this.groups = groups;
+        this.topics = topics;
         this.agents = agents;
         this.actor = actor;
         this.projectId = projectId;
@@ -52,8 +52,8 @@ public final class MemoryTools {
                 case "agent" -> ToolOutput.ok(agents.view(projectId, agentId));
                 case "topic" -> {
                     Long source = currentTopic();
-                    groups.requireMember(actor, projectId, source);
-                    yield ToolOutput.ok(groups.readWithRevision(projectId, source).content());
+                    topics.requireMember(actor, projectId, source);
+                    yield ToolOutput.ok(topics.readWithRevision(projectId, source).content());
                 }
                 default -> throw new IllegalStateException("Unexpected scope: " + scope);
             };
@@ -113,10 +113,10 @@ public final class MemoryTools {
                 }
                 case "topic" -> {
                     Long current = currentTopic();
-                    groups.requireMember(actor, projectId, current);
+                    topics.requireMember(actor, projectId, current);
                     long revision = edit
-                        ? groups.edit(projectId, current, anchor, content)
-                        : groups.writeByAgent(projectId, current, content);
+                        ? topics.edit(projectId, current, anchor, content)
+                        : topics.writeByAgent(projectId, current, content);
                     yield ToolOutput.ok(
                         (edit ? "Updated" : "Saved") + " topic memory (revision " + revision + ").");
                 }

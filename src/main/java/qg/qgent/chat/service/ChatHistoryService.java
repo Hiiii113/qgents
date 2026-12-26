@@ -28,12 +28,12 @@ public class ChatHistoryService {
     private static final Pattern DATE_ONLY = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
 
     private final MessageMapper messageMapper;
-    private final TopicService groupService;
+    private final TopicService topicService;
     private final ObjectMapper mapper;
 
     public List<ContextMessage> recentMessages(
         Long actor, Long projectId, Long topicId, Integer limit) {
-        groupService.requireTopicMember(projectId, topicId, actor);
+        topicService.requireTopicMember(projectId, topicId, actor);
         int size = Math.min(Math.max(limit == null ? 50 : limit, 1), 200);
         List<MessageEntity> newest =
             new ArrayList<>(
@@ -59,7 +59,7 @@ public class ChatHistoryService {
         String startTime,
         String endTime,
         Integer limit) {
-        groupService.requireTopicMember(projectId, topicId, actor);
+        topicService.requireTopicMember(projectId, topicId, actor);
         String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
         ParsedTime start = parseTime(startTime, "startTime");
         ParsedTime end = parseTime(endTime, "endTime");
@@ -180,7 +180,7 @@ public class ChatHistoryService {
 
     public ContextMessage readChatMessage(
         Long actor, Long projectId, Long topicId, Long messageId) {
-        groupService.requireTopicMember(projectId, topicId, actor);
+        topicService.requireTopicMember(projectId, topicId, actor);
         MessageEntity message = messageMapper.selectById(messageId);
         if (message == null || !topicId.equals(message.getTopicId()))
             throw new ApiException(HttpStatus.NOT_FOUND, "MESSAGE_NOT_FOUND", "消息不存在或无权访问");

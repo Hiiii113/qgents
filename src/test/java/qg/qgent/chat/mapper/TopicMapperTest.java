@@ -10,7 +10,7 @@ import qg.qgent.support.MapperTestSupport;
 import qg.qgent.support.TestIds;
 
 /**
- * 群列表 SQL 只取Topic行，私聊会话不会出现在群列表里。
+ * 项目 Topic 列表按成员身份过滤，并排除私聊。
  */
 class TopicMapperTest {
 
@@ -23,8 +23,8 @@ class TopicMapperTest {
 
     @Test
     void projectTopicListExcludesDirectConversations() {
-        assertThat(sql("listByProject", Map.of("projectId", TestIds.next())))
-                .contains("project_id = ?", "kind = 'TOPIC'");
+        assertThat(sql("listVisibleByProject", Map.of("projectId", TestIds.next(), "userId", TestIds.next())))
+                .contains("project_id = ?", "kind = 'TOPIC'", "u.user_id = ?");
     }
 
     private String sql(String method, Map<String, Object> parameters) {

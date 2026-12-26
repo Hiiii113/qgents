@@ -40,8 +40,8 @@ public class ProjectMemoryDiscoveryService {
     private static final Pattern NOTHING =
         Pattern.compile("^(NONE|无|没有)[.。!！]?$", Pattern.CASE_INSENSITIVE);
 
-    private final TopicMapper groups;
-    private final TopicMemoryService groupMemories;
+    private final TopicMapper topics;
+    private final TopicMemoryService topicMemories;
     private final ProjectMemoryService projectMemories;
     private final MessageService chat;
     private final AgentService agents;
@@ -54,8 +54,8 @@ public class ProjectMemoryDiscoveryService {
     private final ConcurrentHashMap<Long, Retry> failures = new ConcurrentHashMap<>();
 
     public ProjectMemoryDiscoveryService(
-        TopicMapper groups,
-        TopicMemoryService groupMemories,
+        TopicMapper topics,
+        TopicMemoryService topicMemories,
         ProjectMemoryService projectMemories,
         MessageService chat,
         AgentService agents,
@@ -64,8 +64,8 @@ public class ProjectMemoryDiscoveryService {
         ProjectMemoryDiscoveryProperties properties,
         MemoryDocument document) {
         properties.validate();
-        this.groups = groups;
-        this.groupMemories = groupMemories;
+        this.topics = topics;
+        this.topicMemories = topicMemories;
         this.projectMemories = projectMemories;
         this.chat = chat;
         this.agents = agents;
@@ -89,27 +89,27 @@ public class ProjectMemoryDiscoveryService {
         Long afterTopicId = null;
         while (true) {
             List<TopicEntity> page =
-                groups.selectList(
+                topics.selectList(
                     Wrappers.<TopicEntity>lambdaQuery()
                         .eq(TopicEntity::getKind, TopicEntity.KIND_TOPIC)
                         .gt(afterTopicId != null, TopicEntity::getId, afterTopicId)
                         .orderByAsc(TopicEntity::getId)
                         .last("LIMIT " + properties.getBatchSize()));
-            for (TopicEntity group : page) {
-                if (due(group, now)) {
-                    submit(group.getProjectId(), group.getId());
+            for (TopicEntity topic : page) {
+                if (due(topic, now)) {
+                    submit(topic.getProjectId(), topic.getId());
                 }
             }
             if (page.size() < properties.getBatchSize()) {
                 return;
             }
-            // 按Topic ID 游标翻页：没有变化的群不会占住窗口，后面的群每轮都能轮到。
+            // 按Topic ID 游标翻页：没有变化的 Topic不会占住窗口，后面的 Topic每轮都能轮到。
             afterTopicId = page.getLast().getId();
         }
     }
 
     /**
-     * 队列满时跳过本轮，下一轮扫描再试；不能中断其余群的扫描。
+     * 队列满时跳过本轮，下一轮扫描再试；不能中断其余 Topic的扫描。
      */
     private void submit(Long projectId, Long topicId) {
         try {
@@ -128,15 +128,15 @@ public class ProjectMemoryDiscoveryService {
         }
         try {
             // 私聊内容不进入默认 Topic建议消息和共享项目记忆：连模型都不调用。
-            TopicEntity sourceTopic = groups.selectById(topicId);
+            TopicEntity sourceTopic = topics.selectById(topicId);
             if (sourceTopic == null || sourceTopic.isDirect()) {
                 return;
             }
-            TopicMemoryResponse source = groupMemories.read(projectId, topicId);
+            TopicMemoryResponse source = topicMemories.read(projectId, topicId);
             String version = document.version(source.getContent());
             if (source.getContent().isBlank()
-                || version.equals(groupMemories.meta(projectId, topicId).discoveredVersion())) {
-                groupMemories.markDiscovered(projectId, topicId, version, Instant.now());
+                || version.equals(topicMemories.meta(projectId, topicId).discoveredVersion())) {
+                topicMemories.markDiscovered(projectId, topicId, version, Instant.now());
                 failures.remove(topicId);
                 return;
             }
@@ -146,7 +146,7 @@ public class ProjectMemoryDiscoveryService {
             if (suggestion != null) {
                 publish(projectId, sourceTopic.getName(), suggestion);
             }
-            groupMemories.markDiscovered(projectId, topicId, version, Instant.now());
+            topicMemories.markDiscovered(projectId, topicId, version, Instant.now());
             failures.remove(topicId);
             log.info(
                 "项目记忆更新建议已处理, projectId={}, topicId={}, sourceVersion={}",
@@ -163,8 +163,8 @@ public class ProjectMemoryDiscoveryService {
     /**
      * 到期未发现过、Topic 记忆内容版本与上次不同，且不在失败退避窗口内。
      */
-    private boolean due(TopicEntity group, Instant now) {
-        Long topicId = group.getId();
+    private boolean due(TopicEntity topic, Instant now) {
+        Long topicId = topic.getId();
         if (inProgress.contains(topicId)) {
             return false;
         }
@@ -173,14 +173,14 @@ public class ProjectMemoryDiscoveryService {
             && (retry.attempts() >= properties.getMaxAttempts() || retry.retryAt().isAfter(now))) {
             return false;
         }
-        TopicMemoryMeta meta = groupMemories.meta(group.getProjectId(), topicId);
+        TopicMemoryMeta meta = topicMemories.meta(topic.getProjectId(), topicId);
         if (meta.lastDiscoveredAt() != null
             && meta.lastDiscoveredAt()
             .plus(Duration.ofMinutes(properties.getIntervalMinutes()))
             .isAfter(now)) {
             return false;
         }
-        String content = groupMemories.read(group.getProjectId(), topicId).getContent();
+        String content = topicMemories.read(topic.getProjectId(), topicId).getContent();
         return !content.isBlank() && !document.version(content).equals(meta.discoveredVersion());
     }
 
@@ -223,23 +223,23 @@ public class ProjectMemoryDiscoveryService {
      * 项目默认 Topic：建议统一发到这里，来源 Topic只决定建议内容。
      */
     private Long defaultTopic(Long projectId) {
-        TopicEntity group =
-            groups.selectOne(
+        TopicEntity topic =
+            topics.selectOne(
                 Wrappers.<TopicEntity>lambdaQuery()
                     .eq(TopicEntity::getProjectId, projectId)
                     .eq(TopicEntity::getKind, TopicEntity.KIND_TOPIC)
                     .eq(TopicEntity::getDefaultTopic, true));
-        if (group == null) {
+        if (topic == null) {
             throw new IllegalStateException("项目缺少默认 Topic, projectId=" + projectId);
         }
-        return group.getId();
+        return topic.getId();
     }
 
     /**
      * 模型没有发现值得写入的内容时返回 null。
      */
     private String askModel(
-        ProjectMemoryResponse projectMemory, String sourceTopicName, String groupMemory) {
+        ProjectMemoryResponse projectMemory, String sourceTopicName, String topicMemory) {
         String input =
             "当前项目记忆（memory.md 全文）：\n"
                 + (projectMemory.getContent().isBlank()
@@ -248,7 +248,7 @@ public class ProjectMemoryDiscoveryService {
                 + "\n\n来源 Topic「"
                 + sourceTopicName
                 + "」的Topic 记忆（由后台从该 Topic消息提炼）：\n"
-                + groupMemory;
+                + topicMemory;
         String text = model.complete(systemPrompt(sourceTopicName), input);
         if (text == null || text.isBlank()) {
             throw new IllegalStateException("模型没有返回项目记忆更新建议");

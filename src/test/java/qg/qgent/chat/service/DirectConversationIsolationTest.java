@@ -37,7 +37,7 @@ class DirectConversationIsolationTest {
                     mock(ProjectMemberMapper.class),
                     groupUsers,
                     mock(MessageMapper.class),
-                    mock(TopicReadStateMapper.class),
+                    new ConversationState(mock(MessageMapper.class), mock(TopicReadStateMapper.class)),
                     mock(UserTopicPreferenceMapper.class),
                     access,
                     mock(EventService.class),

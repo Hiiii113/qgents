@@ -13,17 +13,17 @@ import qg.qgent.common.web.ApiResponse;
 import qg.qgent.common.web.RequestIdFilter;
 
 /**
- * 项目Topic接口：查询群信息与成员、修改群资料，以及管理当前用户的已读和置顶状态。
- * 默认 Topic随项目创建，也支持新建群及邀请项目成员和 Agent。
+ * 项目Topic接口：查询Topic 信息与成员、修改Topic 资料，以及管理当前用户的已读和置顶状态。
+ * 默认 Topic随项目创建，也支持受限 Topic及邀请项目成员和 Agent。
  */
 @RestController
 @RequestMapping("/api/v1")
 public class TopicController {
 
-    private final TopicService groupService;
+    private final TopicService topicService;
 
-    public TopicController(TopicService groupService) {
-        this.groupService = groupService;
+    public TopicController(TopicService topicService) {
+        this.topicService = topicService;
     }
 
     /**
@@ -34,11 +34,11 @@ public class TopicController {
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         HttpServletRequest request) {
-        return ok(groupService.list(userId, projectId), request);
+        return ok(topicService.list(userId, projectId), request);
     }
 
     /**
-     * 创建项目内Topic，创建者自动入群。
+     * 创建项目内Topic，创建者自动加入 Topic。
      */
     @PostMapping("/projects/{projectId}/topics")
     public ApiResponse<?> create(
@@ -46,7 +46,7 @@ public class TopicController {
         @PathVariable Long projectId,
         @Valid @RequestBody TopicCreateRequest body,
         HttpServletRequest request) {
-        return ok(groupService.create(userId, projectId, body), request);
+        return ok(topicService.create(userId, projectId, body), request);
     }
 
     /**
@@ -59,7 +59,7 @@ public class TopicController {
         @PathVariable Long topicId,
         @Valid @RequestBody TopicInviteRequest body,
         HttpServletRequest request) {
-        return ok(groupService.invite(userId, projectId, topicId, body), request);
+        return ok(topicService.invite(userId, projectId, topicId, body), request);
     }
 
     /**
@@ -71,11 +71,11 @@ public class TopicController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         HttpServletRequest request) {
-        return ok(groupService.get(userId, projectId, topicId), request);
+        return ok(topicService.get(userId, projectId, topicId), request);
     }
 
     /**
-     * 修改群名称和描述；仅群创建者或项目管理员可操作，未提供的字段保持原值。
+     * 修改Topic 名称和描述；仅Topic 创建者或项目管理员可操作，未提供的字段保持原值。
      */
     @PatchMapping("/projects/{projectId}/topics/{topicId}")
     public ApiResponse<?> update(
@@ -84,7 +84,7 @@ public class TopicController {
         @PathVariable Long topicId,
         @Valid @RequestBody TopicUpdateRequest body,
         HttpServletRequest request) {
-        return ok(groupService.update(userId, projectId, topicId, body), request);
+        return ok(topicService.update(userId, projectId, topicId, body), request);
     }
 
     /**
@@ -96,7 +96,7 @@ public class TopicController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         HttpServletRequest request) {
-        return ok(groupService.members(userId, projectId, topicId), request);
+        return ok(topicService.members(userId, projectId, topicId), request);
     }
 
     /**
@@ -108,7 +108,7 @@ public class TopicController {
         @PathVariable Long projectId,
         @PathVariable Long topicId,
         HttpServletRequest request) {
-        return ok(groupService.markRead(userId, projectId, topicId), request);
+        return ok(topicService.markRead(userId, projectId, topicId), request);
     }
 
     /**
@@ -121,7 +121,7 @@ public class TopicController {
         @PathVariable Long topicId,
         @Valid @RequestBody TopicPinRequest body,
         HttpServletRequest request) {
-        return ok(groupService.setPinned(userId, projectId, topicId, body.getPinned()), request);
+        return ok(topicService.setPinned(userId, projectId, topicId, body.getPinned()), request);
     }
 
     private ApiResponse<?> ok(Object data, HttpServletRequest request) {

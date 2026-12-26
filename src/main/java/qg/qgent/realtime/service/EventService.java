@@ -24,15 +24,15 @@ public class EventService {
     private static final Logger log = LoggerFactory.getLogger(EventService.class);
 
     private final ProjectMemberMapper projectMemberMapper;
-    private final TopicMapper groupMapper;
+    private final TopicMapper topicMapper;
     private final RealtimeHub realtimeHub;
 
     public EventService(
         ProjectMemberMapper projectMemberMapper,
-        TopicMapper groupMapper,
+        TopicMapper topicMapper,
         RealtimeHub realtimeHub) {
         this.projectMemberMapper = projectMemberMapper;
-        this.groupMapper = groupMapper;
+        this.topicMapper = topicMapper;
         this.realtimeHub = realtimeHub;
     }
 
@@ -83,13 +83,13 @@ public class EventService {
     }
 
     /**
-     * 群会话按Topic 成员推送，默认 Topic与不属于任何群的事件按项目成员推送。
+     * 受限会话按Topic 成员推送，默认 Topic与不关联会话的事件按项目成员推送。
      */
     private Set<Long> projectRecipients(Long projectId, Long topicId) {
         if (topicId != null) {
-            TopicEntity group = groupMapper.selectById(topicId);
-            if (group != null && Boolean.FALSE.equals(group.getDefaultTopic())) {
-                return Set.copyOf(groupMapper.selectUserIds(topicId));
+            TopicEntity topic = topicMapper.selectById(topicId);
+            if (topic != null && Boolean.FALSE.equals(topic.getDefaultTopic())) {
+                return Set.copyOf(topicMapper.selectUserIds(topicId));
             }
         }
         return projectMemberMapper.selectMembers(projectId).stream()

@@ -27,6 +27,7 @@ import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
 import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
 import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
 import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.web.ApiException;
@@ -47,7 +48,6 @@ class DirectMessageServiceTest {
     private final TopicUserMapper groupUsers = mock(TopicUserMapper.class);
     private final MessageMapper messages = mock(MessageMapper.class);
     private final MessageService messageService = mock(MessageService.class);
-    private final TopicService groupService = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
     private final ProjectMapper projects = mock(ProjectMapper.class);
@@ -60,9 +60,8 @@ class DirectMessageServiceTest {
                     conversations,
                     groups,
                     groupUsers,
-                    messages,
+                    new ConversationState(messages, mock(TopicReadStateMapper.class)),
                     messageService,
-                    groupService,
                     access,
                     projectMembers,
                     projects,

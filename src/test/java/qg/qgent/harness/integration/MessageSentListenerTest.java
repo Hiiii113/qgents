@@ -55,7 +55,7 @@ class MessageSentListenerTest {
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
         when(messageService.agentInstruction(message)).thenReturn("你好");
-        when(groupService.groupAgentIds(event.topicId()))
+        when(groupService.topicAgentIds(event.topicId()))
                 .thenReturn(List.of(firstAgent, secondAgent));
 
         when(agents.admitMention(any(), anyLong(), anyString()))
@@ -76,7 +76,7 @@ class MessageSentListenerTest {
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
         when(messageService.agentInstruction(message)).thenReturn("你好");
-        when(groupService.groupAgentIds(event.topicId()))
+        when(groupService.topicAgentIds(event.topicId()))
                 .thenReturn(List.of(failingAgent, otherAgent));
         when(agents.admitMention(event, failingAgent, "你好"))
                 .thenThrow(new IllegalStateException("沙箱不可用"));
@@ -96,7 +96,7 @@ class MessageSentListenerTest {
         MessageEntity message = new MessageEntity();
         message.setContent("{\"text\":\"你好\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
-        when(groupService.groupAgentIds(event.topicId())).thenReturn(List.of(groupAgent));
+        when(groupService.topicAgentIds(event.topicId())).thenReturn(List.of(groupAgent));
 
         listener.onMessageSent(event);
 
@@ -112,7 +112,7 @@ class MessageSentListenerTest {
         message.setContent("{\"text\":\"补充要求\"}");
         when(messages.selectById(event.messageId())).thenReturn(message);
         when(messageService.agentInstruction(message)).thenReturn("补充要求");
-        when(groupService.groupAgentIds(event.topicId())).thenReturn(List.of(agentId));
+        when(groupService.topicAgentIds(event.topicId())).thenReturn(List.of(agentId));
 
         when(agents.admitMention(any(), eq(agentId), eq("补充要求")))
                 .thenReturn(() -> {});
@@ -153,7 +153,7 @@ class MessageSentListenerTest {
         when(messages.selectById(msg2Id)).thenReturn(m2);
         when(messageService.agentInstruction(m1)).thenReturn("第一步");
         when(messageService.agentInstruction(m2)).thenReturn("第二步");
-        when(groupService.groupAgentIds(topicId)).thenReturn(List.of(agentId));
+        when(groupService.topicAgentIds(topicId)).thenReturn(List.of(agentId));
 
         CopyOnWriteArrayList<Long> admittedSequences = new CopyOnWriteArrayList<>();
         when(agents.admitMention(any(), eq(agentId), anyString()))
@@ -230,7 +230,7 @@ class MessageSentListenerTest {
         m2.setContent("{\"text\":\"第二步\"}");
         when(messages.selectById(msg2Id)).thenReturn(m2);
         when(messageService.agentInstruction(m2)).thenReturn("第二步");
-        when(groupService.groupAgentIds(topicId)).thenReturn(List.of(agentId));
+        when(groupService.topicAgentIds(topicId)).thenReturn(List.of(agentId));
 
         CopyOnWriteArrayList<Long> admittedSequences = new CopyOnWriteArrayList<>();
         when(agents.admitMention(any(), eq(agentId), anyString()))

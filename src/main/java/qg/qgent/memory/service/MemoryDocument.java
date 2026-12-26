@@ -18,7 +18,7 @@ import java.time.ZoneOffset;
 import java.util.HexFormat;
 
 /**
- * 三种记忆共用的一份 memory.md：项目、群和 Agent 私有记忆只是所在目录不同，读写策略相同。
+ * 三种记忆共用的一份 memory.md：项目、Topic 和 Agent 私有记忆只是所在目录不同，读写策略相同。
  * <p>
  * 超出上下文字符预算时拒绝写入，不截断；写入先落临时文件再原子替换，避免进程中断留下半篇记忆。
  */

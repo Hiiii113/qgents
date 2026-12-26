@@ -5,7 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 /**
- * 设置 / 取消群置顶请求（个人偏好，仅影响当前用户）。
+ * 设置 / 取消Topic 置顶请求（个人偏好，仅影响当前用户）。
  */
 @Data
 public class TopicPinRequest {

@@ -6,7 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * 群最新消息摘要，作为群列表的 latestMessage 返回。
+ * 会话最新消息摘要，作为Topic 列表的 latestMessage 返回。
  * <p>
  * senderName 为用户昵称或 Agent 名称；SYSTEM 消息无发送者，senderName 为空。
  * text 仅对 TEXT 等含 {@code $.text} 的消息可取到，其他类型为空；

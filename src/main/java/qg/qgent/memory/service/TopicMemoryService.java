@@ -15,14 +15,14 @@ import java.util.concurrent.locks.ReentrantLock;
  * Topic记忆：每个 Topic在项目目录 topics/&lt;topicId&gt;/memory.md 保存独立正文，
  * 同目录的 memory-meta.json 记录 revision 和提炼进度。
  * <p>
- * 同一群的读改写由进程内的群级锁串行；后台提炼再以 revision 做乐观锁，
+ * 同一 Topic的读改写由进程内的Topic 锁串行；后台提炼再以 revision 做乐观锁，
  * 提炼期间 Agent 改过正文时放弃旧结果，不覆盖新改动。
  */
 @Service
 public class TopicMemoryService {
 
     private final ProjectAccessService access;
-    private final TopicService groups;
+    private final TopicService topics;
     private final ProjectDirectoryService directories;
     private final MemoryDocument document;
     private final TopicMemoryMetaStore metaStore;
@@ -30,12 +30,12 @@ public class TopicMemoryService {
 
     public TopicMemoryService(
         ProjectAccessService access,
-        TopicService groups,
+        TopicService topics,
         ProjectDirectoryService directories,
         MemoryDocument document,
         TopicMemoryMetaStore metaStore) {
         this.access = access;
-        this.groups = groups;
+        this.topics = topics;
         this.directories = directories;
         this.document = document;
         this.metaStore = metaStore;
@@ -47,7 +47,7 @@ public class TopicMemoryService {
     public TopicMemoryResponse get(Long actor, Long projectId, Long topicId) {
         access.requireProjectAdmin(projectId, actor);
         // 私聊没有Topic 记忆，也不给管理员留越过双方的入口。
-        groups.requireTopic(projectId, topicId, actor);
+        topics.requireTopic(projectId, topicId, actor);
         return read(projectId, topicId);
     }
 
@@ -55,7 +55,7 @@ public class TopicMemoryService {
      * 读取Topic 记忆；尚未提炼时返回空正文。
      */
     public TopicMemoryResponse read(Long projectId, Long topicId) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         return new TopicMemoryResponse(
             id(projectId),
             id(topicId),
@@ -64,10 +64,10 @@ public class TopicMemoryService {
     }
 
     /**
-     * 读取正文和当前 revision；两者在同一把群锁内读取，后台提炼据此做乐观锁比对。
+     * 读取正文和当前 revision；两者在同一把Topic 锁内读取，后台提炼据此做乐观锁比对。
      */
     public TopicMemorySnapshot readWithRevision(Long projectId, Long topicId) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -81,12 +81,12 @@ public class TopicMemoryService {
     }
 
     /**
-     * Agent 按片段改写Topic 记忆：持有群锁，遵循唯一锚点规则，写入后 revision 自增。
+     * Agent 按片段改写Topic 记忆：持有Topic 锁，遵循唯一锚点规则，写入后 revision 自增。
      *
      * @return 写入后的 revision
      */
     public long edit(Long projectId, Long topicId, String anchor, String replacement) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -98,12 +98,12 @@ public class TopicMemoryService {
     }
 
     /**
-     * Agent 整篇重写Topic 记忆：持有群锁，超出上下文预算时拒绝写入，成功后 revision 自增。
+     * Agent 整篇重写Topic 记忆：持有Topic 锁，超出上下文预算时拒绝写入，成功后 revision 自增。
      *
      * @return 写入后的 revision
      */
     public long writeByAgent(Long projectId, Long topicId, String content) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -115,7 +115,7 @@ public class TopicMemoryService {
     }
 
     /**
-     * 后台提炼写回：持有群锁，只有当前 revision 仍是提炼开始时读到的版本才写入。
+     * 后台提炼写回：持有Topic 锁，只有当前 revision 仍是提炼开始时读到的版本才写入。
      * <p>
      * 版本不一致说明提炼期间 Agent 改过正文，本次结果作废并返回 false；
      * 版本一致时同时推进提炼水位 processedThrough。
@@ -126,7 +126,7 @@ public class TopicMemoryService {
         long expectedRevision,
         String newContent,
         long processedThrough) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -143,17 +143,17 @@ public class TopicMemoryService {
     }
 
     /**
-     * 调度元数据；文件不存在时返回默认值。只读快照，写入统一走本类的群锁方法。
+     * 调度元数据；文件不存在时返回默认值。只读快照，写入统一走本类的Topic 锁方法。
      */
     public TopicMemoryMeta meta(Long projectId, Long topicId) {
-        return metaStore.read(directories.groupRootPath(projectId, topicId));
+        return metaStore.read(directories.topicRootPath(projectId, topicId));
     }
 
     /**
      * 项目记忆发现完成后记录读过的Topic 记忆版本和发现时间，不改变正文版本。
      */
     public void markDiscovered(Long projectId, Long topicId, String version, Instant at) {
-        Path directory = directories.groupRoot(projectId, topicId);
+        Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -167,7 +167,7 @@ public class TopicMemoryService {
      * Topic 成员校验：读写Topic 记忆的工具都要先经过这里，沿用Topic的成员规则。
      */
     public void requireMember(Long actor, Long projectId, Long topicId) {
-        groups.requireTopic(projectId, topicId, actor);
+        topics.requireTopic(projectId, topicId, actor);
     }
 
     private long bumpRevision(Path directory) {
@@ -178,7 +178,7 @@ public class TopicMemoryService {
     }
 
     /**
-     * 群级锁：同一群的读改写串行；按Topic ID 懒创建，进程内有效。
+     * Topic 锁：同一 Topic的读改写串行；按Topic ID 懒创建，进程内有效。
      */
     private ReentrantLock lock(Long topicId) {
         return locks.computeIfAbsent(topicId, ignored -> new ReentrantLock());

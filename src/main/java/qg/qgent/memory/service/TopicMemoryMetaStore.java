@@ -44,7 +44,7 @@ public class TopicMemoryMetaStore {
     }
 
     /**
-     * 整篇替换元数据；调用方负责先持有群级锁。
+     * 整篇替换元数据；调用方负责先持有Topic 锁。
      */
     public void write(Path directory, TopicMemoryMeta meta) {
         Path file = metaFile(directory);

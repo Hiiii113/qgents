@@ -649,7 +649,7 @@ class AgentChatServiceTest {
                                         backendAgent.toString(), "后端 Agent", null, null, "AGENT", "负责后端"),
                                 new qg.qgent.chat.dto.TopicMemberResponse(
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "负责前端")));
-        when(fixture.groups().groupAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
+        when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
         when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
@@ -879,7 +879,7 @@ class AgentChatServiceTest {
                                         backendAgent.toString(), "后端 Agent", null, null, "AGENT", "后端"),
                                 new qg.qgent.chat.dto.TopicMemberResponse(
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "前端")));
-        when(fixture.groups().groupAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
+        when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
         when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
@@ -1433,7 +1433,7 @@ class AgentChatServiceTest {
                     return reply("当前 Topic没有相关消息");
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
+        when(fixture.groups().topicAgentIds(source)).thenReturn(List.of(fixture.agentId()));
         when(fixture.history().searchChatHistory(actor, project, group, "登录", null, null, 10))
                 .thenReturn(
                         new ChatHistoryService.SearchResult(

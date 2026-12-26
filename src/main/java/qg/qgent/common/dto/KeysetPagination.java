@@ -31,7 +31,7 @@ public final class KeysetPagination {
     /**
      * 解析绑定 scope 的游标；空游标返回 null，超过 512 字符按无效处理。
      */
-    public static Long decodeCursor(String cursor, String expectedScope) {
+    public static Long decodeCursor(String cursor, String expectedScope, String... previousScopes) {
         if (cursor == null || cursor.isBlank()) {
             return null;
         }
@@ -42,7 +42,11 @@ public final class KeysetPagination {
             String decoded =
                 new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
             int separator = decoded.lastIndexOf('|');
-            if (separator <= 0 || !expectedScope.equals(decoded.substring(0, separator))) {
+            if (separator <= 0) {
+                throw new IllegalArgumentException();
+            }
+            String actualScope = decoded.substring(0, separator);
+            if (!expectedScope.equals(actualScope) && !List.of(previousScopes).contains(actualScope)) {
                 throw new IllegalArgumentException();
             }
             return Long.valueOf(decoded.substring(separator + 1));

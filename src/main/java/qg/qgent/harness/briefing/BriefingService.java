@@ -39,11 +39,11 @@ public class BriefingService {
 
     private static final int RECENT_MESSAGES = 30;
 
-    private final TopicService groups;
+    private final TopicService topics;
     private final ChatHistoryService history;
     private final SkillService skills;
     private final ProjectMemoryService projectMemory;
-    private final TopicMemoryService groupMemory;
+    private final TopicMemoryService topicMemory;
     private final AgentMemoryService agentMemories;
     private final AgentPlanService plans;
     private final WorkspaceService workspaces;
@@ -52,21 +52,21 @@ public class BriefingService {
 
     @Autowired
     public BriefingService(
-        TopicService groups,
+        TopicService topics,
         ChatHistoryService history,
         SkillService skills,
         ProjectMemoryService projectMemory,
-        TopicMemoryService groupMemory,
+        TopicMemoryService topicMemory,
         AgentMemoryService agentMemories,
         AgentPlanService plans,
         WorkspaceService workspaces,
         WorkspaceRepositoryService repositories,
         Clock clock) {
-        this.groups = groups;
+        this.topics = topics;
         this.history = history;
         this.skills = skills;
         this.projectMemory = projectMemory;
-        this.groupMemory = groupMemory;
+        this.topicMemory = topicMemory;
         this.agentMemories = agentMemories;
         this.plans = plans;
         this.workspaces = workspaces;
@@ -209,7 +209,7 @@ public class BriefingService {
             appendMemorySection(
                 briefing,
                 "topic_memory",
-                groupMemory.read(request.projectId(), request.conversationId()).getContent());
+                topicMemory.read(request.projectId(), request.conversationId()).getContent());
         }
         if (request.scope() == Scope.ROOT) {
             String plan =
@@ -237,7 +237,7 @@ public class BriefingService {
     }
 
     public List<TopicMemberResponse> topicMembers(Long actor, Long projectId, Long topicId) {
-        return groups.members(actor, projectId, topicId);
+        return topics.members(actor, projectId, topicId);
     }
 
     private String buildIdentity(AgentEntity agent, boolean root, boolean direct) {
@@ -342,15 +342,15 @@ public class BriefingService {
     }
 
     private String buildTopicSession(Long actor, Long projectId, Long topicId) {
-        TopicEntity group = groups.requireTopic(projectId, topicId, actor);
+        TopicEntity topic = topics.requireTopic(projectId, topicId, actor);
         StringBuilder session = new StringBuilder();
         session.append("Type: Topic\n")
             .append("Topic: ")
-            .append(group.getName())
+            .append(topic.getName())
             .append(" (ID ")
             .append(topicId)
             .append(')');
-        List<TopicMemberResponse> members = groups.members(actor, projectId, topicId);
+        List<TopicMemberResponse> members = topics.members(actor, projectId, topicId);
         if (members != null && !members.isEmpty()) {
             session.append("\nMembers:");
             for (TopicMemberResponse member : members) {

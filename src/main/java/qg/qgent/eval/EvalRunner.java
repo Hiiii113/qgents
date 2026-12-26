@@ -79,7 +79,7 @@ public class EvalRunner {
     private final UserMapper userMapper;
     private final ProjectService projectService;
     private final ProjectMemberMapper projectMemberMapper;
-    private final TopicService groupService;
+    private final TopicService topicService;
     private final AgentService agentService;
     private final MessageMapper messageMapper;
     private final SkillMapper skillMapper;
@@ -680,7 +680,7 @@ public class EvalRunner {
         addProjectMember(projectId, memberId);
 
         TopicResponse defaultTopic =
-            groupService.ensureProjectTopic(projectId, adminId, project.getName());
+            topicService.ensureProjectTopic(projectId, adminId, project.getName());
         Long defaultTopicId = Long.parseLong(defaultTopic.getId());
         AgentEntity agent = agentService.defaultAgent(projectId);
         EvalCase.InitialState state = evalCase.getInitialState();
@@ -728,7 +728,7 @@ public class EvalRunner {
                 if (other.isRequesterInTopic() && !creator.equals(adminId)) {
                     req.setUserIds(List.of(adminId));
                 }
-                TopicResponse created = groupService.create(creator, projectId, req);
+                TopicResponse created = topicService.create(creator, projectId, req);
                 Long otherTopicId = Long.parseLong(created.getId());
                 if (other.getTopicMemory() != null && !other.getTopicMemory().isBlank()) {
                     groupMemoryService.writeByAgent(

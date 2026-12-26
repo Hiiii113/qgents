@@ -1,5 +1,6 @@
 package qg.qgent.chat.tool;
 
+import qg.qgent.chat.service.ConversationState;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
@@ -34,7 +35,7 @@ class CrossTopicToolsTest {
     private final TopicAgentMapper groupAgents = mock(TopicAgentMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final TopicService groups = new TopicService(groupMapper, projectMembers, groupUsers, messages,
-        mock(TopicReadStateMapper.class), mock(UserTopicPreferenceMapper.class), access, mock(EventService.class), groupAgents, mock(AgentService.class));
+        new ConversationState(messages, mock(TopicReadStateMapper.class)), mock(UserTopicPreferenceMapper.class), access, mock(EventService.class), groupAgents, mock(AgentService.class));
     private ChatHistoryService history;
     private TopicMemoryService memories;
     private TopicEntity defaultTopic;

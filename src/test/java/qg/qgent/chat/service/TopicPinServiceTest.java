@@ -49,7 +49,7 @@ class TopicPinServiceTest {
                     projectMemberMapper,
                     mock(qg.qgent.chat.mapper.TopicUserMapper.class),
                     messageMapper,
-                    groupReadStateMapper,
+                    new ConversationState(messageMapper, groupReadStateMapper),
                     userTopicPreferenceMapper,
                     access,
                     eventService,
@@ -72,12 +72,11 @@ class TopicPinServiceTest {
     @BeforeEach
     void stubDefaults() {
         when(groupMapper.selectById(topicId)).thenReturn(projectChat());
-        when(projectMemberMapper.countMembers(projectId)).thenReturn(0L);
     }
 
     @Test
     void listMarksPinnedTopics() {
-        when(groupMapper.listByProject(projectId)).thenReturn(List.of(projectChat()));
+        when(groupMapper.listVisibleByProject(projectId, memberA)).thenReturn(List.of(projectChat()));
         when(messageMapper.selectLatestByTopicIds(List.of(topicId))).thenReturn(List.of());
         when(messageMapper.countUnreadByTopicIds(List.of(topicId), memberA)).thenReturn(List.of());
         when(messageMapper.countMentionUnreadByTopicIds(
@@ -95,7 +94,7 @@ class TopicPinServiceTest {
 
     @Test
     void listDefaultsUnpinnedTopicsToFalse() {
-        when(groupMapper.listByProject(projectId)).thenReturn(List.of(projectChat()));
+        when(groupMapper.listVisibleByProject(projectId, memberA)).thenReturn(List.of(projectChat()));
         when(messageMapper.selectLatestByTopicIds(List.of(topicId))).thenReturn(List.of());
         when(messageMapper.countUnreadByTopicIds(List.of(topicId), memberA)).thenReturn(List.of());
         when(messageMapper.countMentionUnreadByTopicIds(

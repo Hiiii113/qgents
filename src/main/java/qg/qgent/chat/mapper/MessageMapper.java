@@ -20,10 +20,10 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
     /**
      * 计算Topic 内下一个单调递增消息序号。
      * <p>
-     * 调用方必须在事务内先持有群行锁（topics FOR UPDATE），避免并发重号。
+     * 调用方必须在事务内先持有会话行锁（topics FOR UPDATE），避免并发重号。
      *
      * @param topicId 项目Topic ID
-     * @return 下一个序号（当前最大值 + 1，空群为 1）
+     * @return 下一个序号（当前最大值 + 1，空会话为 1）
      */
     Long nextSequence(@Param("topicId") Long topicId);
 
@@ -43,10 +43,10 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
         @Param("limit") int limit);
 
     /**
-     * 批量查询指定群的最新一条消息摘要。调用方必须先完成项目与Topic 成员权限校验。
+     * 批量查询指定会话的最新一条消息摘要。调用方必须先完成项目与Topic 成员权限校验。
      *
      * @param topicIds 已确认可见的Topic ID
-     * @return 每个有消息群的最新消息摘要
+     * @return 每个有消息的会话的最新消息摘要
      */
     List<TopicLatestMessageRow> selectLatestByTopicIds(@Param("topicIds") List<Long> topicIds);
 
@@ -69,18 +69,18 @@ public interface MessageMapper extends BaseMapper<MessageEntity> {
         @Param("limit") int limit);
 
     /**
-     * 批量计算指定可见群的未读消息数（排除本人消息）。
+     * 批量计算指定可见会话的未读消息数（排除本人消息）。
      * <p>已读游标通过 LEFT JOIN 一次关联，避免对每条消息执行相关子查询。</p>
      *
      * @param topicIds 已确认可见的Topic ID
      * @param userId   当前用户 ID
-     * @return Topic ID → 未读数，仅返回未读数大于 0 的群
+     * @return Topic ID → 未读数，仅返回未读数大于 0 的 Topic
      */
     List<TopicUnreadRow> countUnreadByTopicIds(
         @Param("topicIds") List<Long> topicIds, @Param("userId") Long userId);
 
     /**
-     * 统计当前用户在指定可见群中「@ 我」的未读消息数（排除本人消息）。
+     * 统计当前用户在指定可见Topic 内「@ 我」的未读消息数（排除本人消息）。
      * mentions 为 JSON 数组（如 {@code [{"type":"USER","id":"..."}]}），用 JSON_CONTAINS 匹配
      * {@code {"type":"USER","id":当前用户}}；未读 = sequence_no 大于已读游标。
      * <p>

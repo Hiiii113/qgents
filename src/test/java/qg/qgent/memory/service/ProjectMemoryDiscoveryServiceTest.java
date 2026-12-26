@@ -1,5 +1,6 @@
 package qg.qgent.memory.service;
 
+import qg.qgent.chat.service.ConversationState;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -107,7 +108,7 @@ class ProjectMemoryDiscoveryServiceTest {
                         mock(ProjectMemberMapper.class),
                         mock(TopicUserMapper.class),
                         messageMapper,
-                        mock(TopicReadStateMapper.class),
+                        new ConversationState(messageMapper, mock(TopicReadStateMapper.class)),
                         mock(UserTopicPreferenceMapper.class),
                         access,
                         events,

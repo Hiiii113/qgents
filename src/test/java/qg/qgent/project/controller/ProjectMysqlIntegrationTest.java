@@ -1,5 +1,6 @@
 package qg.qgent.project.controller;
 
+import qg.qgent.chat.service.ConversationState;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -56,7 +57,7 @@ class ProjectMysqlIntegrationTest {
             var avatars = mock(AvatarStorageService.class);
             var topics = new TopicService(db.mapper(TopicMapper.class), members,
                 db.mapper(TopicUserMapper.class), db.mapper(MessageMapper.class),
-                db.mapper(TopicReadStateMapper.class), db.mapper(UserTopicPreferenceMapper.class),
+                new ConversationState(db.mapper(MessageMapper.class), db.mapper(TopicReadStateMapper.class)), db.mapper(UserTopicPreferenceMapper.class),
                 access, events, db.mapper(TopicAgentMapper.class), agents);
             context.registerBean(TopicService.class, () -> topics);
             context.refresh();
