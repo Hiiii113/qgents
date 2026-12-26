@@ -9,8 +9,6 @@ import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.harness.dto.AgentPlanResponse;
 import qg.qgent.harness.dto.AgentRunSnapshot;
-import qg.qgent.harness.dto.ExecutionStep;
-import qg.qgent.harness.dto.ExecutionStepStatus;
 import qg.qgent.harness.dto.RunWorkspace;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.AgentRunToolEntity;
@@ -19,21 +17,20 @@ import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.harness.service.AgentPlanService;
 import qg.qgent.harness.runtime.AgentRunSnapshotQuery.LiveSnapshot;
-import qg.qgent.harness.runtime.AgentRunSnapshotQuery.PlanAdoption;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.realtime.service.RealtimeHub;
 import qg.qgent.realtime.websocket.RealtimeFrame;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 
-import static qg.qgent.harness.runtime.AgentRunSnapshotQuery.*;
+import static qg.qgent.harness.runtime.AgentRunSnapshotQuery.agentAvatar;
+import static qg.qgent.harness.runtime.AgentRunSnapshotQuery.agentName;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 一次 Agent 根运行的可展示进度与实时事件出口。
@@ -56,7 +53,7 @@ public class AgentStreamService {
     private final RealtimeHub realtime;
     private final AgentMapper agents;
     private final AgentRunSnapshotQuery snapshots;
-    private final Map<Long, LiveRun> live = new ConcurrentHashMap<>();
+    private final Map<Long, AgentRunStreamState> live = new ConcurrentHashMap<>();
 
     public AgentStreamService(
         AgentRunMapper runs,
@@ -83,12 +80,15 @@ public class AgentStreamService {
         }
         AgentEntity agent = agents.selectById(run.getAgentId());
         RunWorkspace initialWorkspace = snapshots.resolveWorkspace(run.getWorkspaceId());
-        LiveRun state =
+        AgentRunStreamState state =
             live.computeIfAbsent(
                 run.getId(),
-                ignored -> new LiveRun(run, agentName(agent, run.getAgentId()), agentAvatar(agent), initialWorkspace));
-        beginRound(state);
-        return new RootSink(state, true);
+                ignored -> new AgentRunStreamState(
+                    run, agentName(agent, run.getAgentId()), agentAvatar(agent), initialWorkspace));
+        if (state.beginRound()) {
+            state.drainUpdates(this::broadcast);
+        }
+        return new RootSink(state);
     }
 
     /**
@@ -98,23 +98,9 @@ public class AgentStreamService {
         if (rootRunId == null || workspace == null) {
             return;
         }
-        LiveRun state = live.get(rootRunId);
-        if (state == null) {
-            return;
-        }
-        RunWorkspace next = RunWorkspace.of(workspace);
-        boolean changed;
-        synchronized (state) {
-            if (state.closed || Objects.equals(state.workspace, next)) {
-                return;
-            }
-            state.workspace = next;
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-            changed = true;
-        }
-        if (changed) {
-            drainFrames(state);
+        AgentRunStreamState state = live.get(rootRunId);
+        if (state != null && state.changeWorkspace(RunWorkspace.of(workspace))) {
+            state.drainUpdates(this::broadcast);
         }
     }
 
@@ -125,38 +111,20 @@ public class AgentStreamService {
         if (rootRunId == null) {
             return;
         }
-        LiveRun state = live.get(rootRunId);
-        if (state == null) {
-            return;
+        AgentRunStreamState state = live.get(rootRunId);
+        if (state != null && state.updatePlan(plan)) {
+            state.drainUpdates(this::broadcast);
         }
-        synchronized (state) {
-            if (state.closed) {
-                return;
-            }
-            state.planAdoption = PlanAdoption.of(plan);
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-        }
-        drainFrames(state);
     }
 
     /**
      * 发布已持久化的状态变化（仅根运行），取消请求也能立即更新在线客户端。
      */
     public void statusChanged(Long runId, RunStatus status) {
-        LiveRun state = live.get(runId);
-        if (state == null) {
-            return;
+        AgentRunStreamState state = live.get(runId);
+        if (state != null && state.changeStatus(status)) {
+            state.drainUpdates(this::broadcast);
         }
-        synchronized (state) {
-            if (state.closed || state.status == status) {
-                return;
-            }
-            state.status = status;
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, status, revision));
-        }
-        drainFrames(state);
     }
 
     public List<AgentRunSnapshot> recentRuns(Long projectId, Long topicId, Long userId, int limit) {
@@ -172,186 +140,16 @@ public class AgentStreamService {
     }
 
     private LiveSnapshot liveSnapshot(Long runId) {
-        LiveRun state = live.get(runId);
-        if (state == null) return null;
-        synchronized (state) {
-            return new LiveSnapshot(
-                state.status, state.round, state.revision.get(),
-                state.planAdoption, state.workspace, snapshotSteps(state));
-        }
+        AgentRunStreamState state = live.get(runId);
+        return state == null ? null : state.snapshot();
     }
 
-    private void beginRound(LiveRun state) {
-        synchronized (state) {
-            if (state.closed) {
-                return;
-            }
-            state.round = state.roundCounter.incrementAndGet();
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-        }
-        drainFrames(state);
-    }
-
-    private void onStepStarted(
-        LiveRun state,
-        Long stepRunId,
-        String toolCallId,
-        String toolName,
-        String rawInput,
-        boolean fromSubagent,
-        LocalDateTime startedAt) {
-        String stepId = stepId(stepRunId, toolCallId);
-        String summary = ToolStepSummary.summary(toolName, rawInput);
-        String startedIso = iso(startedAt);
-        synchronized (state) {
-            if (state.closed) {
-                return;
-            }
-            MutableStep existing = state.steps.get(stepId);
-            if (existing != null && existing.status.isTerminal()) {
-                return;
-            }
-            if (existing == null) {
-                state.steps.put(
-                    stepId,
-                    new MutableStep(
-                        stepId,
-                        stepRunId,
-                        state.nextStepSequence++,
-                        summary,
-                        ExecutionStepStatus.RUNNING,
-                        fromSubagent,
-                        startedIso,
-                        null));
-            }
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-        }
-        drainFrames(state);
-    }
-
-    private void onStepFinished(
-        LiveRun state,
-        Long stepRunId,
-        String toolCallId,
-        String toolState,
-        LocalDateTime finishedAt) {
-        String stepId = stepId(stepRunId, toolCallId);
-        ExecutionStepStatus nextStatus = ToolStepSummary.fromToolState(toolState);
-        String finishedIso = iso(finishedAt);
-        synchronized (state) {
-            if (state.closed) {
-                return;
-            }
-            MutableStep step = state.steps.get(stepId);
-            if (step == null || step.status.isTerminal()) {
-                return;
-            }
-            step.status = nextStatus;
-            step.finishedAt = finishedIso;
-            long revision = state.revision.incrementAndGet();
-            emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-        }
-        drainFrames(state);
-    }
-
-    private void settleChildRunningSteps(LiveRun state, Long childRunId, RunStatus childStatus) {
-        ExecutionStepStatus fallback =
-            childStatus == RunStatus.CANCELLED
-                ? ExecutionStepStatus.CANCELLED
-                : ExecutionStepStatus.UNKNOWN;
-        String finishedIso = iso(LocalDateTime.now(ZoneOffset.UTC));
-        boolean changed = false;
-        synchronized (state) {
-            if (state.closed) {
-                return;
-            }
-            for (MutableStep step : state.steps.values()) {
-                if (childRunId.equals(step.runId) && !step.status.isTerminal()) {
-                    step.status = fallback;
-                    step.finishedAt = finishedIso;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                long revision = state.revision.incrementAndGet();
-                emit(state, "agent-run.updated", updatedPayload(state, state.status, revision));
-            }
-        }
-        if (changed) {
-            drainFrames(state);
-        }
-    }
-
-    private Map<String, Object> updatedPayload(LiveRun state, RunStatus status, long revision) {
-        boolean active = isActive(status);
-        PlanAdoption adoption = active ? state.planAdoption : PlanAdoption.NONE;
-        List<ExecutionStep> steps = active ? snapshotSteps(state) : List.of();
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("runId", state.run.getId().toString());
-        payload.put("parentRunId", null);
-        payload.put("rootRunId", state.run.getId().toString());
-        payload.put("projectId", state.run.getProjectId().toString());
-        payload.put("topicId", state.run.getTopicId().toString());
-        payload.put("agentId", state.run.getAgentId().toString());
-        payload.put("agentName", state.agentName);
-        payload.put("agentAvatarUrl", state.agentAvatarUrl);
-        payload.put("triggerMessageId", id(state.run.getTriggerMessageId()));
-        payload.put("createdBy", id(state.run.getCreatedBy()));
-        payload.put("status", status.name());
-        payload.put(
-            "failureCode",
-            state.run.getFailureCode() == null ? null : state.run.getFailureCode().name());
-        payload.put("round", state.round);
-        payload.put("rounds", rounds(state.run));
-        payload.put("promptTokens", orZero(state.run.getPromptTokens()));
-        payload.put("cachedTokens", orZero(state.run.getCachedTokens()));
-        payload.put("cacheHitRate", cacheHitRate(state.run));
-        payload.put("revision", revision);
-        payload.put("activity", activity(status, steps));
-        payload.put("planAdopted", adoption.adopted());
-        payload.put("currentPlanStep", adoption.currentStep());
-        payload.put("planCompletedCount", adoption.completedCount());
-        payload.put("planTotalCount", adoption.totalCount());
-        payload.put("workspace", active ? workspaceMap(state.workspace) : null);
-        payload.put("steps", stepMaps(steps));
-        payload.put("result", state.run.getResult());
-        payload.put("createdAt", iso(state.run.getCreatedAt()));
-        payload.put("finishedAt", iso(state.run.getFinishedAt()));
-        return payload;
-    }
-
-    private void emit(LiveRun state, String type, Map<String, Object> payload) {
-        state.pendingFrames.add(new PendingFrame(type, payload));
-    }
-
-    private void drainFrames(LiveRun state) {
-        synchronized (state.frameLock) {
-            while (true) {
-                PendingFrame frame;
-                synchronized (state) {
-                    frame = state.pendingFrames.poll();
-                    if (frame == null) {
-                        return;
-                    }
-                }
-                broadcast(state.run, frame.type(), frame.payload());
-            }
-        }
-    }
-
-    private void broadcast(AgentRunEntity run, String type, Map<String, Object> payload) {
+    private void broadcast(AgentRunEntity run, Map<String, Object> payload) {
         realtime.broadcastToUsers(
             topicMembers(run.getTopicId()),
             RealtimeFrame.of(
-                type,
-                "project",
-                run.getProjectId().toString(),
-                run.getTopicId().toString(),
-                null,
-                run.getId().toString(),
-                payload));
+                "agent-run.updated", "project", run.getProjectId().toString(),
+                run.getTopicId().toString(), null, run.getId().toString(), payload));
     }
 
     private Set<Long> topicMembers(Long topicId) {
@@ -363,44 +161,23 @@ public class AgentStreamService {
         }
     }
 
-    private static List<ExecutionStep> snapshotSteps(LiveRun state) {
-        if (state.steps.isEmpty()) {
-            return List.of();
-        }
-        List<ExecutionStep> result = new ArrayList<>(state.steps.size());
-        for (MutableStep step : state.steps.values()) {
-            result.add(step.toImmutable());
-        }
-        return result;
+    private void insertToolRun(
+        Long runId, int round, String toolCallId, String name, String input, LocalDateTime now) {
+        AgentRunToolEntity row = new AgentRunToolEntity();
+        row.setRunId(runId);
+        row.setToolCallId(toolCallId);
+        row.setTool(toolName(name));
+        row.setRound(round);
+        row.setState(AgentRunToolEntity.STATE_RUNNING);
+        row.setInput(truncate(input));
+        row.setStartedAt(now);
+        toolRuns.insert(row);
     }
 
-    private static List<Map<String, Object>> stepMaps(List<ExecutionStep> steps) {
-        if (steps.isEmpty()) {
-            return List.of();
-        }
-        List<Map<String, Object>> list = new ArrayList<>(steps.size());
-        for (ExecutionStep step : steps) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("stepId", step.stepId());
-            item.put("sequence", step.sequence());
-            item.put("summary", step.summary());
-            item.put("status", step.status().name());
-            item.put("fromSubagent", step.fromSubagent());
-            item.put("startedAt", step.startedAt());
-            item.put("finishedAt", step.finishedAt());
-            list.add(item);
-        }
-        return list;
-    }
-
-    private static Map<String, Object> workspaceMap(RunWorkspace workspace) {
-        if (workspace == null) {
-            return null;
-        }
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("workspaceId", workspace.workspaceId());
-        map.put("name", workspace.name());
-        return map;
+    // 运行已结束也要结算，保留工具的真实结果。
+    private void finishToolRun(
+        Long runId, String toolCallId, String state, String code, String output, LocalDateTime now) {
+        toolRuns.finish(runId, toolCallId, state, errorCode(code), truncate(output), now);
     }
 
     private static String toolName(String name) {
@@ -423,86 +200,18 @@ public class AgentStreamService {
             : text.substring(0, TOOL_TEXT_LIMIT) + "…";
     }
 
-    private record PendingFrame(String type, Map<String, Object> payload) {
-    }
-
-    private static final class MutableStep {
-        private final String stepId;
-        private final Long runId;
-        private final int sequence;
-        private final String summary;
-        private ExecutionStepStatus status;
-        private final boolean fromSubagent;
-        private final String startedAt;
-        private String finishedAt;
-
-        MutableStep(
-            String stepId,
-            Long runId,
-            int sequence,
-            String summary,
-            ExecutionStepStatus status,
-            boolean fromSubagent,
-            String startedAt,
-            String finishedAt) {
-            this.stepId = stepId;
-            this.runId = runId;
-            this.sequence = sequence;
-            this.summary = summary;
-            this.status = status;
-            this.fromSubagent = fromSubagent;
-            this.startedAt = startedAt;
-            this.finishedAt = finishedAt;
-        }
-
-        ExecutionStep toImmutable() {
-            return new ExecutionStep(
-                stepId, sequence, summary, status, fromSubagent, startedAt, finishedAt);
-        }
-    }
-
-    private static final class LiveRun {
-        private final AgentRunEntity run;
-        private final String agentName;
-        private final String agentAvatarUrl;
-        private final AtomicInteger roundCounter = new AtomicInteger();
-        private final AtomicLong revision = new AtomicLong();
-        private final LinkedHashMap<String, MutableStep> steps = new LinkedHashMap<>();
-        private final Object frameLock = new Object();
-        private final ArrayDeque<PendingFrame> pendingFrames = new ArrayDeque<>();
-        private int nextStepSequence = 1;
-        private RunStatus status;
-        private RunWorkspace workspace;
-        private PlanAdoption planAdoption = PlanAdoption.NONE;
-        private volatile int round;
-        private volatile boolean closed;
-
-        LiveRun(
-            AgentRunEntity run,
-            String agentName,
-            String agentAvatarUrl,
-            RunWorkspace workspace) {
-            this.run = run;
-            this.agentName = agentName;
-            this.agentAvatarUrl = agentAvatarUrl;
-            this.status = run.getStatus();
-            this.workspace = workspace;
-        }
-    }
-
     private final class RootSink implements RunStreamSink {
-        private final LiveRun state;
-        private boolean roundOpened;
+        private final AgentRunStreamState state;
+        private boolean roundOpened = true;
 
-        RootSink(LiveRun state, boolean roundOpened) {
+        RootSink(AgentRunStreamState state) {
             this.state = state;
-            this.roundOpened = roundOpened;
         }
 
         @Override
         public void roundStarted() {
             synchronized (state) {
-                if (state.closed) {
+                if (state.isClosed()) {
                     return;
                 }
                 if (roundOpened) {
@@ -510,30 +219,24 @@ public class AgentStreamService {
                     return;
                 }
             }
-            beginRound(state);
+            if (state.beginRound()) {
+                state.drainUpdates(AgentStreamService.this::broadcast);
+            }
         }
 
         @Override
-        public void delta(String text) {
-            // 过渡正文不进入聊天消息流，消息仅通过消息工具或最终回复整条投递。
-        }
+        public void delta(String text) {}
 
         @Override
         public void toolStarted(String toolCallId, String toolName, String input) {
-            if (state.closed) {
+            if (state.isClosed()) {
                 return;
             }
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-            AgentRunToolEntity row = new AgentRunToolEntity();
-            row.setRunId(state.run.getId());
-            row.setToolCallId(toolCallId);
-            row.setTool(toolName(toolName));
-            row.setRound(state.round);
-            row.setState(AgentRunToolEntity.STATE_RUNNING);
-            row.setInput(truncate(input));
-            row.setStartedAt(now);
-            toolRuns.insert(row);
-            onStepStarted(state, state.run.getId(), toolCallId, toolName, input, false, now);
+            insertToolRun(state.run().getId(), state.round(), toolCallId, toolName, input, now);
+            if (state.startStep(state.run().getId(), toolCallId, toolName, input, false, now)) {
+                state.drainUpdates(AgentStreamService.this::broadcast);
+            }
         }
 
         @Override
@@ -544,33 +247,21 @@ public class AgentStreamService {
             String errorCode,
             String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-            // 运行已结束也要结算，保留工具的真实结果。
-            toolRuns.finish(
-                state.run.getId(),
-                toolCallId,
-                toolState,
-                errorCode(errorCode),
-                truncate(output),
-                now);
-            if (state.closed) {
+            finishToolRun(state.run().getId(), toolCallId, toolState, errorCode, output, now);
+            if (state.isClosed()) {
                 return;
             }
-            onStepFinished(state, state.run.getId(), toolCallId, toolState, now);
+            if (state.finishStep(state.run().getId(), toolCallId, toolState, now)) {
+                state.drainUpdates(AgentStreamService.this::broadcast);
+            }
         }
 
         @Override
         public void finished() {
-            synchronized (state) {
-                if (state.closed) {
-                    return;
-                }
-                state.closed = true;
-                state.status = state.run.getStatus();
-                long revision = state.revision.incrementAndGet();
-                emit(state, "agent-run.updated", updatedPayload(state, state.run.getStatus(), revision));
+            if (state.close()) {
+                live.remove(state.run().getId(), state);
+                state.drainUpdates(AgentStreamService.this::broadcast);
             }
-            live.remove(state.run.getId(), state);
-            drainFrames(state);
         }
     }
 
@@ -588,25 +279,15 @@ public class AgentStreamService {
         }
 
         @Override
-        public void delta(String text) {
-            // 子 Agent 不推送流式正文。
-        }
+        public void delta(String text) {}
 
         @Override
         public void toolStarted(String toolCallId, String toolName, String input) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-            AgentRunToolEntity row = new AgentRunToolEntity();
-            row.setRunId(child.getId());
-            row.setToolCallId(toolCallId);
-            row.setTool(toolName(toolName));
-            row.setRound(Math.max(1, round.get()));
-            row.setState(AgentRunToolEntity.STATE_RUNNING);
-            row.setInput(truncate(input));
-            row.setStartedAt(now);
-            toolRuns.insert(row);
-            LiveRun root = live.get(child.getParentRunId());
-            if (root != null) {
-                onStepStarted(root, child.getId(), toolCallId, toolName, input, true, now);
+            insertToolRun(child.getId(), Math.max(1, round.get()), toolCallId, toolName, input, now);
+            AgentRunStreamState root = live.get(child.getParentRunId());
+            if (root != null && root.startStep(child.getId(), toolCallId, toolName, input, true, now)) {
+                root.drainUpdates(AgentStreamService.this::broadcast);
             }
         }
 
@@ -618,25 +299,19 @@ public class AgentStreamService {
             String errorCode,
             String output) {
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-            // 运行已结束也要结算，保留工具的真实结果。
-            toolRuns.finish(
-                child.getId(),
-                toolCallId,
-                toolState,
-                errorCode(errorCode),
-                truncate(output),
-                now);
-            LiveRun root = live.get(child.getParentRunId());
-            if (root != null) {
-                onStepFinished(root, child.getId(), toolCallId, toolState, now);
+            finishToolRun(child.getId(), toolCallId, toolState, errorCode, output, now);
+            AgentRunStreamState root = live.get(child.getParentRunId());
+            if (root != null && root.finishStep(child.getId(), toolCallId, toolState, now)) {
+                root.drainUpdates(AgentStreamService.this::broadcast);
             }
         }
 
         @Override
         public void finished() {
-            LiveRun root = live.get(child.getParentRunId());
-            if (root != null && child.getStatus() != RunStatus.SUCCEEDED) {
-                settleChildRunningSteps(root, child.getId(), child.getStatus());
+            AgentRunStreamState root = live.get(child.getParentRunId());
+            if (root != null && child.getStatus() != RunStatus.SUCCEEDED
+                && root.settleChildSteps(child.getId(), child.getStatus())) {
+                root.drainUpdates(AgentStreamService.this::broadcast);
             }
         }
     }
