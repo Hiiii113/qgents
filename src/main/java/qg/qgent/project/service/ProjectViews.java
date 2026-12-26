@@ -12,28 +12,24 @@ public final class ProjectViews {
     }
 
     public static ProjectResponse response(ProjectEntity project, String role, Long memberCount) {
-        ProjectResponse response =
-            new ProjectResponse(
-                project.getId().toString(),
-                project.getName(),
-                project.getDescription(),
-                role,
-                project.getStatus(),
-                memberCount);
-        response.setAvatarUrl(project.getAvatarUrl());
-        return response;
+        return new ProjectResponse(
+            project.getId().toString(),
+            project.getName(),
+            project.getDescription(),
+            role,
+            project.getStatus(),
+            memberCount,
+            project.getAvatarUrl());
     }
 
     public static ProjectResponse response(ProjectMembershipView row) {
-        ProjectResponse response =
-            new ProjectResponse(
-                row.getId().toString(),
-                row.getName(),
-                row.getDescription(),
-                row.getRole(),
-                row.getStatus(),
-                row.getMemberCount());
-        response.setAvatarUrl(row.getAvatarUrl());
-        return response;
+        return new ProjectResponse(
+            row.getId().toString(),
+            row.getName(),
+            row.getDescription(),
+            row.getRole(),
+            row.getStatus(),
+            row.getMemberCount(),
+            row.getAvatarUrl());
     }
 }

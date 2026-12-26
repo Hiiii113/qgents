@@ -66,6 +66,14 @@ public final class IsolatedMysql implements AutoCloseable {
         return session.getMapper(type);
     }
 
+    public long sessionSelectCount() throws SQLException {
+        try (var statement = session.getConnection().createStatement();
+             var result = statement.executeQuery("SHOW SESSION STATUS LIKE 'Com_select'")) {
+            result.next();
+            return result.getLong("Value");
+        }
+    }
+
     public Connection openConnection() throws SQLException {
         return DriverManager.getConnection(databaseUrl, username, password);
     }

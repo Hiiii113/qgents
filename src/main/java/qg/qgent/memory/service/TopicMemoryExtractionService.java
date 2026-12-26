@@ -32,10 +32,10 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Topic 记忆后台提炼：定时主动扫描全部群，按三档上下限规则判断是否需要整理，进度只写在
+ * Topic 记忆后台提炼：定时主动扫描全部 Topic，按三档上下限规则判断是否需要整理，进度只写在
  * topics/&lt;topicId&gt;/memory-meta.json。
  * <p>
- * 同一群的提炼在进程内互斥；写入用 revision 做乐观锁，提炼期间 Agent 直接改过Topic 记忆时丢弃本次结果。
+ * 同一 Topic的提炼在进程内互斥；写入用 revision 做乐观锁，提炼期间 Agent 直接改过Topic 记忆时丢弃本次结果。
  */
 @Service
 public class TopicMemoryExtractionService {
@@ -50,7 +50,7 @@ public class TopicMemoryExtractionService {
             + "## 当前进行中\n"
             + "- [YYYY-MM-DD] 仍在推进的事项\n";
 
-    private final TopicMapper groups;
+    private final TopicMapper topics;
     private final MessageMapper chatMessages;
     private final MessageService chat;
     private final TopicMemoryService memories;
@@ -59,7 +59,7 @@ public class TopicMemoryExtractionService {
     private final TopicMemoryProperties properties;
     private final MemoryDocument document;
     private final MeterRegistry registry;
-    // 进程内防重入：同一群同一时刻只允许一个提炼任务。
+    // 进程内防重入：同一 Topic同一时刻只允许一个提炼任务。
     private final Set<Long> inProgress = ConcurrentHashMap.newKeySet();
     // 失败退避：达到上限后等新消息再试，不依赖数据库锁列。
     private final ConcurrentHashMap<Long, Retry> failures = new ConcurrentHashMap<>();
@@ -67,7 +67,7 @@ public class TopicMemoryExtractionService {
     private final ConcurrentHashMap<Long, Long> processedSequences = new ConcurrentHashMap<>();
 
     public TopicMemoryExtractionService(
-        TopicMapper groups,
+        TopicMapper topics,
         MessageMapper chatMessages,
         MessageService chat,
         TopicMemoryService memories,
@@ -76,7 +76,7 @@ public class TopicMemoryExtractionService {
         TopicMemoryProperties properties,
         MemoryDocument document) {
         this(
-            groups,
+            topics,
             chatMessages,
             chat,
             memories,
@@ -89,7 +89,7 @@ public class TopicMemoryExtractionService {
 
     @Autowired
     public TopicMemoryExtractionService(
-        TopicMapper groups,
+        TopicMapper topics,
         MessageMapper chatMessages,
         MessageService chat,
         TopicMemoryService memories,
@@ -98,7 +98,7 @@ public class TopicMemoryExtractionService {
         TopicMemoryProperties properties,
         MemoryDocument document,
         MeterRegistry registry) {
-        this.groups = groups;
+        this.topics = topics;
         this.chatMessages = chatMessages;
         this.chat = chat;
         this.memories = memories;
@@ -113,7 +113,7 @@ public class TopicMemoryExtractionService {
     }
 
     /**
-     * 定时扫描全部群：满足任一触发规则就提交后台提炼。
+     * 定时扫描全部 Topic：满足任一触发规则就提交后台提炼。
      * <p>
      * 规则由新消息数和新消息后的静默时长共同决定：常规触发、长闲置下限兜底、活跃上限兜底。
      */
@@ -124,30 +124,30 @@ public class TopicMemoryExtractionService {
         Set<Long> scannedTopicIds = new HashSet<>();
         while (true) {
             List<TopicEntity> page =
-                groups.selectList(
+                topics.selectList(
                     Wrappers.<TopicEntity>lambdaQuery()
                         .eq(TopicEntity::getKind, TopicEntity.KIND_TOPIC)
                         .gt(afterTopicId != null, TopicEntity::getId, afterTopicId)
                         .orderByAsc(TopicEntity::getId)
                         .last("LIMIT " + properties.getScanPageSize()));
             Map<Long, Long> latestByTopic = latestSequences(page);
-            for (TopicEntity group : page) {
-                scannedTopicIds.add(group.getId());
-                if (due(group, now, latestByTopic.getOrDefault(group.getId(), 0L))) {
-                    submit(group.getProjectId(), group.getId());
+            for (TopicEntity topic : page) {
+                scannedTopicIds.add(topic.getId());
+                if (due(topic, now, latestByTopic.getOrDefault(topic.getId(), 0L))) {
+                    submit(topic.getProjectId(), topic.getId());
                 }
             }
             if (page.size() < properties.getScanPageSize()) {
                 pruneVanishedTopics(scannedTopicIds);
                 return;
             }
-            // 按Topic ID 游标翻页：安静的群不会占住窗口，后面的群每轮都能轮到。
+            // 按Topic ID 游标翻页：安静的 Topic不会占住窗口，后面的 Topic每轮都能轮到。
             afterTopicId = page.getLast().getId();
         }
     }
 
     /**
-     * 队列满时跳过本轮，下一轮扫描再试；不能中断其余群的扫描。
+     * 队列满时跳过本轮，下一轮扫描再试；不能中断其余 Topic的扫描。
      */
     private void submit(Long projectId, Long topicId) {
         try {
@@ -208,13 +208,13 @@ public class TopicMemoryExtractionService {
 
     private void recordExtraction(String outcome, long durationNanos) {
         Counter.builder("qgents.memory.extraction.total")
-            .description("Total background group memory extraction runs")
+            .description("Total background topic memory extraction runs")
             .tag("outcome", outcome)
             .register(registry)
             .increment();
         if (durationNanos > 0) {
             Timer.builder("qgents.memory.extraction.duration")
-                .description("Duration of background group memory extraction")
+                .description("Duration of background topic memory extraction")
                 .tag("outcome", outcome)
                 .register(registry)
                 .record(durationNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
@@ -225,17 +225,17 @@ public class TopicMemoryExtractionService {
      * 三条触发规则（新消息数自上次提炼成功算起，静默时长自Topic 内最后一条消息算起）：
      * 常规触发、长闲置下限兜底、活跃上限兜底；满足任一即提炼。
      */
-    private boolean due(TopicEntity group, LocalDateTime now, long latest) {
-        Long topicId = group.getId();
+    private boolean due(TopicEntity topic, LocalDateTime now, long latest) {
+        Long topicId = topic.getId();
         if (inProgress.contains(topicId) || latest <= 0) {
             return false;
         }
-        long processed = processedSequence(group.getProjectId(), topicId);
+        long processed = processedSequence(topic.getProjectId(), topicId);
         long newMessages = latest - processed;
         if (newMessages <= 0 || backingOff(topicId, latest, now)) {
             return false;
         }
-        long idle = idleMinutes(group, now);
+        long idle = idleMinutes(topic, now);
         return (newMessages >= properties.getMinMessages() && idle >= properties.getIdleMinutes())
             || (newMessages >= properties.getStaleMinMessages()
                 && idle >= properties.getStaleIdleMinutes())
@@ -304,13 +304,13 @@ public class TopicMemoryExtractionService {
     }
 
     /**
-     * Topic 内最后一条消息之后的静默分钟数；没有消息的群视为一直闲置。
+     * Topic 内最后一条消息之后的静默分钟数；没有消息的 Topic视为一直闲置。
      */
-    private long idleMinutes(TopicEntity group, LocalDateTime now) {
-        if (group.getLastMessageAt() == null) {
+    private long idleMinutes(TopicEntity topic, LocalDateTime now) {
+        if (topic.getLastMessageAt() == null) {
             return Long.MAX_VALUE;
         }
-        return Duration.between(group.getLastMessageAt(), now).toMinutes();
+        return Duration.between(topic.getLastMessageAt(), now).toMinutes();
     }
 
     private String askModel(String currentMemory, List<MessageEntity> batch) {
@@ -357,7 +357,7 @@ public class TopicMemoryExtractionService {
 
     private String sender(MessageEntity message) {
         return switch (message.getSenderType()) {
-            // 群里有多个 Agent，不能把发言都归给默认 Agent；与用户一样用 ID 标识说话者。
+            // Topic 内有多个 Agent，不能把发言都归给默认 Agent；与用户一样用 ID 标识说话者。
             case "AGENT" -> "Agent " + message.getSenderAgentId();
             case "SYSTEM" -> "系统";
             default -> "用户 " + message.getAuthorUserId();

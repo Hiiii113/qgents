@@ -9,7 +9,7 @@ import qg.qgent.agent.service.AgentService;
 import qg.qgent.chat.dto.*;
 import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.mapper.*;
-import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
+import qg.qgent.chat.mapper.view.TopicMemberCountRow;
 import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.event.ProjectCreatedEvent;
@@ -24,44 +24,43 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 public class TopicService {
     private static final String DEFAULT_TOPIC_TITLE = "项目Topic";
 
-    private final TopicMapper groupMapper;
+    private final TopicMapper topicMapper;
     private final ProjectMemberMapper projectMemberMapper;
-    private final TopicUserMapper groupUserMapper;
+    private final TopicUserMapper topicUserMapper;
     private final MessageMapper messageMapper;
-    private final TopicReadStateMapper groupReadStateMapper;
+    private final ConversationState conversationState;
     private final UserTopicPreferenceMapper userTopicPreferenceMapper;
     private final ProjectAccessService access;
     private final EventService eventService;
-    private final TopicAgentMapper groupAgentMapper;
+    private final TopicAgentMapper topicAgentMapper;
     private final AgentService agents;
 
     public TopicService(
-        TopicMapper groupMapper,
+        TopicMapper topicMapper,
         ProjectMemberMapper projectMemberMapper,
-        TopicUserMapper groupUserMapper,
+        TopicUserMapper topicUserMapper,
         MessageMapper messageMapper,
-        TopicReadStateMapper groupReadStateMapper,
+        ConversationState conversationState,
         UserTopicPreferenceMapper userTopicPreferenceMapper,
         ProjectAccessService access,
         EventService eventService,
-        TopicAgentMapper groupAgentMapper,
+        TopicAgentMapper topicAgentMapper,
         AgentService agents) {
-        this.groupMapper = groupMapper;
+        this.topicMapper = topicMapper;
         this.projectMemberMapper = projectMemberMapper;
-        this.groupUserMapper = groupUserMapper;
+        this.topicUserMapper = topicUserMapper;
         this.messageMapper = messageMapper;
-        this.groupReadStateMapper = groupReadStateMapper;
+        this.conversationState = conversationState;
         this.userTopicPreferenceMapper = userTopicPreferenceMapper;
         this.access = access;
         this.eventService = eventService;
-        this.groupAgentMapper = groupAgentMapper;
+        this.topicAgentMapper = topicAgentMapper;
         this.agents = agents;
     }
 
@@ -74,7 +73,7 @@ public class TopicService {
     @Transactional
     public TopicResponse ensureProjectTopic(Long projectId, Long createdBy, String projectName) {
         TopicEntity existing =
-            groupMapper.selectOne(
+            topicMapper.selectOne(
                 Wrappers.<TopicEntity>lambdaQuery()
                     .eq(TopicEntity::getProjectId, projectId)
                     .eq(TopicEntity::getDefaultTopic, true));
@@ -85,70 +84,54 @@ public class TopicService {
             projectName == null || projectName.isBlank()
                 ? DEFAULT_TOPIC_TITLE
                 : projectName.trim();
-        TopicEntity group = new TopicEntity();
-        group.setProjectId(projectId);
-        group.setCreatedBy(createdBy);
-        group.setName(title);
-        group.setDefaultTopic(true);
-        group.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
-        groupMapper.insert(group);
-        groupAgentMapper.insertAgent(group.getId(), agents.defaultAgent(projectId).getId());
+        TopicEntity topic = new TopicEntity();
+        topic.setProjectId(projectId);
+        topic.setCreatedBy(createdBy);
+        topic.setName(title);
+        topic.setDefaultTopic(true);
+        topic.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        topicMapper.insert(topic);
+        topicAgentMapper.insertAgent(topic.getId(), agents.defaultAgent(projectId).getId());
         eventService.publish(
             projectId,
-            group.getId(),
+            topic.getId(),
             "topic.created",
-            id(group.getId()),
-            Map.of("projectId", id(projectId), "topicId", id(group.getId())));
-        return toResponse(group);
+            id(topic.getId()),
+            Map.of("projectId", id(projectId), "topicId", id(topic.getId())));
+        return toResponse(topic);
     }
 
     public List<TopicResponse> list(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
-        return groupResponses(groupMapper.listByProject(projectId), actor);
+        return topicResponses(topicMapper.listVisibleByProject(projectId, actor), actor);
     }
 
     /**
      * 列表与详情共用消息摘要、未读数和个人置顶状态的组装逻辑。
      */
-    private List<TopicResponse> groupResponses(List<TopicEntity> groups, Long actor) {
-        groups =
-            groups.stream()
-                .filter(group ->
-                    isDefault(group)
-                        || groupUserMapper
-                        .selectUserIds(group.getId())
-                        .contains(actor))
-                .toList();
-        if (groups.isEmpty()) {
+    private List<TopicResponse> topicResponses(List<TopicEntity> topics, Long actor) {
+        if (topics.isEmpty()) {
             return List.of();
         }
-        List<Long> visibleTopicIds = groups.stream().map(TopicEntity::getId).toList();
-        Map<Long, TopicLatestMessageRow> latestByTopic =
-            messageMapper.selectLatestByTopicIds(visibleTopicIds).stream()
-                .collect(
-                    Collectors.toMap(
-                        TopicLatestMessageRow::getTopicId, Function.identity()));
-        Map<Long, Long> unreadByTopic = countUnread(visibleTopicIds, actor);
+        List<Long> visibleTopicIds = topics.stream().map(TopicEntity::getId).toList();
+        Map<Long, TopicLatestMessage> latestByTopic = conversationState.latestMessages(visibleTopicIds);
+        Map<Long, Long> unreadByTopic = conversationState.unreadCounts(visibleTopicIds, actor);
         Map<Long, Long> mentionUnreadByTopic = countMentionUnread(visibleTopicIds, actor);
-        Map<Long, Boolean> pinnedByTopic = countPinned(visibleTopicIds, actor);
-        return groups.stream()
-            .map(group -> {
-                TopicResponse response =
-                    toResponse(
-                        group,
-                        latestByTopic.get(group.getId()),
-                        unreadByTopic.get(group.getId()));
-                response.setMentionedUnread(
-                    mentionUnreadByTopic.getOrDefault(group.getId(), 0L));
-                response.setPinned(pinnedByTopic.getOrDefault(group.getId(), false));
-                return response;
-            })
+        Set<Long> pinnedTopics = Set.copyOf(userTopicPreferenceMapper.selectPinnedTopicIds(actor, visibleTopicIds));
+        Map<Long, Long> membersByTopic = memberCounts(visibleTopicIds);
+        return topics.stream()
+            .map(topic -> toResponse(topic,
+                latestByTopic.get(topic.getId()),
+                membersByTopic.getOrDefault(topic.getId(), 0L),
+                unreadByTopic.getOrDefault(topic.getId(), 0L),
+                mentionUnreadByTopic.getOrDefault(topic.getId(), 0L),
+                pinnedTopics.contains(topic.getId())))
             .toList();
     }
 
-    private Map<Long, Long> countUnread(List<Long> topicIds, Long actor) {
-        return messageMapper.countUnreadByTopicIds(topicIds, actor).stream()
-            .collect(Collectors.toMap(TopicUnreadRow::getTopicId, TopicUnreadRow::getUnread));
+    private Map<Long, Long> memberCounts(List<Long> topicIds) {
+        return topicMapper.countMembersByTopicIds(topicIds).stream()
+            .collect(Collectors.toMap(TopicMemberCountRow::getTopicId, TopicMemberCountRow::getMemberCount));
     }
 
     private Map<Long, Long> countMentionUnread(List<Long> topicIds, Long actor) {
@@ -159,33 +142,28 @@ public class TopicService {
             .collect(Collectors.toMap(TopicUnreadRow::getTopicId, TopicUnreadRow::getUnread));
     }
 
-    private Map<Long, Boolean> countPinned(List<Long> topicIds, Long actor) {
-        return userTopicPreferenceMapper.selectPinnedTopicIds(actor, topicIds).stream()
-            .collect(Collectors.toMap(Function.identity(), gid -> true));
-    }
-
     public TopicResponse get(Long actor, Long projectId, Long topicId) {
-        TopicEntity group = requireTopic(projectId, topicId, actor);
-        return groupResponses(List.of(group), actor).getFirst();
+        TopicEntity topic = requireTopic(projectId, topicId, actor);
+        return topicResponses(List.of(topic), actor).getFirst();
     }
 
     @Transactional
     public TopicResponse update(Long actor, Long projectId, Long topicId, TopicUpdateRequest body) {
-        TopicEntity group = requireTopic(projectId, topicId, actor);
-        if (!group.getCreatedBy().equals(actor)) {
+        TopicEntity topic = requireTopic(projectId, topicId, actor);
+        if (!topic.getCreatedBy().equals(actor)) {
             access.requireProjectAdmin(projectId, actor);
         }
-        if (body.getTitle() != null && body.getTitle().isBlank()) {
+        if (body.title() != null && body.title().isBlank()) {
             throw new ApiException(
                 HttpStatus.UNPROCESSABLE_ENTITY, "TOPIC_TITLE_REQUIRED", "Topic 名称不能为空");
         }
-        if (body.getTitle() == null) {
+        if (body.title() == null) {
             return get(actor, projectId, topicId);
         }
-        groupMapper.update(
+        topicMapper.update(
             null,
             Wrappers.<TopicEntity>lambdaUpdate()
-                .set(TopicEntity::getName, body.getTitle().trim())
+                .set(TopicEntity::getName, body.title().trim())
                 .eq(TopicEntity::getId, topicId));
         eventService.publish(
             projectId,
@@ -197,13 +175,13 @@ public class TopicService {
     }
 
     public List<TopicMemberResponse> members(Long actor, Long projectId, Long topicId) {
-        TopicEntity group = requireTopic(projectId, topicId, actor);
+        TopicEntity topic = requireTopic(projectId, topicId, actor);
         List<TopicMemberResponse> members = new ArrayList<>();
-        boolean defaultTopic = isDefault(group);
+        boolean defaultTopic = isDefault(topic);
         var userMembers =
             defaultTopic
                 ? projectMemberMapper.selectMembers(projectId)
-                : groupUserMapper.selectMembers(topicId);
+                : topicUserMapper.selectMembers(topicId);
         userMembers.stream()
             .map(m ->
                 new TopicMemberResponse(
@@ -213,7 +191,7 @@ public class TopicService {
                     null,
                     "USER"))
             .forEach(members::add);
-        groupAgentMapper.selectAgents(topicId).stream()
+        topicAgentMapper.selectAgents(topicId).stream()
             .map(agent ->
                 new TopicMemberResponse(
                     agent.getAgentId().toString(),
@@ -232,29 +210,29 @@ public class TopicService {
      */
     public TopicEntity requireTopicMember(Long projectId, Long topicId, Long actor) {
         access.requireProjectMember(projectId, actor);
-        TopicEntity group = requireTopicInProject(projectId, topicId);
-        if (!isDefault(group) && !groupUserMapper.selectUserIds(topicId).contains(actor)) {
+        TopicEntity topic = requireTopicInProject(projectId, topicId);
+        if (!isDefault(topic) && !topicUserMapper.selectUserIds(topicId).contains(actor)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
-        return group;
+        return topic;
     }
 
     /**
-     * 群专属能力（成员、资料、Topic 记忆）的入口：私聊会话在这里按不存在处理。
+     * Topic 专属能力（成员、资料、Topic 记忆）的入口：私聊会话在这里按不存在处理。
      */
     public TopicEntity requireTopic(Long projectId, Long topicId, Long actor) {
-        TopicEntity group = requireTopicMember(projectId, topicId, actor);
-        if (group.isDirect()) {
+        TopicEntity topic = requireTopicMember(projectId, topicId, actor);
+        if (topic.isDirect()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
-        return group;
+        return topic;
     }
 
     /**
      * 发送消息与 Agent 回复前校验：传入的 Agent 必须是本Topic 成员。
      */
     public void requireTopicAgent(Long topicId, Long agentId) {
-        if (agentId == null || !groupAgentMapper.selectAgentIds(topicId).contains(agentId)) {
+        if (agentId == null || !topicAgentMapper.selectAgentIds(topicId).contains(agentId)) {
             throw new ApiException(
                 HttpStatus.UNPROCESSABLE_ENTITY, "AGENT_NOT_IN_TOPIC", "Agent 未加入当前Topic");
         }
@@ -269,10 +247,10 @@ public class TopicService {
     }
 
     /**
-     * Topic 内 Agent 成员 ID；只有它们在群中被 @ 时才启动运行。
+     * Topic 内 Agent 成员 ID；只有它们在Topic 内被 @ 时才启动运行。
      */
-    public List<Long> groupAgentIds(Long topicId) {
-        return groupAgentMapper.selectAgentIds(topicId);
+    public List<Long> topicAgentIds(Long topicId) {
+        return topicAgentMapper.selectAgentIds(topicId);
     }
 
     /**
@@ -280,16 +258,16 @@ public class TopicService {
      * 只做推送寻址，不校验调用者权限。
      */
     public Set<Long> memberUserIds(Long topicId) {
-        TopicEntity group = groupMapper.selectById(topicId);
-        if (group == null) {
+        TopicEntity topic = topicMapper.selectById(topicId);
+        if (topic == null) {
             return Set.of();
         }
-        if (isDefault(group)) {
-            return projectMemberMapper.selectMembers(group.getProjectId()).stream()
+        if (isDefault(topic)) {
+            return projectMemberMapper.selectMembers(topic.getProjectId()).stream()
                 .map(member -> member.getUserId())
                 .collect(Collectors.toSet());
         }
-        return Set.copyOf(groupUserMapper.selectUserIds(topicId));
+        return Set.copyOf(topicUserMapper.selectUserIds(topicId));
     }
 
     private String id(Long value) {
@@ -299,23 +277,8 @@ public class TopicService {
     @Transactional
     public TopicReadResponse markRead(Long actor, Long projectId, Long topicId) {
         requireTopic(projectId, topicId, actor);
-        return advanceRead(actor, topicId);
-    }
-
-    /**
-     * 把一个会话的已读游标推进到最新消息，Topic和私聊共用同一张游标表。
-     */
-    @Transactional
-    public TopicReadResponse advanceRead(Long actor, Long conversationId) {
-        // 游标写入由 GREATEST 保证并发幂等。
-        long latest = nextReadSequence(conversationId);
-        groupReadStateMapper.upsertSequence(actor, conversationId, latest);
-        return new TopicReadResponse(id(conversationId), latest, 0L);
-    }
-
-    private long nextReadSequence(Long topicId) {
-        Long next = messageMapper.nextSequence(topicId);
-        return (next == null || next <= 1) ? 0L : next - 1;
+        long latest = conversationState.advanceRead(actor, topicId);
+        return new TopicReadResponse(id(topicId), latest, 0L);
     }
 
     @Transactional
@@ -326,49 +289,39 @@ public class TopicService {
     }
 
     private TopicEntity requireTopicInProject(Long projectId, Long topicId) {
-        TopicEntity group = groupMapper.selectById(topicId);
-        if (group == null || !group.getProjectId().equals(projectId)) {
+        TopicEntity topic = topicMapper.selectById(topicId);
+        if (topic == null || !topic.getProjectId().equals(projectId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
-        return group;
+        return topic;
     }
 
-    private TopicResponse toResponse(TopicEntity g) {
-        return toResponse(g, null, null);
+    private TopicResponse toResponse(TopicEntity topic) {
+        long members = memberCounts(List.of(topic.getId())).getOrDefault(topic.getId(), 0L);
+        return toResponse(topic, null, members, 0L, 0L, false);
     }
 
     private TopicResponse toResponse(
-        TopicEntity g, TopicLatestMessageRow latest, Long unreadCount) {
-        TopicLatestMessage latestMessage =
-            latest == null
-                ? null
-                : new TopicLatestMessage(
-                latest.getSenderName(), latest.getText(), latest.getMessageType());
-        long members =
-            (isDefault(g)
-                ? projectMemberMapper.countMembers(g.getProjectId())
-                : groupUserMapper.selectUserIds(g.getId()).size())
-                + groupAgentMapper.countAgents(g.getId());
-        TopicResponse response =
-            new TopicResponse(
-                g.getId().toString(),
-                g.getProjectId().toString(),
-                g.getName(),
-                id(g.getCreatedBy()),
-                iso(g.getLastMessageAt()),
-                iso(g.getLastMessageAt() != null ? g.getLastMessageAt() : g.getCreatedAt()),
-                latestMessage,
-                iso(g.getCreatedAt()),
-                members,
-                unreadCount == null ? 0L : unreadCount,
-                0L,
-                false,
-                isDefault(g));
-        return response;
+        TopicEntity topic, TopicLatestMessage latestMessage, long members, long unreadCount,
+        long mentionedUnread, boolean pinned) {
+        return new TopicResponse(
+            topic.getId().toString(),
+            topic.getProjectId().toString(),
+            topic.getName(),
+            id(topic.getCreatedBy()),
+            iso(topic.getLastMessageAt()),
+            iso(ConversationState.activity(topic)),
+            latestMessage,
+            iso(topic.getCreatedAt()),
+            members,
+            unreadCount,
+            mentionedUnread,
+            pinned,
+            isDefault(topic));
     }
 
-    private boolean isDefault(TopicEntity group) {
-        return Boolean.TRUE.equals(group.getDefaultTopic());
+    private boolean isDefault(TopicEntity topic) {
+        return Boolean.TRUE.equals(topic.getDefaultTopic());
     }
 
     /**
@@ -377,34 +330,34 @@ public class TopicService {
     @Transactional
     public TopicResponse create(Long actor, Long projectId, TopicCreateRequest body) {
         access.requireProjectMember(projectId, actor);
-        TopicEntity group = new TopicEntity();
-        group.setProjectId(projectId);
-        group.setCreatedBy(actor);
-        group.setDefaultTopic(false);
-        group.setName(body.getTitle().trim());
-        group.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
-        validateInvites(projectId, body.getUserIds(), body.getAgentIds());
-        groupMapper.insert(group);
-        groupUserMapper.insertUser(group.getId(), actor);
-        addMembers(group.getId(), body.getUserIds());
-        body.getAgentIds().forEach(agentId -> groupAgentMapper.insertAgent(group.getId(), agentId));
+        TopicEntity topic = new TopicEntity();
+        topic.setProjectId(projectId);
+        topic.setCreatedBy(actor);
+        topic.setDefaultTopic(false);
+        topic.setName(body.title().trim());
+        topic.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        validateInvites(projectId, body.userIds(), body.agentIds());
+        topicMapper.insert(topic);
+        topicUserMapper.insertUser(topic.getId(), actor);
+        addMembers(topic.getId(), body.userIds());
+        body.agentIds().forEach(agentId -> topicAgentMapper.insertAgent(topic.getId(), agentId));
         eventService.publish(
             projectId,
-            group.getId(),
+            topic.getId(),
             "topic.created",
-            id(group.getId()),
-            Map.of("projectId", id(projectId), "topicId", id(group.getId())));
-        return toResponse(group);
+            id(topic.getId()),
+            Map.of("projectId", id(projectId), "topicId", id(topic.getId())));
+        return toResponse(topic);
     }
 
     @Transactional
     public List<TopicMemberResponse> invite(
         Long actor, Long projectId, Long topicId, TopicInviteRequest body) {
-        TopicEntity group = requireTopic(projectId, topicId, actor);
-        validateInvites(projectId, body.getUserIds(), body.getAgentIds());
+        TopicEntity topic = requireTopic(projectId, topicId, actor);
+        validateInvites(projectId, body.userIds(), body.agentIds());
         // 默认 Topic的用户随项目同步，只需追加 Agent。
-        addMembers(topicId, isDefault(group) ? List.of() : body.getUserIds());
-        body.getAgentIds().forEach(agentId -> groupAgentMapper.insertAgent(topicId, agentId));
+        addMembers(topicId, isDefault(topic) ? List.of() : body.userIds());
+        body.agentIds().forEach(agentId -> topicAgentMapper.insertAgent(topicId, agentId));
         eventService.publish(
             projectId,
             topicId,
@@ -427,7 +380,7 @@ public class TopicService {
     }
 
     private void addMembers(Long topicId, List<Long> users) {
-        users.stream().distinct().forEach(userId -> groupUserMapper.insertUser(topicId, userId));
+        users.stream().distinct().forEach(userId -> topicUserMapper.insertUser(topicId, userId));
     }
 
     private String iso(LocalDateTime value) {

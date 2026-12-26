@@ -1,7 +1,6 @@
 package qg.qgent.github.controller;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -12,9 +11,15 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.util.UriComponentsBuilder;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.github.service.GitHubItemService;
 import qg.qgent.github.service.GitHubRepositoryService;
+import qg.qgent.github.entity.GitHubInstallationEntity;
+import qg.qgent.github.entity.ProjectRepositoryEntity;
+import qg.qgent.github.service.GitHubItemService.PullRequestItem;
+import qg.qgent.github.service.GitHubItemService.IssueItem;
+import qg.qgent.github.service.GitHubRepositoryService.InstallationUrl;
+import qg.qgent.github.service.GitHubRepositoryService.AvailableRepository;
+import java.util.List;
 
 /**
  * 项目 GitHub App 安装管理与项目仓库导入；导入不会创建执行环境。
@@ -36,28 +41,25 @@ public class GitHubRepositoryController {
     }
 
     @PostMapping("/projects/{projectId}/integrations/github/installations")
-    public ApiResponse<?> install(
+    public ApiResponse<InstallationUrl> install(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(service.createInstallationUrl(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(service.createInstallationUrl(actor, projectId));
     }
 
     @GetMapping("/projects/{projectId}/integrations/github/installations")
-    public ApiResponse<?> installations(
+    public ApiResponse<List<GitHubInstallationEntity>> installations(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(service.listInstallations(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(service.listInstallations(actor, projectId));
     }
 
     @PostMapping("/projects/{projectId}/integrations/github/installations/{installationId}/sync")
-    public ApiResponse<?> sync(
+    public ApiResponse<GitHubInstallationEntity> sync(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long installationId,
-        HttpServletRequest request) {
-        return ok(service.sync(actor, projectId, installationId), request);
+        @PathVariable Long installationId) {
+        return ApiResponse.ok(service.sync(actor, projectId, installationId));
     }
 
     @GetMapping("/integrations/github/callback")
@@ -76,32 +78,28 @@ public class GitHubRepositoryController {
     }
 
     @GetMapping("/projects/{projectId}/integrations/github/repositories")
-    public ApiResponse<?> available(
+    public ApiResponse<List<AvailableRepository>> available(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(service.listAvailableRepositories(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(service.listAvailableRepositories(actor, projectId));
     }
 
     @GetMapping("/projects/{projectId}/repositories")
-    public ApiResponse<?> imported(
+    public ApiResponse<List<ProjectRepositoryEntity>> imported(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(service.listProjectRepositories(actor, projectId), request);
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(service.listProjectRepositories(actor, projectId));
     }
 
     @PostMapping("/projects/{projectId}/repositories")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<?> importRepository(
+    public ApiResponse<ProjectRepositoryEntity> importRepository(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @Valid @RequestBody ImportRequest body,
-        HttpServletRequest request) {
-        return ok(
+        @Valid @RequestBody ImportRequest body) {
+        return ApiResponse.ok(
             service.importRepository(
-                actor, projectId, body.installationId(), body.repositoryId()),
-            request);
+                actor, projectId, body.installationId(), body.repositoryId()));
     }
 
     @DeleteMapping("/projects/{projectId}/repositories/{repositoryId}")
@@ -114,27 +112,21 @@ public class GitHubRepositoryController {
     }
 
     @GetMapping("/projects/{projectId}/github/pull-requests")
-    public ApiResponse<?> pullRequests(
+    public ApiResponse<List<PullRequestItem>> pullRequests(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @RequestParam(required = false) Long repositoryId,
-        @RequestParam(required = false) String state,
-        HttpServletRequest request) {
-        return ok(items.pullRequests(actor, projectId, repositoryId, state), request);
+        @RequestParam(required = false) String state) {
+        return ApiResponse.ok(items.pullRequests(actor, projectId, repositoryId, state));
     }
 
     @GetMapping("/projects/{projectId}/github/issues")
-    public ApiResponse<?> issues(
+    public ApiResponse<List<IssueItem>> issues(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @RequestParam(required = false) Long repositoryId,
-        @RequestParam(required = false) String state,
-        HttpServletRequest request) {
-        return ok(items.issues(actor, projectId, repositoryId, state), request);
-    }
-
-    private ApiResponse<?> ok(Object value, HttpServletRequest request) {
-        return ApiResponse.ok(value, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @RequestParam(required = false) String state) {
+        return ApiResponse.ok(items.issues(actor, projectId, repositoryId, state));
     }
 
     /**

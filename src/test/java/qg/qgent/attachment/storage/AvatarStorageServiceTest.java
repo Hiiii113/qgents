@@ -104,7 +104,7 @@ class AvatarStorageServiceTest {
             assertThat(credential.objectKey())
                     .startsWith(scope + "/" + ownerId + "/")
                     .endsWith(".jpg");
-            assertThat(credential.credential().getUploadUrl()).isEqualTo("https://put-url");
+            assertThat(credential.credential().uploadUrl()).isEqualTo("https://put-url");
         }
     }
 

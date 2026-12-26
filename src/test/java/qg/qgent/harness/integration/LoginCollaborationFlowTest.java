@@ -463,7 +463,7 @@ class LoginCollaborationFlowTest {
                                 .findFirst()
                                 .orElseThrow()
                                 .getTriggerMessageId())
-                .isEqualTo(Long.valueOf(firstMsg.getId()));
+                .isEqualTo(Long.valueOf(firstMsg.id()));
     }
 
     @Test
@@ -580,8 +580,8 @@ class LoginCollaborationFlowTest {
                         harness.pmUserId,
                         harness.projectId,
                         harness.loginTopicId,
-                        Long.valueOf(m1.getId()),
-                        m1.getSequence(),
+                        Long.valueOf(m1.id()),
+                        m1.sequence(),
                         "USER",
                         harness.pmUserId,
                         List.of(mention("AGENT", harness.beAgentId)));
@@ -590,8 +590,8 @@ class LoginCollaborationFlowTest {
                         harness.feUserId,
                         harness.projectId,
                         harness.loginTopicId,
-                        Long.valueOf(m2.getId()),
-                        m2.getSequence(),
+                        Long.valueOf(m2.id()),
+                        m2.sequence(),
                         "USER",
                         harness.feUserId,
                         List.of(mention("AGENT", harness.beAgentId)));
@@ -623,8 +623,8 @@ class LoginCollaborationFlowTest {
                         harness.pmUserId,
                         harness.projectId,
                         harness.loginTopicId,
-                        Long.valueOf(m3.getId()),
-                        m3.getSequence(),
+                        Long.valueOf(m3.id()),
+                        m3.sequence(),
                         "USER",
                         harness.pmUserId,
                         List.of(mention("AGENT", harness.beAgentId)));
@@ -726,8 +726,8 @@ class LoginCollaborationFlowTest {
                                     beAgentId.toString(), "后端 Agent", null, null, "AGENT", "负责登录接口"));
             when(topics.members(anyLong(), eq(projectId), eq(loginTopicId))).thenReturn(loginMembers);
             when(topics.members(anyLong(), eq(projectId), eq(otherTopicId))).thenReturn(loginMembers);
-            when(topics.groupAgentIds(loginTopicId)).thenReturn(List.of(feAgentId, beAgentId));
-            when(topics.groupAgentIds(otherTopicId)).thenReturn(List.of(beAgentId));
+            when(topics.topicAgentIds(loginTopicId)).thenReturn(List.of(feAgentId, beAgentId));
+            when(topics.topicAgentIds(otherTopicId)).thenReturn(List.of(beAgentId));
             when(topics.memberUserIds(anyLong())).thenReturn(Set.of(pmUserId, feUserId));
             when(topics.requireTopic(eq(projectId), eq(loginTopicId), anyLong())).thenReturn(loginTopic);
             when(topics.requireTopic(eq(projectId), eq(otherTopicId), anyLong())).thenReturn(otherTopic);
@@ -852,10 +852,7 @@ class LoginCollaborationFlowTest {
         }
 
         MessageResponse sendUserMessage(Long actor, Long topicId, String text, List<Mention> mentions) {
-            MessageSendRequest req = new MessageSendRequest();
-            req.setType("TEXT");
-            req.setContent(Map.of("text", text));
-            req.setMentions(mentions);
+            MessageSendRequest req = new MessageSendRequest("TEXT", Map.of("text", text), mentions, null, null);
             return messageService.send(actor, projectId, topicId, req);
         }
 
@@ -1036,9 +1033,7 @@ class LoginCollaborationFlowTest {
     }
 
     private static Mention mention(String type, Long id) {
-        Mention m = new Mention();
-        m.setType(type);
-        m.setId(id);
+        Mention m = new Mention(type, id);
         return m;
     }
 

@@ -39,11 +39,11 @@ public class BriefingService {
 
     private static final int RECENT_MESSAGES = 30;
 
-    private final TopicService groups;
+    private final TopicService topics;
     private final ChatHistoryService history;
     private final SkillService skills;
     private final ProjectMemoryService projectMemory;
-    private final TopicMemoryService groupMemory;
+    private final TopicMemoryService topicMemory;
     private final AgentMemoryService agentMemories;
     private final AgentPlanService plans;
     private final WorkspaceService workspaces;
@@ -52,21 +52,21 @@ public class BriefingService {
 
     @Autowired
     public BriefingService(
-        TopicService groups,
+        TopicService topics,
         ChatHistoryService history,
         SkillService skills,
         ProjectMemoryService projectMemory,
-        TopicMemoryService groupMemory,
+        TopicMemoryService topicMemory,
         AgentMemoryService agentMemories,
         AgentPlanService plans,
         WorkspaceService workspaces,
         WorkspaceRepositoryService repositories,
         Clock clock) {
-        this.groups = groups;
+        this.topics = topics;
         this.history = history;
         this.skills = skills;
         this.projectMemory = projectMemory;
-        this.groupMemory = groupMemory;
+        this.topicMemory = topicMemory;
         this.agentMemories = agentMemories;
         this.plans = plans;
         this.workspaces = workspaces;
@@ -193,7 +193,7 @@ public class BriefingService {
         appendMemorySection(
             briefing,
             "project_memory",
-            projectMemory.get(request.actor(), request.projectId()).getContent());
+            projectMemory.get(request.actor(), request.projectId()).content());
         appendMemorySection(
             briefing, "agent_memory", agentMemories.view(request.projectId(), request.agentId()));
         if (request.scope() == Scope.ROOT) {
@@ -209,7 +209,7 @@ public class BriefingService {
             appendMemorySection(
                 briefing,
                 "topic_memory",
-                groupMemory.read(request.projectId(), request.conversationId()).getContent());
+                topicMemory.read(request.projectId(), request.conversationId()).content());
         }
         if (request.scope() == Scope.ROOT) {
             String plan =
@@ -237,7 +237,7 @@ public class BriefingService {
     }
 
     public List<TopicMemberResponse> topicMembers(Long actor, Long projectId, Long topicId) {
-        return groups.members(actor, projectId, topicId);
+        return topics.members(actor, projectId, topicId);
     }
 
     private String buildIdentity(AgentEntity agent, boolean root, boolean direct) {
@@ -328,42 +328,42 @@ public class BriefingService {
             return "";
         }
         List<ContextSkill> catalog = new ArrayList<>(raw);
-        catalog.sort(Comparator.comparing(ContextSkill::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+        catalog.sort(Comparator.comparing(ContextSkill::id, Comparator.nullsLast(Comparator.naturalOrder())));
         StringBuilder out =
             new StringBuilder(
                 "Available project skills (call activate_skill on demand when a skill matches the task):");
         for (ContextSkill skill : catalog) {
-            out.append("\n- [ID ").append(skill.getId()).append("] ").append(skill.getName());
-            if (skill.getDescription() != null && !skill.getDescription().isBlank()) {
-                out.append(": ").append(skill.getDescription().trim());
+            out.append("\n- [ID ").append(skill.id()).append("] ").append(skill.name());
+            if (skill.description() != null && !skill.description().isBlank()) {
+                out.append(": ").append(skill.description().trim());
             }
         }
         return out.toString();
     }
 
     private String buildTopicSession(Long actor, Long projectId, Long topicId) {
-        TopicEntity group = groups.requireTopic(projectId, topicId, actor);
+        TopicEntity topic = topics.requireTopic(projectId, topicId, actor);
         StringBuilder session = new StringBuilder();
         session.append("Type: Topic\n")
             .append("Topic: ")
-            .append(group.getName())
+            .append(topic.getName())
             .append(" (ID ")
             .append(topicId)
             .append(')');
-        List<TopicMemberResponse> members = groups.members(actor, projectId, topicId);
+        List<TopicMemberResponse> members = topics.members(actor, projectId, topicId);
         if (members != null && !members.isEmpty()) {
             session.append("\nMembers:");
             for (TopicMemberResponse member : members) {
                 session.append("\n- ")
-                    .append(member.getMemberType())
+                    .append(member.memberType())
                     .append(' ')
-                    .append(member.getId())
+                    .append(member.id())
                     .append(": ")
-                    .append(member.getDisplayName());
-                if ("AGENT".equals(member.getMemberType())
-                    && member.getDescription() != null
-                    && !member.getDescription().isBlank()) {
-                    session.append(" (Role: ").append(member.getDescription().trim()).append(')');
+                    .append(member.displayName());
+                if ("AGENT".equals(member.memberType())
+                    && member.description() != null
+                    && !member.description().isBlank()) {
+                    session.append(" (Role: ").append(member.description().trim()).append(')');
                 }
             }
         }
@@ -411,27 +411,27 @@ public class BriefingService {
 
     private boolean isTriggerMessage(ContextMessage message, Long triggerMessageId) {
         return triggerMessageId != null
-            && message.getId() != null
-            && message.getId().equals(triggerMessageId.toString());
+            && message.id() != null
+            && message.id().equals(triggerMessageId.toString());
     }
 
     private String messageLine(ContextMessage message) {
         String sender =
-            message.getSenderId() == null
-                ? message.getSenderType()
-                : message.getSenderType() + " " + message.getSenderId();
+            message.senderId() == null
+                ? message.senderType()
+                : message.senderType() + " " + message.senderId();
         StringBuilder line =
             new StringBuilder()
                 .append('[')
-                .append(message.getSequence())
+                .append(message.sequence())
                 .append("] ")
                 .append(sender)
                 .append(": ");
-        String text = message.getText();
+        String text = message.text();
         if (text != null && !text.isEmpty()) {
             line.append(text);
         }
-        if (message.getAttachmentId() != null) {
+        if (message.attachmentId() != null) {
             if (text != null && !text.isEmpty()) {
                 line.append(' ');
             }
@@ -445,12 +445,12 @@ public class BriefingService {
      */
     private String attachmentLine(ContextMessage message) {
         List<String> parts = new ArrayList<>();
-        if (message.getFileName() != null) parts.add(message.getFileName());
-        parts.add("attachment ID " + message.getAttachmentId());
-        if (message.getMediaType() != null) parts.add(message.getMediaType());
-        if (message.getSize() != null) parts.add(message.getSize() + " bytes");
+        if (message.fileName() != null) parts.add(message.fileName());
+        parts.add("attachment ID " + message.attachmentId());
+        if (message.mediaType() != null) parts.add(message.mediaType());
+        if (message.size() != null) parts.add(message.size() + " bytes");
         return "["
-            + ("IMAGE".equals(message.getType()) ? "image" : "file")
+            + ("IMAGE".equals(message.type()) ? "image" : "file")
             + " "
             + String.join(", ", parts)
             + "]";

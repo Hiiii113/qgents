@@ -126,8 +126,8 @@ class MessageServiceDirectTest {
     void idempotentRetryReturnsTheStoredMessageWithoutTriggeringTheAgentAgain() {
         TopicEntity conversation = directConversation();
         givenConversation(conversation);
-        MessageSendRequest body = text("重试这一条");
-        body.setClientMessageId("client-1");
+        MessageSendRequest body =
+                new MessageSendRequest("TEXT", java.util.Map.of("text", "重试这一条"), null, null, "client-1");
         MessageEntity stored = new MessageEntity();
         stored.setId(TestIds.next());
         stored.setTopicId(conversationId);
@@ -150,11 +150,9 @@ class MessageServiceDirectTest {
     void directMessageRejectsMentionsInsteadOfLeakingThemIntoNotifications() {
         TopicEntity conversation = directConversation();
         givenConversation(conversation);
-        MessageSendRequest body = text("你好");
-        Mention mention = new Mention();
-        mention.setType("USER");
-        mention.setId(TestIds.next());
-        body.setMentions(List.of(mention));
+        Mention mention = new Mention("USER", TestIds.next());
+        MessageSendRequest body =
+                new MessageSendRequest("TEXT", java.util.Map.of("text", "你好"), List.of(mention), null, null);
 
         ApiException denied =
                 catchThrowableOfType(
@@ -240,9 +238,7 @@ class MessageServiceDirectTest {
     }
 
     private MessageSendRequest text(String content) {
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", content));
+        MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", content), null, null, null);
         return request;
     }
 }

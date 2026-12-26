@@ -78,9 +78,9 @@ public class MessageViews {
         Set<String> attachmentIds =
             responses.stream()
                 .filter(response ->
-                    "IMAGE".equals(response.getType())
-                        || "FILE".equals(response.getType()))
-                .map(response -> stringField(response.getContent(), "attachmentId"))
+                    "IMAGE".equals(response.type())
+                        || "FILE".equals(response.type()))
+                .map(response -> stringField(response.content(), "attachmentId"))
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         if (attachmentIds.isEmpty()) {
@@ -89,14 +89,14 @@ public class MessageViews {
         Map<String, AttachmentService.MessageAttachmentPreview> previews =
             attachments.messagePreviews(projectId, attachmentIds);
         for (MessageResponse response : responses) {
-            String attachmentId = stringField(response.getContent(), "attachmentId");
+            String attachmentId = stringField(response.content(), "attachmentId");
             AttachmentService.MessageAttachmentPreview preview =
                 attachmentId == null ? null : previews.get(attachmentId);
             if (preview == null) {
                 continue;
             }
-            response.getContent().put("previewable", preview.kind().previewable());
-            response.getContent().put("previewType", preview.kind().name());
+            response.content().put("previewable", preview.kind().previewable());
+            response.content().put("previewType", preview.kind().name());
         }
     }
 

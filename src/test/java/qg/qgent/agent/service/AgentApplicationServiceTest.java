@@ -72,8 +72,7 @@ class AgentApplicationServiceTest {
 
         assertThat(assertThatApiError(() -> service.apply(actor, project, request("  "))).code())
                 .isEqualTo("AGENT_APPLICATION_INVALID");
-        AgentApplicationRequest withoutPrompt = request("评审助手");
-        withoutPrompt.setSystemPrompt(null);
+        AgentApplicationRequest withoutPrompt = new AgentApplicationRequest("评审助手", "负责代码评审", null, null);
         assertThat(assertThatApiError(() -> service.apply(actor, project, withoutPrompt)).code())
                 .isEqualTo("AGENT_APPLICATION_INVALID");
     }
@@ -81,10 +80,11 @@ class AgentApplicationServiceTest {
     @Test
     void descriptionAndAvatarWithUnreasonableLengthAreRejected() {
         Long actor = TestIds.next(), project = TestIds.next();
-        AgentApplicationRequest tooLongDescription = request("评审助手");
-        tooLongDescription.setDescription("描".repeat(2001));
-        AgentApplicationRequest tooLongAvatar = request("评审助手");
-        tooLongAvatar.setAvatarUrl("https://cdn.example.com/" + "a".repeat(2048));
+        AgentApplicationRequest tooLongDescription =
+                new AgentApplicationRequest("评审助手", "描".repeat(2001), "你负责评审 Pull Request", null);
+        AgentApplicationRequest tooLongAvatar =
+                new AgentApplicationRequest(
+                        "评审助手", "负责代码评审", "你负责评审 Pull Request", "https://cdn.example.com/" + "a".repeat(2048));
 
         assertThat(
                         assertThatApiError(() -> service.apply(actor, project, tooLongDescription))
@@ -368,11 +368,7 @@ class AgentApplicationServiceTest {
     }
 
     private AgentApplicationRequest request(String name) {
-        AgentApplicationRequest request = new AgentApplicationRequest();
-        request.setName(name);
-        request.setDescription(" 负责代码评审 ");
-        request.setSystemPrompt("你负责评审 Pull Request");
-        request.setAvatarUrl("https://cdn.example.com/review.png");
+        AgentApplicationRequest request = new AgentApplicationRequest(name, " 负责代码评审 ", "你负责评审 Pull Request", "https://cdn.example.com/review.png");
         return request;
     }
 

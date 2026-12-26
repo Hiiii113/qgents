@@ -18,20 +18,20 @@ import qg.qgent.chat.service.MessageService;
 @RequiredArgsConstructor
 public class UserMentionListener {
     private final MessageMapper messages;
-    private final TopicMapper groups;
+    private final TopicMapper topics;
     private final MessageService service;
 
     @Async("agentExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onMessageSent(MessageSentEvent event) {
         if (event.mentions() == null
-            || event.mentions().stream().noneMatch(m -> "USER".equals(m.getType()))) return;
+            || event.mentions().stream().noneMatch(m -> "USER".equals(m.type()))) return;
         try {
             var message = messages.selectById(event.messageId());
-            var group = groups.selectById(event.topicId());
+            var topic = topics.selectById(event.topicId());
             service.notifyMentionedUsersAfterCommit(
                 event,
-                group == null ? "Topic" : group.getName(),
+                topic == null ? "Topic" : topic.getName(),
                 service.extractTextPreview(message));
         } catch (RuntimeException exception) {
             log.warn(

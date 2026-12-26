@@ -63,8 +63,8 @@ class MemoryBudgetTest {
         assertRejected(() -> groupMemories.writeByAgent(projectId, topicId, tooLong));
         assertRejected(() -> agentMemories.save(projectId, agentId, tooLong));
 
-        assertThat(projectMemories.read(projectId).getContent()).isEqualTo("项目原有约定");
-        assertThat(groupMemories.read(projectId, topicId).getContent()).isEqualTo("群原有约定");
+        assertThat(projectMemories.read(projectId).content()).isEqualTo("项目原有约定");
+        assertThat(groupMemories.read(projectId, topicId).content()).isEqualTo("群原有约定");
         assertThat(agentMemories.view(projectId, agentId)).isEqualTo("Agent 原有约定");
     }
 

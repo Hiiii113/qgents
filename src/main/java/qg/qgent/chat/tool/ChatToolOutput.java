@@ -28,13 +28,13 @@ final class ChatToolOutput {
             ContextMessage message = messages.get(i);
             out.append("\n- ");
             StringJoiner meta = new StringJoiner(" ");
-            if (nonBlank(message.getId())) meta.add("messageId=" + message.getId());
-            if (message.getSequence() != null) meta.add("seq=" + message.getSequence());
+            if (nonBlank(message.id())) meta.add("messageId=" + message.id());
+            if (message.sequence() != null) meta.add("seq=" + message.sequence());
             String sender = formatSender(message);
             if (!sender.isEmpty()) meta.add("sender=" + sender);
             out.append(meta);
-            String body = excerpt(message.getText());
-            if (body.isEmpty() && nonBlank(message.getAttachmentId())) {
+            String body = excerpt(message.text());
+            if (body.isEmpty() && nonBlank(message.attachmentId())) {
                 body = formatAttachmentRef(message);
             }
             if (!body.isEmpty()) {
@@ -48,20 +48,20 @@ final class ChatToolOutput {
         StringBuilder out = new StringBuilder();
         StringJoiner meta = new StringJoiner(" ");
         meta.add("conversation=" + topicId);
-        if (nonBlank(message.getId())) meta.add("messageId=" + message.getId());
-        if (message.getSequence() != null) meta.add("seq=" + message.getSequence());
+        if (nonBlank(message.id())) meta.add("messageId=" + message.id());
+        if (message.sequence() != null) meta.add("seq=" + message.sequence());
         String sender = formatSender(message);
         if (!sender.isEmpty()) meta.add("sender=" + sender);
-        if (nonBlank(message.getType()) && !"TEXT".equalsIgnoreCase(message.getType())) {
-            meta.add("type=" + message.getType());
+        if (nonBlank(message.type()) && !"TEXT".equalsIgnoreCase(message.type())) {
+            meta.add("type=" + message.type());
         }
-        if (nonBlank(message.getReplyToId())) meta.add("replyToId=" + message.getReplyToId());
+        if (nonBlank(message.replyToId())) meta.add("replyToId=" + message.replyToId());
         out.append(meta);
-        if (nonBlank(message.getAttachmentId())) {
+        if (nonBlank(message.attachmentId())) {
             out.append('\n').append("attachment: ").append(formatAttachmentRef(message));
         }
-        if (message.getText() != null && !message.getText().isEmpty()) {
-            out.append('\n').append(message.getText());
+        if (message.text() != null && !message.text().isEmpty()) {
+            out.append('\n').append(message.text());
         }
         return out.toString();
     }
@@ -71,8 +71,8 @@ final class ChatToolOutput {
             return prefix + ".";
         }
         StringJoiner meta = new StringJoiner(", ");
-        if (nonBlank(sent.getId())) meta.add("messageId=" + sent.getId());
-        if (sent.getSequence() != null) meta.add("seq=" + sent.getSequence());
+        if (nonBlank(sent.id())) meta.add("messageId=" + sent.id());
+        if (sent.sequence() != null) meta.add("seq=" + sent.sequence());
         return meta.length() == 0 ? prefix + "." : prefix + " (" + meta + ").";
     }
 
@@ -87,21 +87,21 @@ final class ChatToolOutput {
     }
 
     private static String formatSender(ContextMessage message) {
-        if (!nonBlank(message.getSenderType())) {
-            return nonBlank(message.getSenderId()) ? message.getSenderId().strip() : "";
+        if (!nonBlank(message.senderType())) {
+            return nonBlank(message.senderId()) ? message.senderId().strip() : "";
         }
-        if (!nonBlank(message.getSenderId())) {
-            return message.getSenderType().strip();
+        if (!nonBlank(message.senderId())) {
+            return message.senderType().strip();
         }
-        return message.getSenderType().strip() + " " + message.getSenderId().strip();
+        return message.senderType().strip() + " " + message.senderId().strip();
     }
 
     private static String formatAttachmentRef(ContextMessage message) {
         StringJoiner ref = new StringJoiner(" ");
-        ref.add("attachmentId=" + message.getAttachmentId().strip());
-        if (nonBlank(message.getFileName())) ref.add("fileName=" + message.getFileName().strip());
-        if (nonBlank(message.getMediaType())) ref.add("mediaType=" + message.getMediaType().strip());
-        if (message.getSize() != null) ref.add("size=" + message.getSize());
+        ref.add("attachmentId=" + message.attachmentId().strip());
+        if (nonBlank(message.fileName())) ref.add("fileName=" + message.fileName().strip());
+        if (nonBlank(message.mediaType())) ref.add("mediaType=" + message.mediaType().strip());
+        if (message.size() != null) ref.add("size=" + message.size());
         return ref.toString();
     }
 

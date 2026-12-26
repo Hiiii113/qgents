@@ -188,17 +188,13 @@ class BriefingServiceTest {
                                 3,
                                 2L,
                                 "2026-12-13T12:00:00Z"));
-        ContextMessage msg1 = new ContextMessage(1L, "TEXT", "USER", "7", "先做邮箱登录");
-        msg1.setId("101");
+        ContextMessage msg1 = new ContextMessage("101", null, 1L, "TEXT", "USER", "7", "先做邮箱登录", null, null, null, null);
         ContextMessage msg2 =
                 new ContextMessage(
-                        2L, "IMAGE", "USER", "8", "", "9", "photo.png", "image/png", 2048L);
-        msg2.setId("102");
+                        "102", null, 2L, "IMAGE", "USER", "8", "", "9", "photo.png", "image/png", 2048L);
         ContextMessage msg3 =
-                new ContextMessage(3L, "FILE", "AGENT", "9", "", "11", null, null, null);
-        msg3.setId("103");
-        ContextMessage trigger = new ContextMessage(4L, "TEXT", "USER", "7", "检查登录");
-        trigger.setId(triggerMessageId.toString());
+                new ContextMessage("103", null, 3L, "FILE", "AGENT", "9", "", "11", null, null, null);
+        ContextMessage trigger = new ContextMessage(triggerMessageId.toString(), null, 4L, "TEXT", "USER", "7", "检查登录", null, null, null, null);
         when(history.recentMessages(actor, projectId, topicId, 30))
                 .thenReturn(List.of(msg1, msg2, msg3, trigger));
         when(skills.publishedCatalog(actor, projectId))
@@ -257,7 +253,7 @@ class BriefingServiceTest {
                 triggerMessageId = TestIds.next();
         givenContext(actor, projectId, conversationId, agentId);
         when(history.recentMessages(actor, projectId, conversationId, 30))
-                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "上一条私聊")));
+                .thenReturn(List.of(new ContextMessage(null, null, 1L, "TEXT", "USER", "7", "上一条私聊", null, null, null, null)));
 
         String userMessage =
                 service.userMessage(
@@ -302,7 +298,7 @@ class BriefingServiceTest {
                                 1L,
                                 "2026-12-13T12:00:00Z"));
         when(history.recentMessages(actor, projectId, topicId, 30))
-                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", "7", "父群历史消息")));
+                .thenReturn(List.of(new ContextMessage(null, null, 1L, "TEXT", "USER", "7", "父群历史消息", null, null, null, null)));
 
         String childMessage =
                 service.userMessage(

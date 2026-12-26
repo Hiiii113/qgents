@@ -51,7 +51,7 @@ public class AttachmentService {
     public AttachmentUploadCredentialResponse createCredential(
         Long actor, Long projectId, AttachmentCreateRequest body) {
         access.requireProjectMember(projectId, actor);
-        long sizeBytes = body.getSizeBytes();
+        long sizeBytes = body.sizeBytes();
         if (sizeBytes <= 0) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST, "ATTACHMENT_SIZE_REQUIRED", "文件大小必须大于 0");
@@ -65,8 +65,8 @@ public class AttachmentService {
         AttachmentEntity attachment = new AttachmentEntity();
         attachment.setProjectId(projectId);
         attachment.setUploadedBy(actor);
-        attachment.setFileName(body.getFileName().trim());
-        attachment.setMediaType(body.getContentType());
+        attachment.setFileName(body.fileName().trim());
+        attachment.setMediaType(body.contentType());
         attachment.setSizeBytes(sizeBytes);
         attachment.setStatus("PENDING");
         // 对象键包含附件自增 ID，先插入取回 ID 再补写。

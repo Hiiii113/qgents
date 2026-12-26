@@ -38,14 +38,14 @@ public class UserService {
      */
     @Transactional
     public UserResponse updateMe(Long userId, UserUpdateRequest input) {
-        if (input.getDisplayName() == null && input.getAvatarUrl() == null) {
+        if (input.displayName() == null && input.avatarUrl() == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "至少提供一个修改字段");
         }
-        String name = input.getDisplayName() == null ? null : input.getDisplayName().trim();
+        String name = input.displayName() == null ? null : input.displayName().trim();
         if (name != null && name.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "昵称不能为空");
         }
-        String avatar = input.getAvatarUrl() == null ? null : input.getAvatarUrl().trim();
+        String avatar = input.avatarUrl() == null ? null : input.avatarUrl().trim();
         if (avatar != null && !avatar.isEmpty()) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST, "AVATAR_URL_NOT_ALLOWED", "头像只能通过头像上传接口设置");

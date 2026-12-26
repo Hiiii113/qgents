@@ -1,6 +1,5 @@
 package qg.qgent.harness.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -8,7 +7,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.harness.dto.AgentPlanResponse;
 import qg.qgent.harness.service.AgentPlanService;
 
@@ -26,11 +24,9 @@ public class AgentPlanController {
     public ApiResponse<List<AgentPlanResponse>> list(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @RequestParam Long topicId,
-        HttpServletRequest request) {
+        @RequestParam Long topicId) {
         return ApiResponse.ok(
-            plans.listPlans(userId, projectId, topicId),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            plans.listPlans(userId, projectId, topicId));
     }
 
     @GetMapping("/api/v1/projects/{projectId}/agent-plans/{agentId}")
@@ -38,10 +34,8 @@ public class AgentPlanController {
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long agentId,
-        @RequestParam Long topicId,
-        HttpServletRequest request) {
+        @RequestParam Long topicId) {
         return ApiResponse.ok(
-            plans.getPlan(userId, projectId, topicId, agentId),
-            (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            plans.getPlan(userId, projectId, topicId, agentId));
     }
 }

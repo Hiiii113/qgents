@@ -60,12 +60,12 @@ class AttachmentServiceTest {
 
         AttachmentInfoResponse r = service.info(actor, projectId, attachmentId);
 
-        assertThat(r.getAttachmentId()).isEqualTo(attachmentId.toString());
-        assertThat(r.getFileName()).isEqualTo("photo.png");
-        assertThat(r.getMediaType()).isEqualTo("image/png");
-        assertThat(r.getPreviewType()).isEqualTo("IMAGE");
-        assertThat(r.isPreviewable()).isTrue();
-        assertThat(r.getContentUrl())
+        assertThat(r.attachmentId()).isEqualTo(attachmentId.toString());
+        assertThat(r.fileName()).isEqualTo("photo.png");
+        assertThat(r.mediaType()).isEqualTo("image/png");
+        assertThat(r.previewType()).isEqualTo("IMAGE");
+        assertThat(r.previewable()).isTrue();
+        assertThat(r.contentUrl())
                 .startsWith(
                         "/api/v1/projects/"
                                 + projectId
@@ -73,10 +73,10 @@ class AttachmentServiceTest {
                                 + attachmentId
                                 + "/content?token=");
         String token =
-                r.getContentUrl()
-                        .substring(r.getContentUrl().indexOf("token=") + "token=".length());
+                r.contentUrl()
+                        .substring(r.contentUrl().indexOf("token=") + "token=".length());
         assertThat(tokens.verifyAccess(token)).isEqualTo(actor);
-        assertThat(r.getExpiresAt()).isNotNull();
+        assertThat(r.expiresAt()).isNotNull();
         verifyNoInteractions(storage);
     }
 
@@ -439,10 +439,7 @@ class AttachmentServiceTest {
         AttachmentService localService = new AttachmentService(mapper, local, access, tokens, 1024);
         Long actor = TestIds.next();
         Long projectId = TestIds.next();
-        AttachmentCreateRequest body = new AttachmentCreateRequest();
-        body.setFileName("notes.txt");
-        body.setContentType("text/plain");
-        body.setSizeBytes(5L);
+        AttachmentCreateRequest body = new AttachmentCreateRequest("notes.txt", "text/plain", 5L);
         when(mapper.insert(any(AttachmentEntity.class)))
                 .thenAnswer(invocation -> {
                     AttachmentEntity entity = invocation.getArgument(0);
@@ -454,8 +451,8 @@ class AttachmentServiceTest {
 
         AttachmentUploadCredentialResponse credential =
                 localService.createCredential(actor, projectId, body);
-        Long id = Long.valueOf(credential.getAttachmentId());
-        assertThat(credential.getUploadUrl())
+        Long id = Long.valueOf(credential.attachmentId());
+        assertThat(credential.uploadUrl())
                 .isEqualTo("/api/v1/projects/" + projectId + "/attachments/" + id);
         assertThatThrownBy(() -> localService.confirmUpload(actor, projectId, id))
                 .isInstanceOf(ApiException.class)
@@ -464,7 +461,7 @@ class AttachmentServiceTest {
 
         byte[] data = "hello".getBytes(StandardCharsets.UTF_8);
         localService.uploadBytes(actor, projectId, id, new ByteArrayInputStream(data));
-        assertThat(localService.confirmUpload(actor, projectId, id).getStatus()).isEqualTo("READY");
+        assertThat(localService.confirmUpload(actor, projectId, id).status()).isEqualTo("READY");
         assertThat(localService.readTextChunk(actor, projectId, id, 0, 1024).content())
                 .isEqualTo("hello");
         assertThat(
@@ -473,7 +470,7 @@ class AttachmentServiceTest {
                                 .get(id.toString())
                                 .kind())
                 .isEqualTo(AttachmentKind.TEXT);
-        assertThat(localService.info(actor, projectId, id).getContentUrl())
+        assertThat(localService.info(actor, projectId, id).contentUrl())
                 .contains("/content?token=");
     }
 
@@ -484,7 +481,7 @@ class AttachmentServiceTest {
                 .thenReturn(attachment(attachmentId, projectId, fileName, mediaType, "READY"));
         AttachmentInfoResponse r = service.info(TestIds.next(), projectId, attachmentId);
 
-        assertThat(r.getPreviewType())
+        assertThat(r.previewType())
                 .as("%s (%s) 应为 %s", fileName, mediaType, expected)
                 .isEqualTo(expected);
     }
@@ -515,8 +512,8 @@ class AttachmentServiceTest {
         org.mockito.Mockito.verify(mapper, org.mockito.Mockito.never())
                 .updateById(any(AttachmentEntity.class));
         when(storage.objectSize(entity.getObjectKey())).thenReturn(java.util.OptionalLong.of(10));
-        assertThat(service.confirmUpload(actor, project, id).getStatus()).isEqualTo("READY");
-        assertThat(service.confirmUpload(actor, project, id).getStatus()).isEqualTo("READY");
+        assertThat(service.confirmUpload(actor, project, id).status()).isEqualTo("READY");
+        assertThat(service.confirmUpload(actor, project, id).status()).isEqualTo("READY");
         verify(mapper).updateById(entity);
     }
 

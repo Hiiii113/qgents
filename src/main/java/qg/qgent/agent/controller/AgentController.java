@@ -1,6 +1,5 @@
 package qg.qgent.agent.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -9,7 +8,6 @@ import qg.qgent.agent.dto.AgentApplicationRequest;
 import qg.qgent.agent.dto.AgentResponse;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 
 import java.util.List;
 
@@ -30,15 +28,13 @@ public class AgentController {
     @GetMapping("/projects/{projectId}/agents")
     public ApiResponse<List<AgentResponse>> list(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
-        HttpServletRequest request) {
-        return ok(
+        @PathVariable Long projectId) {
+        return ApiResponse.ok(
             applications
                 .enabledAgents(actor, projectId)
                 .stream()
                 .map(AgentResponse::of)
-                .toList(),
-            request);
+                .toList());
     }
 
     /**
@@ -49,9 +45,8 @@ public class AgentController {
     public ApiResponse<AgentResponse> apply(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @RequestBody AgentApplicationRequest body,
-        HttpServletRequest request) {
-        return ok(AgentResponse.of(applications.apply(actor, projectId, body)), request);
+        @RequestBody AgentApplicationRequest body) {
+        return ApiResponse.ok(AgentResponse.of(applications.apply(actor, projectId, body)));
     }
 
     /**
@@ -61,9 +56,8 @@ public class AgentController {
     public ApiResponse<AgentResponse> disable(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long agentId,
-        HttpServletRequest request) {
-        return ok(AgentResponse.of(applications.disable(actor, projectId, agentId)), request);
+        @PathVariable Long agentId) {
+        return ApiResponse.ok(AgentResponse.of(applications.disable(actor, projectId, agentId)));
     }
 
     /**
@@ -73,12 +67,7 @@ public class AgentController {
     public ApiResponse<AgentResponse> enable(
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
-        @PathVariable Long agentId,
-        HttpServletRequest request) {
-        return ok(AgentResponse.of(applications.enable(actor, projectId, agentId)), request);
-    }
-
-    private <T> ApiResponse<T> ok(T value, HttpServletRequest request) {
-        return ApiResponse.ok(value, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        @PathVariable Long agentId) {
+        return ApiResponse.ok(AgentResponse.of(applications.enable(actor, projectId, agentId)));
     }
 }

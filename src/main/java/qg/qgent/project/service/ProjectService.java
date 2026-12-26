@@ -47,8 +47,8 @@ public class ProjectService {
     public ProjectResponse create(Long actor, ProjectCreateRequest request) {
         ProjectEntity project = new ProjectEntity();
         project.setCreatedBy(actor);
-        project.setName(request.getName().trim());
-        project.setDescription(request.getDescription());
+        project.setName(request.name().trim());
+        project.setDescription(request.description());
         project.setStatus("ACTIVE");
         projectMapper.insert(project);
         // 每个项目拥有自己的默认 Agent；默认 Topic 在同一事务里把它加为成员。
@@ -97,23 +97,23 @@ public class ProjectService {
         access.requireAdmin(project, actor);
         requireActive(project);
         // PATCH 语义：name/description/avatarUrl 均可单独更新；全 null 时拒绝空更新
-        if (request.getName() == null
-            && request.getDescription() == null
-            && request.getAvatarUrl() == null) {
+        if (request.name() == null
+            && request.description() == null
+            && request.avatarUrl() == null) {
             throw invalid("至少需要提供 name、description 或 avatarUrl");
         }
-        if (request.getName() != null) {
-            if (request.getName().isBlank()) {
+        if (request.name() != null) {
+            if (request.name().isBlank()) {
                 throw invalid("项目名称不能为空");
             }
-            project.setName(request.getName().trim());
+            project.setName(request.name().trim());
         }
-        if (request.getDescription() != null) {
-            project.setDescription(request.getDescription());
+        if (request.description() != null) {
+            project.setDescription(request.description());
         }
         // 头像只能通过上传确认接口设置；空串表示清空
-        if (request.getAvatarUrl() != null) {
-            if (!request.getAvatarUrl().isBlank()) {
+        if (request.avatarUrl() != null) {
+            if (!request.avatarUrl().isBlank()) {
                 throw invalid("头像只能通过头像上传接口设置");
             }
             String previousAvatar = project.getAvatarUrl();
@@ -180,8 +180,8 @@ public class ProjectService {
         ProjectEntity project = requireProjectForUpdate(projectId);
         access.requireAdmin(project, actor);
         requireActive(project);
-        String role = request.getRole() == null ? "PROJECT_MEMBER" : requireMemberRole(request.getRole());
-        var user = userMapper.selectByEmail(request.getEmail().trim().toLowerCase(Locale.ROOT));
+        String role = request.role() == null ? "PROJECT_MEMBER" : requireMemberRole(request.role());
+        var user = userMapper.selectByEmail(request.email().trim().toLowerCase(Locale.ROOT));
         if (user == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "该邮箱尚未注册");
         }
@@ -214,7 +214,7 @@ public class ProjectService {
         ProjectEntity project = requireProjectForUpdate(projectId);
         access.requireAdmin(project, actor);
         requireActive(project);
-        String role = requireMemberRole(request.getRole());
+        String role = requireMemberRole(request.role());
         ProjectMemberView member = requireMemberView(projectId, userId);
         memberMapper.updateRole(projectId, userId, role);
         member.setRole(role);

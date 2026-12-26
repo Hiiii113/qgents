@@ -1,6 +1,5 @@
 package qg.qgent.mcp.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -12,7 +11,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.mcp.dto.McpConnectionView;
 import qg.qgent.mcp.entity.McpServer.AuthMode;
 import qg.qgent.mcp.service.McpConnections;
@@ -31,16 +29,15 @@ public class ProjectMcpController {
     private final McpOperations operations;
 
     @GetMapping
-    public ApiResponse<List<McpConnectionView>> list(@PathVariable Long projectId, @AuthenticationPrincipal Long actor,
-                                                      HttpServletRequest request) {
-        return ok(connections.list(projectId, actor), request);
+    public ApiResponse<List<McpConnectionView>> list(@PathVariable Long projectId, @AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(connections.list(projectId, actor));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<McpConnectionView> create(@PathVariable Long projectId, @AuthenticationPrincipal Long actor,
-                                                 @Valid @RequestBody Create body, HttpServletRequest request) {
-        return ok(connections.create(projectId, actor, body.name(), body.url(), body.authMode()), request);
+                                                 @Valid @RequestBody Create body) {
+        return ApiResponse.ok(connections.create(projectId, actor, body.name(), body.url(), body.authMode()));
     }
 
     @PutMapping("/{id}")
@@ -78,8 +75,8 @@ public class ProjectMcpController {
 
     @PostMapping("/{id}/oauth")
     public ApiResponse<AuthorizationUrl> begin(@PathVariable Long projectId, @PathVariable Long id,
-                                               @AuthenticationPrincipal Long actor, HttpServletRequest request) {
-        return ok(new AuthorizationUrl(oauth.start(projectId, actor, id)), request);
+                                               @AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(new AuthorizationUrl(oauth.start(projectId, actor, id)));
     }
 
     @PostMapping("/oauth/complete")
@@ -91,18 +88,14 @@ public class ProjectMcpController {
 
     @PostMapping("/{id}/test")
     public ApiResponse<TestResult> test(@PathVariable Long projectId, @PathVariable Long id,
-                                        @AuthenticationPrincipal Long actor, HttpServletRequest request) {
-        return ok(new TestResult(operations.test(projectId, actor, id)), request);
+                                        @AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(new TestResult(operations.test(projectId, actor, id)));
     }
 
     @PostMapping("/{id}/refresh")
     public ApiResponse<TestResult> refresh(@PathVariable Long projectId, @PathVariable Long id,
-                                           @AuthenticationPrincipal Long actor, HttpServletRequest request) {
-        return ok(new TestResult(operations.refresh(projectId, actor, id)), request);
-    }
-
-    private static <T> ApiResponse<T> ok(T value, HttpServletRequest request) {
-        return ApiResponse.ok(value, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+                                           @AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(new TestResult(operations.refresh(projectId, actor, id)));
     }
 
     public record Create(@NotBlank @Size(max = 120) String name, @NotBlank @Size(max = 2048) String url,

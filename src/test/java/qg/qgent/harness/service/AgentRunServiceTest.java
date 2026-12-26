@@ -112,8 +112,8 @@ class AgentRunServiceTest {
         assertThat(frames.getLast().payload()).containsEntry("status", "CANCELLING")
             .containsEntry("activity", "正在停止…");
         var snapshot = streams.recentRuns(projectId, topicId, actor, 20).getFirst();
-        assertThat(snapshot.getStatus()).isEqualTo("CANCELLING");
-        assertThat(snapshot.getActivity()).isEqualTo("正在停止…");
+        assertThat(snapshot.status()).isEqualTo("CANCELLING");
+        assertThat(snapshot.activity()).isEqualTo("正在停止…");
     }
 
     @ParameterizedTest
@@ -209,14 +209,14 @@ class AgentRunServiceTest {
         streams.sink(child).toolStarted("pending", "read_file", "{}");
         service.finish(child, RunStatus.CANCELLED, "停止", 1);
         var snapshot = streams.recentRuns(projectId, topicId, actor, 20).getFirst();
-        assertThat(snapshot.getSteps()).singleElement().satisfies(step ->
+        assertThat(snapshot.steps()).singleElement().satisfies(step ->
             assertThat(step.status()).isEqualTo(ExecutionStepStatus.CANCELLED));
 
         AgentRunEntity succeeded = service.startChild(root, "完成的子任务", null);
         streams.sink(succeeded).toolStarted("unknown", "read_file", "{}");
         service.finish(succeeded, RunStatus.SUCCEEDED, "完成", 1);
         snapshot = streams.recentRuns(projectId, topicId, actor, 20).getFirst();
-        assertThat(snapshot.getSteps()).extracting("status")
+        assertThat(snapshot.steps()).extracting("status")
             .containsExactly(ExecutionStepStatus.CANCELLED, ExecutionStepStatus.UNKNOWN);
     }
 
@@ -249,8 +249,7 @@ class AgentRunServiceTest {
     }
 
     private void messageFrom(Long id, Long sender) {
-        MessageResponse message = new MessageResponse();
-        message.setSenderId(sender.toString());
+        MessageResponse message = new MessageResponse(null, null, null, null, null, sender.toString(), null, null, null, null, null, null);
         when(messages.getParticipantMessage(any(), org.mockito.ArgumentMatchers.eq(projectId),
             org.mockito.ArgumentMatchers.eq(topicId), org.mockito.ArgumentMatchers.eq(id))).thenReturn(message);
     }

@@ -30,7 +30,7 @@ class ChatHistoryServiceTest {
         assertThat(
                         service.readChatMessage(
                                         TestIds.next(), TestIds.next(), group, message.getId())
-                                .getText())
+                                .text())
                 .isEqualTo("```java\nreturn 42;\n```");
 
         String attachmentId = Long.toString(TestIds.next());
@@ -42,11 +42,11 @@ class ChatHistoryServiceTest {
                         + "\"mediaType\":\"image/png\",\"size\":2048}");
         var context =
                 service.readChatMessage(TestIds.next(), TestIds.next(), group, message.getId());
-        assertThat(context.getAttachmentId()).isEqualTo(attachmentId);
-        assertThat(context.getFileName()).isEqualTo("photo.png");
-        assertThat(context.getMediaType()).isEqualTo("image/png");
-        assertThat(context.getSize()).isEqualTo(2048L);
-        assertThat(context.getText()).isEmpty();
+        assertThat(context.attachmentId()).isEqualTo(attachmentId);
+        assertThat(context.fileName()).isEqualTo("photo.png");
+        assertThat(context.mediaType()).isEqualTo("image/png");
+        assertThat(context.size()).isEqualTo(2048L);
+        assertThat(context.text()).isEmpty();
     }
 
     @Test
@@ -61,9 +61,9 @@ class ChatHistoryServiceTest {
         message.setContent("{\"text\":\"" + "需求".repeat(500) + "\"}");
         when(messages.selectById(id)).thenReturn(message);
         var result = service.readChatMessage(actor, project, group, id);
-        assertThat(result.getId()).isEqualTo(id.toString());
-        assertThat(result.getReplyToId()).isEqualTo(original.toString());
-        assertThat(result.getText()).isEqualTo("需求".repeat(500));
+        assertThat(result.id()).isEqualTo(id.toString());
+        assertThat(result.replyToId()).isEqualTo(original.toString());
+        assertThat(result.text()).isEqualTo("需求".repeat(500));
         verify(groups).requireTopicMember(project, group, actor);
     }
 
@@ -82,8 +82,8 @@ class ChatHistoryServiceTest {
         var context =
                 service.readChatMessage(TestIds.next(), TestIds.next(), group, message.getId());
 
-        assertThat(context.getSenderType()).isEqualTo("AGENT");
-        assertThat(context.getSenderId()).isEqualTo(agentId.toString());
+        assertThat(context.senderType()).isEqualTo("AGENT");
+        assertThat(context.senderId()).isEqualTo(agentId.toString());
     }
 
     @Test

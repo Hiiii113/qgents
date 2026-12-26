@@ -37,7 +37,7 @@ public class AvatarService {
      */
     @Transactional
     public AvatarConfirmResponse confirm(Long userId, AvatarConfirmRequest body) {
-        String objectKey = body.getObjectKey();
+        String objectKey = body.objectKey();
         UserEntity user = userMapper.selectById(userId);
         if (user == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "用户不存在");

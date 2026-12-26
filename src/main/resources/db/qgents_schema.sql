@@ -113,9 +113,9 @@ CREATE TABLE IF NOT EXISTS
         KEY idx_chat_project (project_id),
         default_project_id BIGINT GENERATED ALWAYS AS (IF(default_topic, project_id, NULL)) STORED,
         UNIQUE KEY uk_chat_default_project (default_project_id),
-        KEY idx_rg_creator (created_by),
-        CONSTRAINT fk_rg_project FOREIGN KEY (project_id) REFERENCES projects (id),
-        CONSTRAINT fk_rg_creator FOREIGN KEY (created_by) REFERENCES users (id),
+        KEY idx_topics_creator (created_by),
+        CONSTRAINT fk_topics_project FOREIGN KEY (project_id) REFERENCES projects (id),
+        CONSTRAINT fk_topics_creator FOREIGN KEY (created_by) REFERENCES users (id),
         CONSTRAINT chk_chat_kind CHECK (kind IN ('TOPIC', 'DIRECT'))
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目需求讨论与协作上下文 Topic 与私聊会话';
 
@@ -123,16 +123,16 @@ CREATE TABLE IF NOT EXISTS topic_users (
     topic_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
     PRIMARY KEY (topic_id, user_id),
-    CONSTRAINT fk_gu_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
-    CONSTRAINT fk_gu_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    CONSTRAINT fk_topic_users_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
+    CONSTRAINT fk_topic_users_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '新建 Topic 的用户成员';
 
 CREATE TABLE IF NOT EXISTS topic_agents (
     topic_id BIGINT NOT NULL,
     agent_id BIGINT NOT NULL,
     PRIMARY KEY (topic_id, agent_id),
-    CONSTRAINT fk_ga_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
-    CONSTRAINT fk_ga_agent FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+    CONSTRAINT fk_topic_agents_topic FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE CASCADE,
+    CONSTRAINT fk_topic_agents_agent FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Topic 的 Agent 成员；邀请即加入';
 
 -- 私聊会话：复用 topics/messages 的行（topic_id 即会话 ID），参与者固定为两位。
@@ -416,7 +416,7 @@ CREATE TABLE IF NOT EXISTS
         pinned TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否置顶（0/1）',
         updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
         PRIMARY KEY (user_id, topic_id),
-        KEY idx_ugp_topic (topic_id)
+        KEY idx_user_topic_preferences_topic (topic_id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户×Topic 置顶偏好（跨设备同步）';
 
 -- 项目 GitHub App 安装与仓库导入；不绑定 Workspace。

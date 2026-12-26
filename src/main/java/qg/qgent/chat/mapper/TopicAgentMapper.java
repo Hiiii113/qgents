@@ -7,7 +7,7 @@ import qg.qgent.chat.mapper.view.TopicAgentRow;
 import java.util.List;
 
 /**
- * Topic 内 Agent 成员；Agent 入群后自动接受邀请，无需额外状态。
+ * Topic 内 Agent 成员；Agent 加入 Topic后自动接受邀请，无需额外状态。
  */
 @Mapper
 public interface TopicAgentMapper {
@@ -20,5 +20,4 @@ public interface TopicAgentMapper {
 
     List<Long> selectTopicIds(@Param("agentId") Long agentId);
 
-    Long countAgents(@Param("topicId") Long topicId);
 }

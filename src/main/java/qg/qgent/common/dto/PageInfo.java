@@ -1,13 +1,4 @@
 package qg.qgent.common.dto;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-
-@Data
-@NoArgsConstructor
-@AllArgsConstructor
-public class PageInfo {
-    private String nextCursor;
-    private boolean hasMore;
+public record PageInfo(String nextCursor, boolean hasMore) {
 }

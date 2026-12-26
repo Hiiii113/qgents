@@ -53,7 +53,7 @@ public class MessageSentListener {
     private final MessageMapper messageMapper;
     private final AgentChatService agentChatService;
     private final MessageService messageService;
-    private final TopicService groupService;
+    private final TopicService topicService;
     private final Executor topicAgentExecutor;
     private final Map<Long, TopicCommitQueue> commitQueues = new ConcurrentHashMap<>();
 
@@ -61,13 +61,13 @@ public class MessageSentListener {
         MessageMapper messageMapper,
         AgentChatService agentChatService,
         MessageService messageService,
-        TopicService groupService,
+        TopicService topicService,
         @Qualifier("topicAgentExecutor") Executor topicAgentExecutor) {
         this.topicAgentExecutor = topicAgentExecutor;
         this.messageMapper = messageMapper;
         this.agentChatService = agentChatService;
         this.messageService = messageService;
-        this.groupService = groupService;
+        this.topicService = topicService;
     }
 
     /**
@@ -78,7 +78,7 @@ public class MessageSentListener {
     public void onMessageSent(MessageSentEvent event) {
         List<Mention> mentions = event.mentions();
         if (mentions == null
-            || mentions.stream().noneMatch(mention -> "AGENT".equals(mention.getType()))) {
+            || mentions.stream().noneMatch(mention -> "AGENT".equals(mention.type()))) {
             return;
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -174,8 +174,8 @@ public class MessageSentListener {
         }
         List<Long> agentIds =
             mentions.stream()
-                .filter(mention -> "AGENT".equals(mention.getType()))
-                .map(Mention::getId)
+                .filter(mention -> "AGENT".equals(mention.type()))
+                .map(Mention::id)
                 .distinct()
                 .toList();
         if (agentIds.isEmpty()) {
@@ -199,9 +199,9 @@ public class MessageSentListener {
                         event.senderType(),
                         event.senderId(),
                         event.mentions());
-            List<Long> groupAgentIds = groupService.groupAgentIds(event.topicId());
+            List<Long> topicAgentIds = topicService.topicAgentIds(event.topicId());
             agentIds.stream()
-                .filter(groupAgentIds::contains)
+                .filter(topicAgentIds::contains)
                 .filter(agentId -> !event.isAgentSender() || !agentId.equals(event.senderId()))
                 .forEach(agentId -> dispatch(enriched, agentId, instruction));
         } catch (RuntimeException e) {

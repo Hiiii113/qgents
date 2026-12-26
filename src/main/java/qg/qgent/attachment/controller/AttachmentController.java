@@ -14,7 +14,7 @@ import qg.qgent.attachment.dto.AttachmentStatusResponse;
 import qg.qgent.attachment.service.AttachmentService;
 import qg.qgent.attachment.web.AttachmentResponseFactory;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
+import qg.qgent.attachment.dto.AttachmentUploadCredentialResponse;
 
 import java.io.IOException;
 
@@ -37,24 +37,22 @@ public class AttachmentController {
     @Operation(summary = "申请附件上传", description = "按存储配置返回 OSS 直传或后端 PUT 地址；上传完成后调用确认接口。")
     @PostMapping("/projects/{projectId}/attachments")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<?> createCredential(
+    public ApiResponse<AttachmentUploadCredentialResponse> createCredential(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @Valid @RequestBody AttachmentCreateRequest body,
-        HttpServletRequest request) {
-        return ok(attachmentService.createCredential(userId, projectId, body), request);
+        @Valid @RequestBody AttachmentCreateRequest body) {
+        return ApiResponse.ok(attachmentService.createCredential(userId, projectId, body));
     }
 
     @Operation(summary = "确认附件上传完成", description = "客户端上传文件后调用，服务端检查文件存在及实际大小后置 READY；重复确认返回成功。")
     @PostMapping("/projects/{projectId}/attachments/{attachmentId}/confirm")
-    public ApiResponse<?> confirm(
+    public ApiResponse<AttachmentStatusResponse> confirm(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long attachmentId,
-        HttpServletRequest request) {
+        @PathVariable Long attachmentId) {
         AttachmentStatusResponse data =
             attachmentService.confirmUpload(userId, projectId, attachmentId);
-        return ok(data, request);
+        return ApiResponse.ok(data);
     }
 
     @Operation(
@@ -78,9 +76,8 @@ public class AttachmentController {
     public ApiResponse<AttachmentInfoResponse> info(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @PathVariable Long attachmentId,
-        HttpServletRequest request) {
-        return ok(attachmentService.info(userId, projectId, attachmentId), request);
+        @PathVariable Long attachmentId) {
+        return ApiResponse.ok(attachmentService.info(userId, projectId, attachmentId));
     }
 
     @Operation(
@@ -93,16 +90,10 @@ public class AttachmentController {
         @PathVariable Long attachmentId,
         @RequestParam(name = "download", required = false, defaultValue = "false")
         boolean download,
-        @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
-        HttpServletRequest request) {
+        @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
         return responses.content(
             attachmentService.contentResource(userId, projectId, attachmentId),
             download,
-            rangeHeader,
-            request);
-    }
-
-    private <T> ApiResponse<T> ok(T data, HttpServletRequest request) {
-        return ApiResponse.ok(data, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+            rangeHeader);
     }
 }

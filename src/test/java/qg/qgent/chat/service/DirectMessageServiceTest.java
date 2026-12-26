@@ -27,6 +27,7 @@ import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.DirectConversationMapper;
 import qg.qgent.chat.mapper.TopicUserMapper;
 import qg.qgent.chat.mapper.MessageMapper;
+import qg.qgent.chat.mapper.TopicReadStateMapper;
 import qg.qgent.chat.mapper.view.TopicLatestMessageRow;
 import qg.qgent.chat.mapper.view.TopicUnreadRow;
 import qg.qgent.common.web.ApiException;
@@ -47,7 +48,6 @@ class DirectMessageServiceTest {
     private final TopicUserMapper groupUsers = mock(TopicUserMapper.class);
     private final MessageMapper messages = mock(MessageMapper.class);
     private final MessageService messageService = mock(MessageService.class);
-    private final TopicService groupService = mock(TopicService.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final ProjectMemberMapper projectMembers = mock(ProjectMemberMapper.class);
     private final ProjectMapper projects = mock(ProjectMapper.class);
@@ -60,9 +60,8 @@ class DirectMessageServiceTest {
                     conversations,
                     groups,
                     groupUsers,
-                    messages,
+                    new ConversationState(messages, mock(TopicReadStateMapper.class)),
                     messageService,
-                    groupService,
                     access,
                     projectMembers,
                     projects,
@@ -154,7 +153,7 @@ class DirectMessageServiceTest {
         disabled.setStatus(AgentEntity.STATUS_DISABLED);
         when(agentRows.selectBatchIds(any())).thenReturn(List.of(disabled));
         DirectConversationResponse readable = service.get(actor, projectId, conversationId);
-        assertThat(readable.getPeer().displayName()).isEqualTo("评审助手");
+        assertThat(readable.peer().displayName()).isEqualTo("评审助手");
     }
 
     @Test
@@ -179,8 +178,8 @@ class DirectMessageServiceTest {
         DirectConversationResponse response =
                 service.create(actor, projectId, request("USER", peer));
 
-        assertThat(response.getId()).isEqualTo(conversationId.toString());
-        assertThat(response.getPeer().id()).isEqualTo(Long.toString(Math.max(actor, peer)));
+        assertThat(response.id()).isEqualTo(conversationId.toString());
+        assertThat(response.peer().id()).isEqualTo(Long.toString(Math.max(actor, peer)));
         verify(groups, never()).insert(any(TopicEntity.class));
         verify(conversations, never()).insert(any(DirectConversationEntity.class));
         verify(projects).selectByIdForUpdate(projectId);
@@ -225,8 +224,8 @@ class DirectMessageServiceTest {
         assertThat(storedConversation.get().getParticipantBId()).isEqualTo(agentId);
         verify(groupUsers).insertUser(conversationId, actor);
         verify(groupUsers, never()).insertUser(any(), eq(agentId));
-        assertThat(response.getPeer().type()).isEqualTo("AGENT");
-        assertThat(response.getPeer().displayName()).isEqualTo("评审助手");
+        assertThat(response.peer().type()).isEqualTo("AGENT");
+        assertThat(response.peer().displayName()).isEqualTo("评审助手");
     }
 
     @Test
@@ -265,7 +264,7 @@ class DirectMessageServiceTest {
         assertThat(storedConversation.get().getParticipantBType())
                 .isEqualTo(DirectConversationEntity.TYPE_AGENT);
         assertThat(storedConversation.get().getParticipantBId()).isEqualTo(sharedId);
-        assertThat(response.getPeer().type()).isEqualTo("AGENT");
+        assertThat(response.peer().type()).isEqualTo("AGENT");
         verify(groupUsers).insertUser(conversationId, sharedId);
     }
 
@@ -362,25 +361,21 @@ class DirectMessageServiceTest {
         List<DirectConversationResponse> found = service.list(actor, projectId);
 
         assertThat(found).hasSize(2);
-        assertThat(found.getFirst().getId()).isEqualTo(conversationId.toString());
-        assertThat(found.getFirst().getPeer().displayName()).isEqualTo("评审助手");
-        assertThat(found.getFirst().getLastMessage().getText()).isEqualTo("已改完");
-        assertThat(found.getFirst().getUnreadCount()).isEqualTo(2L);
-        assertThat(found.get(1).getUnreadCount()).isZero();
-        assertThat(found.get(1).getLastMessage()).isNull();
+        assertThat(found.getFirst().id()).isEqualTo(conversationId.toString());
+        assertThat(found.getFirst().peer().displayName()).isEqualTo("评审助手");
+        assertThat(found.getFirst().lastMessage().text()).isEqualTo("已改完");
+        assertThat(found.getFirst().unreadCount()).isEqualTo(2L);
+        assertThat(found.get(1).unreadCount()).isZero();
+        assertThat(found.get(1).lastMessage()).isNull();
     }
 
     private DirectConversationCreateRequest request(String peerType, Long peerId) {
-        DirectConversationCreateRequest request = new DirectConversationCreateRequest();
-        request.setPeerType(peerType);
-        request.setPeerId(peerId);
+        DirectConversationCreateRequest request = new DirectConversationCreateRequest(peerType, peerId);
         return request;
     }
 
     private MessageSendRequest text(String content) {
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(java.util.Map.of("text", content));
+        MessageSendRequest request = new MessageSendRequest("TEXT", java.util.Map.of("text", content), null, null, null);
         return request;
     }
 

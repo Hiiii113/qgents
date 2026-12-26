@@ -6,9 +6,9 @@ import qg.qgent.chat.dto.TopicLatestMessage;
 import java.time.LocalDateTime;
 
 /**
- * 群最新消息批量查询结果行：{@code MessageMapper.selectLatestByTopicIds} 的映射结果。
+ * 会话最新消息批量查询结果行：{@code MessageMapper.selectLatestByTopicIds} 的映射结果。
  * <p>
- * 由 Service 转换为 {@link TopicLatestMessage} 供群列表展示；Agent 消息显示该 Agent 的名称，
+ * 由 Service 转换为 {@link TopicLatestMessage} 供会话列表展示；Agent 消息显示该 Agent 的名称，
  * 用户消息使用用户显示名称，SYSTEM 消息为空。
  */
 @Data

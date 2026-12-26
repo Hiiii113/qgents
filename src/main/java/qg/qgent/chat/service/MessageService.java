@@ -48,10 +48,10 @@ public class MessageService {
     private static final Set<String> PUBLIC_TYPES = Set.of("TEXT", "IMAGE", "FILE");
 
     private final MessageMapper messageMapper;
-    private final TopicMapper groupMapper;
+    private final TopicMapper topicMapper;
     private final DirectConversationMapper directConversations;
     private final UserMapper userMapper;
-    private final TopicService groupService;
+    private final TopicService topicService;
     private final ObjectMapper mapper;
     private final EventService eventService;
     private final NotificationService notificationService;
@@ -60,20 +60,20 @@ public class MessageService {
 
     public MessageService(
         MessageMapper messageMapper,
-        TopicMapper groupMapper,
+        TopicMapper topicMapper,
         DirectConversationMapper directConversations,
         UserMapper userMapper,
-        TopicService groupService,
+        TopicService topicService,
         ObjectMapper mapper,
         EventService eventService,
         NotificationService notificationService,
         MessageViews views,
         ApplicationEventPublisher eventPublisher) {
         this.messageMapper = messageMapper;
-        this.groupMapper = groupMapper;
+        this.topicMapper = topicMapper;
         this.directConversations = directConversations;
         this.userMapper = userMapper;
-        this.groupService = groupService;
+        this.topicService = topicService;
         this.mapper = mapper;
         this.eventService = eventService;
         this.notificationService = notificationService;
@@ -84,7 +84,7 @@ public class MessageService {
     /**
      * 发送消息（用户路径）。
      * <p>
-     * 发送前持有群行锁（FOR UPDATE）以保证 sequence 单调递增；client_message_id 在同一Topic 内唯一，
+     * 发送前持有会话行锁（FOR UPDATE）以保证 sequence 单调递增；client_message_id 在同一Topic 内唯一，
      * 断线重试或并发撞唯一键时返回原消息（幂等）。
      *
      * @param actor     当前用户 ID
@@ -95,18 +95,18 @@ public class MessageService {
      */
     @Transactional
     public MessageResponse send(Long actor, Long projectId, Long topicId, MessageSendRequest body) {
-        // 默认 Topic对项目成员开放，新建群要求受邀成员身份；私聊不是群，不走群接口。
-        groupService.requireTopic(projectId, topicId, actor);
-        TopicEntity group = lockTopicById(topicId);
-        if (group == null || !group.getProjectId().equals(projectId)) {
+        // 默认 Topic对项目成员开放，受限 Topic要求受邀成员身份；私聊使用独立入口。
+        topicService.requireTopic(projectId, topicId, actor);
+        TopicEntity topic = lockTopicById(topicId);
+        if (topic == null || !topic.getProjectId().equals(projectId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
         for (Mention mention : mentions(body)) {
-            if ("AGENT".equals(mention.getType())) {
-                groupService.requireActiveTopicAgent(projectId, topicId, mention.getId());
+            if ("AGENT".equals(mention.type())) {
+                topicService.requireActiveTopicAgent(projectId, topicId, mention.id());
             }
         }
-        return doSend(group, actor, null, actor, body);
+        return doSend(topic, actor, null, actor, body);
     }
 
     /**
@@ -139,17 +139,17 @@ public class MessageService {
     }
 
     /**
-     * 对被 @ 的用户生成站内通知（MESSAGE_MENTION）：发送者、群名与消息文本摘要进通知内容；
+     * 对被 @ 的用户生成站内通知（MESSAGE_MENTION）：发送者、Topic 名与消息文本摘要进通知内容；
      * 排除发送者本人；被提及的 Agent 由消息监听器启动 loop。通知失败不影响消息发送。
      * <p>
-     * 由 消息提交后的监听器 在消息事务提交后异步调用，不再占用发送事务与群行锁。
+     * 由 消息提交后的监听器 在消息事务提交后异步调用，不再占用发送事务与会话行锁。
      *
      * @param event       消息发送事件（含 actor/projectId/topicId/messageId/mentions）
-     * @param groupName   来源 Topic名（已查好，避免再查一次）
+     * @param topicName   来源 Topic名（已查好，避免再查一次）
      * @param textPreview 消息文本摘要（由监听器从已落库消息提取；为空则通知不含摘要）
      */
     public void notifyMentionedUsersAfterCommit(
-        MessageSentEvent event, String groupName, String textPreview) {
+        MessageSentEvent event, String topicName, String textPreview) {
         List<Mention> mentions = event.mentions();
         if (mentions == null || mentions.isEmpty()) {
             return;
@@ -158,9 +158,9 @@ public class MessageService {
             Long excludedUserId = event.isAgentSender() ? null : event.senderId();
             List<Long> users =
                 mentions.stream()
-                    .filter(m -> "USER".equals(m.getType()))
-                    .filter(m -> m.getId() != null && !m.getId().equals(excludedUserId))
-                    .map(Mention::getId)
+                    .filter(m -> "USER".equals(m.type()))
+                    .filter(m -> m.id() != null && !m.id().equals(excludedUserId))
+                    .map(Mention::id)
                     .distinct()
                     .toList();
             if (users.isEmpty()) {
@@ -174,7 +174,7 @@ public class MessageService {
             String description =
                 senderName
                     + " 在 Topic「"
-                    + groupName
+                    + topicName
                     + "」中提到了你"
                     + (textPreview == null || textPreview.isBlank()
                     ? ""
@@ -281,44 +281,44 @@ public class MessageService {
     @Transactional
     public MessageResponse sendAsAgent(
         Long agentId, Long topicId, Long initiatingActorId, MessageSendRequest body) {
-        TopicEntity group = lockTopicById(topicId);
-        if (group == null) {
+        TopicEntity topic = lockTopicById(topicId);
+        if (topic == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
-        groupService.requireTopicAgent(topicId, agentId);
+        topicService.requireTopicAgent(topicId, agentId);
         for (Mention mention : mentions(body)) {
-            if ("AGENT".equals(mention.getType())) {
-                groupService.requireActiveTopicAgent(group.getProjectId(), topicId, mention.getId());
+            if ("AGENT".equals(mention.type())) {
+                topicService.requireActiveTopicAgent(topic.getProjectId(), topicId, mention.id());
             }
         }
-        return doSend(group, null, agentId, initiatingActorId, body);
+        return doSend(topic, null, agentId, initiatingActorId, body);
     }
 
     private TopicEntity lockTopicById(Long topicId) {
-        return groupMapper.selectOne(
+        return topicMapper.selectOne(
             Wrappers.<TopicEntity>lambdaQuery()
                 .eq(TopicEntity::getId, topicId)
                 .last("FOR UPDATE"));
     }
 
     private MessageResponse doSend(
-        TopicEntity group,
+        TopicEntity topic,
         Long authorUserId,
         Long senderAgentId,
         Long initiatingActorId,
         MessageSendRequest body) {
-        Long projectId = group.getProjectId();
-        Long topicId = group.getId();
-        String type = normalizeType(body.getType());
-        validateContent(type, body.getContent());
+        Long projectId = topic.getProjectId();
+        Long topicId = topic.getId();
+        String type = normalizeType(body.type());
+        validateContent(type, body.content());
         List<Mention> mentions = mentions(body);
-        if (group.isDirect() && !mentions.isEmpty()) {
+        if (topic.isDirect() && !mentions.isEmpty()) {
             throw new ApiException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "DIRECT_MENTION_NOT_SUPPORTED",
                 "私聊不支持提及，直接发消息即可");
         }
-        String clientMessageId = trimmed(body.getClientMessageId());
+        String clientMessageId = trimmed(body.clientMessageId());
 
         // clientMessageId 去重：重试命中后返回原消息，不重复写入或触发提及。
         if (clientMessageId != null) {
@@ -327,8 +327,8 @@ public class MessageService {
                 return views.assemble(List.of(existing), projectId).getFirst();
             }
         }
-        if (body.getReplyToId() != null) {
-            MessageEntity reply = messageMapper.selectById(body.getReplyToId());
+        if (body.replyToId() != null) {
+            MessageEntity reply = messageMapper.selectById(body.replyToId());
             if (reply == null || !reply.getTopicId().equals(topicId)) {
                 throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY, "REPLY_MESSAGE_NOT_FOUND", "被回复的消息不存在");
@@ -343,9 +343,9 @@ public class MessageService {
         message.setSenderAgentId(senderAgentId);
         message.setClientMessageId(clientMessageId);
         message.setMessageType(type);
-        message.setContent(writeJson(body.getContent()));
+        message.setContent(writeJson(body.content()));
         message.setMentions(writeJson(mentions));
-        message.setReplyToMessageId(body.getReplyToId());
+        message.setReplyToMessageId(body.replyToId());
         // 显式使用 UTC：不依赖数据库 DEFAULT CURRENT_TIMESTAMP（其取 MySQL 服务器时区，可能为本地时间）
         message.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         try {
@@ -360,7 +360,7 @@ public class MessageService {
             }
             throw new ApiException(HttpStatus.CONFLICT, "MESSAGE_SEND_CONFLICT", "消息发送冲突，请重试");
         }
-        groupMapper.update(
+        topicMapper.update(
             null,
             Wrappers.<TopicEntity>lambdaUpdate()
                 .set(TopicEntity::getLastMessageAt, LocalDateTime.now(ZoneOffset.UTC))
@@ -382,7 +382,7 @@ public class MessageService {
                 message.getSequenceNo()));
         // 私聊不产生站内通知或提及，只按对端 Agent 触发一次回复；
         // Topic 消息只处理提及，与消息同事务，回滚时一起回滚。
-        if (group.isDirect()) {
+        if (topic.isDirect()) {
             Long agentId = authorUserId == null ? null : directAgentPeer(topicId);
             if (agentId != null) {
                 eventPublisher.publishEvent(
@@ -399,7 +399,7 @@ public class MessageService {
             Long effectiveActor =
                 authorUserId != null
                     ? authorUserId
-                    : (initiatingActorId != null ? initiatingActorId : group.getCreatedBy());
+                    : (initiatingActorId != null ? initiatingActorId : topic.getCreatedBy());
             String senderType = authorUserId != null ? "USER" : "AGENT";
             Long senderId = authorUserId != null ? authorUserId : senderAgentId;
             eventPublisher.publishEvent(
@@ -428,7 +428,7 @@ public class MessageService {
     }
 
     private List<Mention> mentions(MessageSendRequest body) {
-        return body.getMentions() == null ? List.of() : body.getMentions();
+        return body.mentions() == null ? List.of() : body.mentions();
     }
 
     private String id(Long value) {
@@ -447,8 +447,8 @@ public class MessageService {
      */
     public PageSlice<MessageResponse> list(
         Long actor, Long projectId, Long topicId, String cursor, int limit) {
-        // 默认 Topic对项目成员开放，新建群要求受邀成员身份；私聊不是群，不走群接口。
-        groupService.requireTopic(projectId, topicId, actor);
+        // 默认 Topic对项目成员开放，受限 Topic要求受邀成员身份；私聊使用独立入口。
+        topicService.requireTopic(projectId, topicId, actor);
         return pageMessages(projectId, topicId, cursor, limit);
     }
 
@@ -463,8 +463,8 @@ public class MessageService {
     private PageSlice<MessageResponse> pageMessages(
         Long projectId, Long topicId, String cursor, int limit) {
         int pageSize = KeysetPagination.pageSize(limit);
-        String scope = "group-messages:" + topicId;
-        Long before = KeysetPagination.decodeCursor(cursor, scope);
+        String scope = "topic-messages:" + topicId;
+        Long before = KeysetPagination.decodeCursor(cursor, scope, "group-messages:" + topicId);
         List<MessageEntity> rows =
             messageMapper.selectList(
                 Wrappers.<MessageEntity>lambdaQuery()
@@ -476,7 +476,7 @@ public class MessageService {
             views.assemble(rows, projectId).stream()
                 .collect(
                     Collectors.toMap(
-                        MessageResponse::getSequence, Function.identity()));
+                        MessageResponse::sequence, Function.identity()));
         return KeysetPagination.keysetPage(
             rows,
             pageSize,
@@ -491,7 +491,7 @@ public class MessageService {
      */
     public PageSlice<MessageResponse> listAfterSequence(
         Long actor, Long projectId, Long topicId, long afterSequence, int limit) {
-        groupService.requireTopic(projectId, topicId, actor);
+        topicService.requireTopic(projectId, topicId, actor);
         return pageMessagesAfterSequence(projectId, topicId, afterSequence, limit);
     }
 
@@ -517,7 +517,7 @@ public class MessageService {
         List<MessageResponse> page =
             views.assemble(rows.stream().limit(pageSize).toList(), projectId);
         // 增量补拉的续读参数是消息序号，不使用游标
-        String nextCursor = hasMore ? String.valueOf(page.getLast().getSequence()) : null;
+        String nextCursor = hasMore ? String.valueOf(page.getLast().sequence()) : null;
         return new PageSlice<>(page, new PageInfo(nextCursor, hasMore));
     }
 
@@ -534,8 +534,8 @@ public class MessageService {
      * @return 消息视图（含发送者名称）
      */
     public MessageResponse getMessage(Long actor, Long projectId, Long topicId, Long messageId) {
-        // 默认 Topic对项目成员开放，新建群要求受邀成员身份；私聊不是群，不走群接口。
-        groupService.requireTopic(projectId, topicId, actor);
+        // 默认 Topic对项目成员开放，受限 Topic要求受邀成员身份；私聊使用独立入口。
+        topicService.requireTopic(projectId, topicId, actor);
         return readMessage(projectId, topicId, messageId);
     }
 
@@ -551,7 +551,7 @@ public class MessageService {
      */
     public MessageResponse getParticipantMessage(
         Long actor, Long projectId, Long conversationId, Long messageId) {
-        groupService.requireTopicMember(projectId, conversationId, actor);
+        topicService.requireTopicMember(projectId, conversationId, actor);
         return readMessage(projectId, conversationId, messageId);
     }
 

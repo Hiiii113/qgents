@@ -1251,16 +1251,13 @@ class EvalFrameworkTest {
                 return 1;
             });
         var projectService = mock(qg.qgent.project.service.ProjectService.class);
-        var projResp = new qg.qgent.project.dto.ProjectResponse();
-        projResp.setId("300");
-        projResp.setName("EvalProject");
+        var projResp = new qg.qgent.project.dto.ProjectResponse("300", "EvalProject", null, null, null, null, null);
         when(projectService.create(
                 org.mockito.ArgumentMatchers.anyLong(),
                 org.mockito.ArgumentMatchers.any()))
             .thenReturn(projResp);
         var topicService = mock(qg.qgent.chat.service.TopicService.class);
-        var topicResp = new qg.qgent.chat.dto.TopicResponse();
-        topicResp.setId("400");
+        var topicResp = new qg.qgent.chat.dto.TopicResponse("400", "300", "EvalProject", null, null, null, null, null, 0L, 0L, 0L, false, true);
         when(topicService.ensureProjectTopic(
                 org.mockito.ArgumentMatchers.anyLong(),
                 org.mockito.ArgumentMatchers.anyLong(),

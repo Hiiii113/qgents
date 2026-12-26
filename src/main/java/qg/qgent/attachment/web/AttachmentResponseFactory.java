@@ -1,6 +1,5 @@
 package qg.qgent.attachment.web;
 
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import qg.qgent.attachment.service.AttachmentService.AttachmentContentResource;
@@ -19,8 +18,7 @@ public class AttachmentResponseFactory {
     public ResponseEntity<?> content(
         AttachmentContentResource content,
         boolean download,
-        String rangeHeader,
-        HttpServletRequest request) {
+        String rangeHeader) {
         AttachmentResource resource = content.resource();
         long total = resource.contentLength();
         ResponseEntity.BodyBuilder response = ResponseEntity.ok();
@@ -55,8 +53,7 @@ public class AttachmentResponseFactory {
                                 "details",
                                 List.of()),
                             "requestId",
-                            String.valueOf(
-                                request.getAttribute(RequestIdFilter.ATTRIBUTE))));
+                            String.valueOf(RequestIdFilter.currentRequestId())));
             }
         }
         String type = resource.contentType();

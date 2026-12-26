@@ -7,7 +7,6 @@ import org.springframework.web.bind.annotation.*;
 import qg.qgent.auth.dto.*;
 import qg.qgent.auth.service.AuthService;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.common.web.RequestIdFilter;
 
 import java.util.Map;
 
@@ -30,9 +29,9 @@ public class AuthController {
      */
     @PostMapping("/auth/register")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<?> register(
+    public ApiResponse<AuthTokensResponse> register(
         @Valid @RequestBody RegisterRequest body, HttpServletRequest request) {
-        return ok(authService.register(body, fingerprint(request)), request);
+        return ApiResponse.ok(authService.register(body, fingerprint(request)));
     }
 
     /**
@@ -41,37 +40,37 @@ public class AuthController {
      */
     @PostMapping("/auth/register/verification-codes")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public ApiResponse<?> sendRegisterCode(
+    public ApiResponse<Map<String, String>> sendRegisterCode(
         @Valid @RequestBody SendVerificationCodeRequest body, HttpServletRequest request) {
-        authService.sendRegisterCode(body.getEmail(), fingerprint(request));
-        return ok(Map.of("message", "验证码已发送到邮箱，10 分钟内有效"), request);
+        authService.sendRegisterCode(body.email(), fingerprint(request));
+        return ApiResponse.ok(Map.of("message", "验证码已发送到邮箱，10 分钟内有效"));
     }
 
     /**
      * 邮箱密码登录并签发新 Token。
      */
     @PostMapping("/auth/login")
-    public ApiResponse<?> login(@Valid @RequestBody LoginRequest body, HttpServletRequest request) {
-        return ok(authService.login(body, fingerprint(request)), request);
+    public ApiResponse<AuthTokensResponse> login(@Valid @RequestBody LoginRequest body, HttpServletRequest request) {
+        return ApiResponse.ok(authService.login(body, fingerprint(request)));
     }
 
     /**
      * 用 refreshToken 轮换一组新 Token。
      */
     @PostMapping("/auth/refresh")
-    public ApiResponse<?> refresh(
-        @Valid @RequestBody RefreshTokenRequest body, HttpServletRequest request) {
-        return ok(authService.refresh(body.getRefreshToken()), request);
+    public ApiResponse<AuthTokensResponse> refresh(
+        @Valid @RequestBody RefreshTokenRequest body) {
+        return ApiResponse.ok(authService.refresh(body.refreshToken()));
     }
 
     /**
      * 注销当前刷新令牌；不需要 Bearer，前端退出时不携带 access token。
      */
     @PostMapping("/auth/logout")
-    public ApiResponse<?> logout(
-        @Valid @RequestBody RefreshTokenRequest body, HttpServletRequest request) {
-        authService.logout(body.getRefreshToken());
-        return ok(Map.of(), request);
+    public ApiResponse<Map<String, Object>> logout(
+        @Valid @RequestBody RefreshTokenRequest body) {
+        authService.logout(body.refreshToken());
+        return ApiResponse.ok(Map.of());
     }
 
     /**
@@ -79,25 +78,20 @@ public class AuthController {
      */
     @PostMapping("/auth/password-reset-requests")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public ApiResponse<?> requestReset(
+    public ApiResponse<Map<String, String>> requestReset(
         @Valid @RequestBody PasswordResetRequest body, HttpServletRequest request) {
-        authService.requestReset(body.getEmail(), fingerprint(request));
-        return ok(Map.of("message", "如果邮箱已注册，重置邮件将很快发送"), request);
+        authService.requestReset(body.email(), fingerprint(request));
+        return ApiResponse.ok(Map.of("message", "如果邮箱已注册，重置邮件将很快发送"));
     }
 
     /**
      * 用邮箱验证码设置新密码并撤销全部 refreshToken。
      */
     @PostMapping("/auth/password-resets")
-    public ApiResponse<?> reset(
+    public ApiResponse<Map<String, Object>> reset(
         @Valid @RequestBody ResetPasswordRequest body, HttpServletRequest request) {
         authService.reset(body, fingerprint(request));
-        return ok(Map.of(), request);
-    }
-
-    // 生成统一的 API 响应
-    private ApiResponse<?> ok(Object data, HttpServletRequest request) {
-        return ApiResponse.ok(data, (String) request.getAttribute(RequestIdFilter.ATTRIBUTE));
+        return ApiResponse.ok(Map.of());
     }
 
     // 获取请求的指纹（IP 地址）

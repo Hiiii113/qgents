@@ -4,7 +4,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
-import lombok.Data;
 
 import java.util.List;
 import java.util.Map;
@@ -15,9 +14,7 @@ import java.util.Map;
  * content 为按类型校验的结构化对象，如 {@code {"text":"..."}}；client_message_id 在同一Topic 内唯一，
  * 断线重试命中时返回原消息。
  */
-@Data
-public class MessageSendRequest {
-
+public record MessageSendRequest(
     // 消息类型：TEXT/IMAGE/FILE。
     @NotBlank
     @Size(max = 32)
@@ -25,24 +22,24 @@ public class MessageSendRequest {
         description = "消息类型：TEXT/IMAGE/FILE",
         maxLength = 32,
         requiredMode = Schema.RequiredMode.REQUIRED)
-    private String type;
+    String type,
 
     // 按类型校验的结构化内容对象，不能为空。
     @NotNull
     @Schema(description = "结构化内容，如 {\"text\":\"...\"}；IMAGE/FILE 需 attachmentId")
-    private Map<String, Object> content;
+    Map<String, Object> content,
 
     // 提及对象列表（可空）：对象数组 Mention[]，每项 {@code { type: "USER"|"AGENT", id: 十进制字符串 }}。
     // 提及本身不携带任何任务或执行环境配置。
     @Schema(description = "提及对象列表 Mention[]，每项 { type: USER|AGENT, id: 十进制字符串 }；不提及传 null 或 []")
-    private List<Mention> mentions;
+    List<Mention> mentions,
 
     // 回复或引用的原消息 ID（可空），必须属于同一 Topic。
     @Schema(description = "回复或引用的原消息 ID，必须属于同一 Topic", type = "string")
-    private Long replyToId;
+    Long replyToId,
 
     // 客户端幂等 ID（≤128，可空），同一Topic 内唯一。
     @Size(max = 128)
     @Schema(description = "客户端幂等 ID，同一Topic 内唯一，断线重试返回原消息", maxLength = 128)
-    private String clientMessageId;
+    String clientMessageId) {
 }

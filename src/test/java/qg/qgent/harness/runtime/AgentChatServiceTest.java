@@ -112,6 +112,8 @@ class AgentChatServiceTest {
                 .thenReturn(
                         List.of(
                                 new ContextMessage(
+                                        null,
+                                        null,
                                         1L,
                                         "IMAGE",
                                         "USER",
@@ -365,7 +367,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(topic),
-                        argThat(req -> "已补充邮箱登录".equals(req.getContent().get("text"))));
+                        argThat(req -> "已补充邮箱登录".equals(req.content().get("text"))));
     }
 
     @Test
@@ -394,7 +396,7 @@ class AgentChatServiceTest {
                 .thenReturn(
                         List.of(
                                 new ContextMessage(
-                                        1L, "TEXT", "AGENT", fixture.agentId().toString(), "第一轮完成")));
+                                        null, null, 1L, "TEXT", "AGENT", fixture.agentId().toString(), "第一轮完成", null, null, null, null)));
         AtomicInteger rootStarts = new AtomicInteger();
         when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
@@ -473,7 +475,7 @@ class AgentChatServiceTest {
                 .thenReturn(
                         List.of(
                                 new ContextMessage(
-                                        2L, "TEXT", "AGENT", fixture.agentId().toString(), "接口设计完成")));
+                                        null, null, 2L, "TEXT", "AGENT", fixture.agentId().toString(), "接口设计完成", null, null, null, null)));
         Long secondMessageId = TestIds.next();
         MessageSentEvent next =
                 new MessageSentEvent(actor, project, topic, secondMessageId, 3L, List.of());
@@ -532,7 +534,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(topic),
-                        argThat(req -> "恢复后完成".equals(req.getContent().get("text"))));
+                        argThat(req -> "恢复后完成".equals(req.content().get("text"))));
     }
 
     @Test
@@ -595,22 +597,20 @@ class AgentChatServiceTest {
                         invocation -> {
                             MessageSendRequest req = invocation.getArgument(3);
                             sentToolMessages.add(req);
-                            var res = new qg.qgent.chat.dto.MessageResponse();
-                            res.setId(String.valueOf(TestIds.next()));
-                            res.setTopicId(topic.toString());
-                            res.setSequence((long) sentToolMessages.size());
-                            return res;
+                            return new qg.qgent.chat.dto.MessageResponse(
+                                    String.valueOf(TestIds.next()), topic.toString(), (long) sentToolMessages.size(),
+                                    null, null, null, null, null, null, null, null, null);
                         });
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "开始开发登录");
 
         assertThat(sentToolMessages).hasSize(2);
-        assertThat(sentToolMessages.get(0).getContent()).containsEntry("text", "登录接口已就绪");
-        assertThat(sentToolMessages.get(0).getMentions())
-                .extracting(m -> m.getType() + ":" + m.getId())
+        assertThat(sentToolMessages.get(0).content()).containsEntry("text", "登录接口已就绪");
+        assertThat(sentToolMessages.get(0).mentions())
+                .extracting(m -> m.type() + ":" + m.id())
                 .containsExactly("AGENT:" + otherAgent, "USER:" + actor);
-        assertThat(sentToolMessages.get(1).getContent()).containsEntry("text", "补充说明：无需回复");
-        assertThat(sentToolMessages.get(1).getMentions()).isEmpty();
+        assertThat(sentToolMessages.get(1).content()).containsEntry("text", "补充说明：无需回复");
+        assertThat(sentToolMessages.get(1).mentions()).isEmpty();
         // 第二次调用尝试提及非成员，工具应返回错误给模型且不发消息
         ModelMessage.ToolResponseMessage secondToolResponse =
                 (ModelMessage.ToolResponseMessage) requests.get(2).messages().getLast();
@@ -649,7 +649,7 @@ class AgentChatServiceTest {
                                         backendAgent.toString(), "后端 Agent", null, null, "AGENT", "负责后端"),
                                 new qg.qgent.chat.dto.TopicMemberResponse(
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "负责前端")));
-        when(fixture.groups().groupAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
+        when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
         when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
@@ -702,9 +702,9 @@ class AgentChatServiceTest {
                                 entity.setSequenceNo(msgSeq);
                                 entity.setSenderType("AGENT");
                                 entity.setSenderAgentId(senderAgentId);
-                                entity.setContent(new ObjectMapper().writeValueAsString(req.getContent()));
+                                entity.setContent(new ObjectMapper().writeValueAsString(req.content()));
                                 stored.put(msgId, entity);
-                                if (req.getMentions() != null && !req.getMentions().isEmpty()) {
+                                if (req.mentions() != null && !req.mentions().isEmpty()) {
                                     listener.onMessageSent(
                                             new MessageSentEvent(
                                                     adminUser,
@@ -714,13 +714,11 @@ class AgentChatServiceTest {
                                                     msgSeq,
                                                     "AGENT",
                                                     senderAgentId,
-                                                    req.getMentions()));
+                                                    req.mentions()));
                                 }
-                                var res = new qg.qgent.chat.dto.MessageResponse();
-                                res.setId(msgId.toString());
-                                res.setTopicId(topic.toString());
-                                res.setSequence(msgSeq);
-                                return res;
+                                return new qg.qgent.chat.dto.MessageResponse(
+                                        msgId.toString(), topic.toString(), msgSeq,
+                                        null, null, null, null, null, null, null, null, null);
                             });
 
             when(model.streamAttempt(any(), any(), any()))
@@ -799,22 +797,20 @@ class AgentChatServiceTest {
                 .thenAnswer(
                         invocation -> {
                             captured.set(invocation.getArgument(3));
-                            var res = new qg.qgent.chat.dto.MessageResponse();
-                            res.setId(String.valueOf(TestIds.next()));
-                            res.setTopicId(topic.toString());
-                            res.setSequence(1L);
-                            return res;
+                            return new qg.qgent.chat.dto.MessageResponse(
+                                    String.valueOf(TestIds.next()), topic.toString(), 1L,
+                                    null, null, null, null, null, null, null, null, null);
                         });
 
         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "完成登录接口");
 
         assertThat(captured.get()).isNotNull();
-        assertThat(captured.get().getContent().get("text"))
+        assertThat(captured.get().content().get("text"))
                 .isEqualTo(
                         "@产品经理 @前端 Agent @前端 Agent <@AGENT:%d> 登录接口已完成，代码 `<@AGENT:%d>` 请验收。"
                                 .formatted(outsideAgent, outsideAgent));
-        assertThat(captured.get().getMentions())
-                .extracting(m -> m.getType() + ":" + m.getId())
+        assertThat(captured.get().mentions())
+                .extracting(m -> m.type() + ":" + m.id())
                 .containsExactly("USER:" + pmUser, "AGENT:" + frontendAgent);
     }
 
@@ -843,9 +839,9 @@ class AgentChatServiceTest {
                         eq(topic),
                         argThat(
                                 req ->
-                                        "@前端 Agent 普通正文不触发".equals(req.getContent().get("text"))
-                                                && (req.getMentions() == null
-                                                        || req.getMentions().isEmpty())));
+                                        "@前端 Agent 普通正文不触发".equals(req.content().get("text"))
+                                                && (req.mentions() == null
+                                                        || req.mentions().isEmpty())));
         verify(fixture.messages(), never())
                 .sendAsAgent(eq(fixture.agentId()), eq(topic), eq(actor), any());
     }
@@ -879,7 +875,7 @@ class AgentChatServiceTest {
                                         backendAgent.toString(), "后端 Agent", null, null, "AGENT", "后端"),
                                 new qg.qgent.chat.dto.TopicMemberResponse(
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "前端")));
-        when(fixture.groups().groupAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
+        when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
         when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
@@ -936,9 +932,9 @@ class AgentChatServiceTest {
                                 entity.setSenderType("AGENT");
                                 entity.setSenderAgentId(senderAgentId);
                                 entity.setContent(
-                                        new ObjectMapper().writeValueAsString(req.getContent()));
+                                        new ObjectMapper().writeValueAsString(req.content()));
                                 stored.put(msgId, entity);
-                                if (req.getMentions() != null && !req.getMentions().isEmpty()) {
+                                if (req.mentions() != null && !req.mentions().isEmpty()) {
                                     listener.onMessageSent(
                                             new MessageSentEvent(
                                                     pmUser,
@@ -948,13 +944,11 @@ class AgentChatServiceTest {
                                                     msgSeq,
                                                     "AGENT",
                                                     senderAgentId,
-                                                    req.getMentions()));
+                                                    req.mentions()));
                                 }
-                                var res = new qg.qgent.chat.dto.MessageResponse();
-                                res.setId(msgId.toString());
-                                res.setTopicId(topic.toString());
-                                res.setSequence(msgSeq);
-                                return res;
+                                return new qg.qgent.chat.dto.MessageResponse(
+                                        msgId.toString(), topic.toString(), msgSeq,
+                                        null, null, null, null, null, null, null, null, null);
                             });
 
             when(model.streamAttempt(any(), any(), any()))
@@ -986,8 +980,8 @@ class AgentChatServiceTest {
         assertThat(startedRoots).hasSize(3);
         assertThat(startedRoots).allSatisfy(run -> assertThat(run.getParentRunId()).isNull());
         assertThat(finalRepliesWithMentions).hasSize(2);
-        assertThat(finalRepliesWithMentions.getFirst().getMentions())
-                .extracting(m -> m.getType() + ":" + m.getId())
+        assertThat(finalRepliesWithMentions.getFirst().mentions())
+                .extracting(m -> m.type() + ":" + m.id())
                 .containsExactly("USER:" + pmUser, "AGENT:" + frontendAgent);
     }
 
@@ -1223,7 +1217,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(group),
-                        argThat(request -> "模型返回了空回复".equals(request.getContent().get("text"))));
+                        argThat(request -> "模型返回了空回复".equals(request.content().get("text"))));
         // 失败与取消一样要等自己名下的命令停下；成功运行不停（见 successfulRunDoesNotStopItsCommands）。
         verify(fixture.sessions()).stopExecutionsByAgentRun(fixture.root().getId());
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
@@ -1253,7 +1247,7 @@ class AgentChatServiceTest {
                         argThat(
                                 request ->
                                         "限流恢复后的答复"
-                                                .equals(request.getContent().get("text"))));
+                                                .equals(request.content().get("text"))));
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(fixture.root().getFailureCode()).isNull();
         verify(model, times(2)).streamAttempt(any(), any(), any());
@@ -1281,7 +1275,7 @@ class AgentChatServiceTest {
                         argThat(
                                 request ->
                                         "模型服务限流，请稍后重试"
-                                                .equals(request.getContent().get("text"))));
+                                                .equals(request.content().get("text"))));
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(fixture.root().getFailureCode())
                 .isEqualTo(FailureCode.UPSTREAM_RATE_LIMITED);
@@ -1384,7 +1378,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(group),
-                        argThat(request -> "已汇总子任务结果".equals(request.getContent().get("text"))));
+                        argThat(request -> "已汇总子任务结果".equals(request.content().get("text"))));
     }
 
     @Test
@@ -1433,7 +1427,7 @@ class AgentChatServiceTest {
                     return reply("当前 Topic没有相关消息");
                 });
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        when(fixture.groups().groupAgentIds(source)).thenReturn(List.of(fixture.agentId()));
+        when(fixture.groups().topicAgentIds(source)).thenReturn(List.of(fixture.agentId()));
         when(fixture.history().searchChatHistory(actor, project, group, "登录", null, null, 10))
                 .thenReturn(
                         new ChatHistoryService.SearchResult(
@@ -1449,7 +1443,7 @@ class AgentChatServiceTest {
                 .sendAsAgent(
                         eq(fixture.agentId()),
                         eq(group),
-                        argThat(request -> "当前 Topic没有相关消息".equals(request.getContent().get("text"))));
+                        argThat(request -> "当前 Topic没有相关消息".equals(request.content().get("text"))));
     }
 
     @Test
@@ -2344,11 +2338,9 @@ class AgentChatServiceTest {
         ModelClient model = model();
         when(model.streamAttempt(any(), any(), any())).thenReturn(reply("收到"));
         var fixture = fixture(model, actor, project, group, message, childExecutor);
-        ContextMessage earlier = new ContextMessage(1L, "TEXT", "USER", actor.toString(), "先看历史");
-        earlier.setId(Long.toString(TestIds.next()));
+        ContextMessage earlier = new ContextMessage(Long.toString(TestIds.next()), null, 1L, "TEXT", "USER", actor.toString(), "先看历史", null, null, null, null);
         ContextMessage trigger =
-                new ContextMessage(2L, "TEXT", "USER", actor.toString(), "检查登录");
-        trigger.setId(message.toString());
+                new ContextMessage(message.toString(), null, 2L, "TEXT", "USER", actor.toString(), "检查登录", null, null, null, null);
         when(fixture.history().recentMessages(actor, project, group, 30))
                 .thenReturn(List.of(earlier, trigger));
 
@@ -2440,7 +2432,7 @@ class AgentChatServiceTest {
                         argThat(
                                 request ->
                                         "Agent 执行失败：意外中断"
-                                                .equals(request.getContent().get("text"))));
+                                                .equals(request.content().get("text"))));
     }
 
     @Test
@@ -2649,12 +2641,10 @@ class AgentChatServiceTest {
                 .thenReturn(new TopicMemoryResponse("1", "2", "# 群约定", null));
         Long replyMessageId = TestIds.next();
         when(messages.sendAsAgent(anyLong(), anyLong(), any()))
-                .thenAnswer(invocation -> {
-                    var reply = new qg.qgent.chat.dto.MessageResponse();
-                    reply.setId(replyMessageId.toString());
-                    reply.setTopicId(group.toString());
-                    return reply;
-                });
+                .thenAnswer(invocation ->
+                        new qg.qgent.chat.dto.MessageResponse(
+                                replyMessageId.toString(), group.toString(), null,
+                                null, null, null, null, null, null, null, null, null));
         var agentMemories = mock(AgentMemoryService.class);
         when(agentMemories.view(any(), any())).thenReturn("# 你的分工");
         var plans = qg.qgent.support.TestPlans.empty();
@@ -2768,7 +2758,7 @@ class AgentChatServiceTest {
         var evalFixture = fixture(evalModel, actor, project, topic, null, childExecutor);
         when(evalFixture.access().isProjectAdmin(project, actor)).thenReturn(true);
         when(evalFixture.history().recentMessages(actor, project, topic, 30))
-                .thenReturn(List.of(new ContextMessage(1L, "TEXT", "USER", actor.toString(), "已有背景")));
+                .thenReturn(List.of(new ContextMessage(null, null, 1L, "TEXT", "USER", actor.toString(), "已有背景", null, null, null, null)));
 
         evalFixture
                 .service()
@@ -3107,7 +3097,7 @@ class AgentChatServiceTest {
                         eq(topic),
                         argThat(
                                 req -> {
-                                    String msg = String.valueOf(req.getContent().get("text"));
+                                    String msg = String.valueOf(req.content().get("text"));
                                     return msg.contains("上下文") && msg.contains("上限");
                                 }));
         assertThat(failingFixture.root().getStatus()).isEqualTo(RunStatus.FAILED);

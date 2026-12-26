@@ -1,5 +1,6 @@
 package qg.qgent.memory.service;
 
+import qg.qgent.chat.service.ConversationState;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -107,7 +108,7 @@ class ProjectMemoryDiscoveryServiceTest {
                         mock(ProjectMemberMapper.class),
                         mock(TopicUserMapper.class),
                         messageMapper,
-                        mock(TopicReadStateMapper.class),
+                        new ConversationState(messageMapper, mock(TopicReadStateMapper.class)),
                         mock(UserTopicPreferenceMapper.class),
                         access,
                         events,
@@ -167,7 +168,7 @@ class ProjectMemoryDiscoveryServiceTest {
         assertThat(sent.getMessageType()).isEqualTo("TEXT");
         assertThat(sent.getContent()).contains("项目管理员", "- 新增：登录方式先用邮箱登录", "项目Topic");
         // 建议本身不生效：写入要等管理员在对话里确认
-        assertThat(projectMemories.read(project).getContent()).isEmpty();
+        assertThat(projectMemories.read(project).content()).isEmpty();
         // 读过的版本记在 memory-meta.json，同一版本不再重复发现
         TopicMemoryMeta meta = groupMemories.meta(project, group);
         assertThat(meta.discoveredVersion())
@@ -204,7 +205,7 @@ class ProjectMemoryDiscoveryServiceTest {
         // 来源 Topic自己的发现版本照常推进
         assertThat(groupMemories.meta(project, source).discoveredVersion())
                 .isEqualTo(document.version("- 结论：先做邮箱登录"));
-        assertThat(projectMemories.read(project).getContent()).isEmpty();
+        assertThat(projectMemories.read(project).content()).isEmpty();
     }
 
     @Test
@@ -218,7 +219,7 @@ class ProjectMemoryDiscoveryServiceTest {
 
         verifyNoInteractions(model);
         verify(messageMapper, never()).insert(any(MessageEntity.class));
-        assertThat(projectMemories.read(project).getContent()).isEmpty();
+        assertThat(projectMemories.read(project).content()).isEmpty();
     }
 
     @Test
@@ -285,7 +286,7 @@ class ProjectMemoryDiscoveryServiceTest {
         service.discover(project, group);
 
         verify(messageMapper, never()).insert(any(MessageEntity.class));
-        assertThat(projectMemories.read(project).getContent()).isEmpty();
+        assertThat(projectMemories.read(project).content()).isEmpty();
         assertThat(groupMemories.meta(project, group).discoveredVersion()).isNull();
 
         // 重试成功：发出建议并记录已发现的Topic 记忆版本

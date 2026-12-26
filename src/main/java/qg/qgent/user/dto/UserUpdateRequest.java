@@ -1,13 +1,11 @@
 package qg.qgent.user.dto;
 
 import jakarta.validation.constraints.Size;
-import lombok.Data;
 
-@Data
-public class UserUpdateRequest {
+public record UserUpdateRequest(
     @Size(min = 1, max = 120)
-    private String displayName;
+    String displayName,
 
     @Size(max = 2048)
-    private String avatarUrl;
+    String avatarUrl) {
 }

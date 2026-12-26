@@ -207,12 +207,10 @@ public class AgentChatService {
 
     private void reply(TaskRun task, String instruction, TopicAgent slotKey) {
         Outcome outcome = runTask(task, instruction, slotKey);
-        MessageSendRequest reply = new MessageSendRequest();
-        reply.setType("TEXT");
-        reply.setReplyToId(task.triggerMessageId());
-        reply.setClientMessageId("qgent-reply:" + outcome.runId());
+        String clientMessageId = "qgent-reply:" + outcome.runId();
         if (task.direct()) {
-            reply.setContent(Map.of("text", outcome.text()));
+            MessageSendRequest reply =
+                new MessageSendRequest("TEXT", Map.of("text", outcome.text()), null, task.triggerMessageId(), clientMessageId);
             messages.replyInConversation(task.agentId(), task.topicId(), reply);
             return;
         }
@@ -221,15 +219,16 @@ public class AgentChatService {
             TopicReplyMentions.Resolved resolved =
                 TopicReplyMentions.resolve(
                     text, briefing.topicMembers(task.actorId(), task.projectId(), task.topicId()));
-            reply.setContent(Map.of("text", resolved.text()));
             if (!resolved.mentions().isEmpty()) {
-                reply.setMentions(resolved.mentions());
+                MessageSendRequest reply =
+                    new MessageSendRequest("TEXT", Map.of("text", resolved.text()), resolved.mentions(), task.triggerMessageId(), clientMessageId);
                 messages.sendAsAgent(task.agentId(), task.topicId(), task.actorId(), reply);
                 return;
             }
-        } else {
-            reply.setContent(Map.of("text", text));
+            text = resolved.text();
         }
+        MessageSendRequest reply =
+            new MessageSendRequest("TEXT", Map.of("text", text), null, task.triggerMessageId(), clientMessageId);
         messages.sendAsAgent(task.agentId(), task.topicId(), reply);
     }
 

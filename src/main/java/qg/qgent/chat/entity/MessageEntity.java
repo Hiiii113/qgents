@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 /**
  * 项目Topic有序消息实体，对应表 messages。
  * <p>
- * sequence_no 在Topic 内单调递增（服务端在持有群行锁时计算），客户端可通过 client_message_id 幂等重试。
+ * sequence_no 在Topic 内单调递增（服务端在持有会话行锁时计算），客户端可通过 client_message_id 幂等重试。
  */
 @Data
 @TableName("messages")

@@ -31,16 +31,15 @@ class SkillServiceTest {
     @ValueSource(strings = {"DRAFT", "PENDING_REVIEW", "REJECTED", "PUBLISHED"})
     void ownerCanEditAllActiveStatesWithoutChangingPublicationStatus(String status) {
         SkillEntity skill = skill(status, "PRIVATE");
-        SkillUpdateRequest request = new SkillUpdateRequest();
         String content = "---\nname: revised\ndescription: 更新后的用途\n---\n 新内容 \n";
-        request.setContent(content);
+        SkillUpdateRequest request = new SkillUpdateRequest(content, null);
 
         var result = service.update(owner, projectId, skill.getId(), request);
 
-        assertThat(result.getContent()).isEqualTo(content);
-        assertThat(result.getName()).isEqualTo("revised");
-        assertThat(result.getDescription()).isEqualTo("更新后的用途");
-        assertThat(result.getStatus()).isEqualTo(status);
+        assertThat(result.content()).isEqualTo(content);
+        assertThat(result.name()).isEqualTo("revised");
+        assertThat(result.description()).isEqualTo("更新后的用途");
+        assertThat(result.status()).isEqualTo(status);
         verify(mapper).updateById(skill);
         verify(events)
                 .publish(
@@ -55,29 +54,27 @@ class SkillServiceTest {
     void editingTagsDoesNotChangeFileOrMetadata() {
         SkillEntity skill = skill("PUBLISHED", "PRIVATE");
         skill.setDescription("用途");
-        SkillUpdateRequest request = new SkillUpdateRequest();
-        request.setTags(java.util.List.of("tag"));
+        SkillUpdateRequest request = new SkillUpdateRequest(null, java.util.List.of("tag"));
         var result = service.update(owner, projectId, skill.getId(), request);
-        assertThat(result.getName()).isEqualTo("规范");
-        assertThat(result.getDescription()).isEqualTo("用途");
-        assertThat(result.getContent()).isEqualTo("内容");
-        assertThat(result.getTags()).containsExactly("tag");
+        assertThat(result.name()).isEqualTo("规范");
+        assertThat(result.description()).isEqualTo("用途");
+        assertThat(result.content()).isEqualTo("内容");
+        assertThat(result.tags()).containsExactly("tag");
     }
 
     @Test
     void rejectedSkillCanBeEditedAndResubmitted() {
         SkillEntity skill = skill("REJECTED", "PROJECT_SHARED");
-        SkillUpdateRequest request = new SkillUpdateRequest();
-        request.setContent("---\nname: revised\ndescription: 修订说明\n---\n修订内容");
+        SkillUpdateRequest request = new SkillUpdateRequest("---\nname: revised\ndescription: 修订说明\n---\n修订内容", null);
         service.update(owner, projectId, skill.getId(), request);
-        assertThat(service.submitReview(owner, projectId, skill.getId()).getStatus())
+        assertThat(service.submitReview(owner, projectId, skill.getId()).status())
                 .isEqualTo("PENDING_REVIEW");
     }
 
     @Test
     void ownerCanArchivePrivatePublishedSkillWithoutAdminPermission() {
         SkillEntity skill = skill("PUBLISHED", "PRIVATE");
-        assertThat(service.archive(owner, projectId, skill.getId()).getStatus())
+        assertThat(service.archive(owner, projectId, skill.getId()).status())
                 .isEqualTo("ARCHIVED");
         verify(access, never()).requireProjectAdmin(any(), any());
     }
@@ -85,8 +82,7 @@ class SkillServiceTest {
     @Test
     void adminCanEditAndArchiveSharedPublishedSkill() {
         SkillEntity skill = skill("PUBLISHED", "PROJECT_SHARED");
-        SkillUpdateRequest request = new SkillUpdateRequest();
-        request.setContent("---\nname: revised\ndescription: 新用途\n---\n新内容");
+        SkillUpdateRequest request = new SkillUpdateRequest("---\nname: revised\ndescription: 新用途\n---\n新内容", null);
         service.update(other, projectId, skill.getId(), request);
         service.archive(other, projectId, skill.getId());
         verify(access, times(2)).requireProjectAdmin(projectId, other);
@@ -103,7 +99,7 @@ class SkillServiceTest {
                 .when(access)
                 .requireProjectAdmin(projectId, other);
         assertThatThrownBy(() ->
-                        service.update(other, projectId, skill.getId(), new SkillUpdateRequest()))
+                        service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null, null)))
                 .isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> service.archive(other, projectId, skill.getId()))
                 .isInstanceOf(ApiException.class);
@@ -114,11 +110,11 @@ class SkillServiceTest {
     @ValueSource(strings = {"DRAFT", "PENDING_REVIEW", "REJECTED", "ARCHIVED"})
     void unpublishedSharedDetailsAreVisibleToOwnerAndAdminOnly(String status) {
         SkillEntity skill = skill(status, "PROJECT_SHARED");
-        assertThat(service.get(owner, projectId, skill.getId()).getStatus()).isEqualTo(status);
+        assertThat(service.get(owner, projectId, skill.getId()).status()).isEqualTo(status);
         assertThatThrownBy(() -> service.get(other, projectId, skill.getId()))
                 .isInstanceOf(ApiException.class);
         when(access.isProjectAdmin(projectId, other)).thenReturn(true);
-        assertThat(service.get(other, projectId, skill.getId()).getStatus()).isEqualTo(status);
+        assertThat(service.get(other, projectId, skill.getId()).status()).isEqualTo(status);
     }
 
     @Test
@@ -133,11 +129,10 @@ class SkillServiceTest {
     void archivedSkillAndBlankContentCannotBeEdited() {
         SkillEntity skill = skill("ARCHIVED", "PRIVATE");
         assertThatThrownBy(() ->
-                        service.update(owner, projectId, skill.getId(), new SkillUpdateRequest()))
+                        service.update(owner, projectId, skill.getId(), new SkillUpdateRequest(null, null)))
                 .isInstanceOf(ApiException.class);
         skill.setStatus("PUBLISHED");
-        SkillUpdateRequest request = new SkillUpdateRequest();
-        request.setContent(" ");
+        SkillUpdateRequest request = new SkillUpdateRequest(" ", null);
         assertThatThrownBy(() -> service.update(owner, projectId, skill.getId(), request))
                 .isInstanceOf(ApiException.class);
         verify(mapper, never()).updateById(any(SkillEntity.class));
@@ -178,8 +173,8 @@ class SkillServiceTest {
                 service.create(
                         owner, projectId, skillFile("规范"), "PROJECT_SHARED", java.util.List.of());
 
-        assertThat(result.getStatus()).isEqualTo("PUBLISHED");
-        assertThat(result.getVisibility()).isEqualTo("PROJECT_SHARED");
+        assertThat(result.status()).isEqualTo("PUBLISHED");
+        assertThat(result.visibility()).isEqualTo("PROJECT_SHARED");
         verify(events).publish(eq(projectId), isNull(), eq("skill.published"), any(), any());
     }
 
@@ -193,7 +188,7 @@ class SkillServiceTest {
                 service.create(
                         other, projectId, skillFile("规范"), "PROJECT_SHARED", java.util.List.of());
 
-        assertThat(result.getStatus()).isEqualTo("DRAFT");
+        assertThat(result.status()).isEqualTo("DRAFT");
         verify(events, never()).publish(any(), any(), eq("skill.published"), any(), any());
     }
 
@@ -206,8 +201,8 @@ class SkillServiceTest {
                 service.create(
                         other, projectId, skillFile("个人工具"), "PRIVATE", java.util.List.of());
 
-        assertThat(result.getStatus()).isEqualTo("PUBLISHED");
-        assertThat(result.getVisibility()).isEqualTo("PRIVATE");
+        assertThat(result.status()).isEqualTo("PUBLISHED");
+        assertThat(result.visibility()).isEqualTo("PRIVATE");
         verify(events).publish(eq(projectId), isNull(), eq("skill.published"), any(), any());
     }
 

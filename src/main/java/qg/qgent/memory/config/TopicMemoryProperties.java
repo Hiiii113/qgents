@@ -30,7 +30,7 @@ public class TopicMemoryProperties {
     private int maxAttempts = 3;
     // 单次提炼最多送入的消息条数
     private int maxMessagesPerRun = 200;
-    // 单次扫描每页读取的群数
+    // 单次扫描每页读取的 Topic数
     private int scanPageSize = 20;
 
     public void validate() {

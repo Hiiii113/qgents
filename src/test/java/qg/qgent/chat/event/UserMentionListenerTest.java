@@ -42,9 +42,7 @@ class UserMentionListenerTest {
     }
 
     private Mention mention(String type, Long id) {
-        var mention = new Mention();
-        mention.setType(type);
-        mention.setId(id);
+        var mention = new Mention(type, id);
         return mention;
     }
 

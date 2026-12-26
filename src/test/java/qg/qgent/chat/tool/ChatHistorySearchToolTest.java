@@ -23,9 +23,7 @@ class ChatHistorySearchToolTest {
     void returnsBoundedPlainTextExcerptsAndForwardsTruncationHint() {
         List<ContextMessage> messages = new ArrayList<>();
         for (int i = 0; i < 12; i++) {
-            ContextMessage m = new ContextMessage((long) i, "TEXT", "USER", "u", "x".repeat(240));
-            m.setId("10" + i);
-            messages.add(m);
+            messages.add(new ContextMessage("10" + i, null, (long) i, "TEXT", "USER", "u", "x".repeat(240), null, null, null, null));
         }
         when(history.searchChatHistory(1L, 2L, 3L, "登录", null, null, 50))
             .thenReturn(new ChatHistoryService.SearchResult(messages, false));
@@ -97,9 +95,7 @@ class ChatHistorySearchToolTest {
 
     @Test
     void readChatMessageReturnsFullUntranslatedBodyReplyToAndAttachmentWhileOmittingEmptyFields() {
-        var message = new ContextMessage(7L, "FILE", "USER", "1", "需求全文", "88", "spec.md", "text/markdown", 512L);
-        message.setId("5");
-        message.setReplyToId("6");
+        var message = new ContextMessage("5", "6", 7L, "FILE", "USER", "1", "需求全文", "88", "spec.md", "text/markdown", 512L);
         when(history.readChatMessage(1L, 2L, 3L, 5L)).thenReturn(message);
 
         var registry = new ToolRegistry(new ObjectMapper());
@@ -117,8 +113,7 @@ class ChatHistorySearchToolTest {
                 "attachmentId=88", "fileName=spec.md", "mediaType=text/markdown", "size=512", "需求全文")
             .doesNotContain("\"ok\"", "null");
 
-        var plain = new ContextMessage(8L, "TEXT", "USER", "1", "普通消息");
-        plain.setId("6");
+        var plain = new ContextMessage("6", null, 8L, "TEXT", "USER", "1", "普通消息", null, null, null, null);
         when(history.readChatMessage(1L, 2L, 3L, 6L)).thenReturn(plain);
         ToolOutput plainOut = read.execute("{\"messageId\":\"6\"}");
         assertThat(plainOut.isOk()).isTrue();

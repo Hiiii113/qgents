@@ -49,11 +49,11 @@ public class AgentApplicationService {
         // 需要是项目成员
         access.requireProjectMember(projectId, actor);
         // 获取参数
-        String name = required(request.getName(), 120, "Agent 申请需要 1～120 字符的名称");
+        String name = required(request.name(), 120, "Agent 申请需要 1～120 字符的名称");
         String systemPrompt =
-            required(request.getSystemPrompt(), 20000, "Agent 申请需要不超过 20000 字符的系统提示词");
-        String description = optional(request.getDescription(), 2000, "Agent 申请的描述不能超过 2000 字符");
-        String avatarUrl = optional(request.getAvatarUrl(), 2048, "Agent 申请的头像地址不能超过 2048 字符");
+            required(request.systemPrompt(), 20000, "Agent 申请需要不超过 20000 字符的系统提示词");
+        String description = optional(request.description(), 2000, "Agent 申请的描述不能超过 2000 字符");
+        String avatarUrl = optional(request.avatarUrl(), 2048, "Agent 申请的头像地址不能超过 2048 字符");
         // 项目行锁串行化同项目的申请；计数本身是加锁读，才看得到刚提交的申请。
         projects.selectByIdForUpdate(projectId);
         if (agents.countCountedByProject(projectId) >= maxAgentsPerProject) {

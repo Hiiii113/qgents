@@ -46,11 +46,7 @@ public class FixedAccountAuthIntegrationTest {
                 testCode,
                 Duration.ofMinutes(10));
 
-        RegisterRequest registerReq = new RegisterRequest();
-        registerReq.setEmail(fixedEmail);
-        registerReq.setVerificationCode(testCode);
-        registerReq.setDisplayName("Fixed Dev User");
-        registerReq.setPassword(rawPassword);
+        RegisterRequest registerReq = new RegisterRequest(fixedEmail, testCode, rawPassword, "Fixed Dev User");
 
         HttpRequest registerRequest =
                 HttpRequest.newBuilder()
@@ -67,9 +63,7 @@ public class FixedAccountAuthIntegrationTest {
                 () -> "固定账号注册返回意外状态：" + registered.statusCode());
 
         // 3. 执行登录获取 Token
-        LoginRequest loginReq = new LoginRequest();
-        loginReq.setEmail(fixedEmail);
-        loginReq.setPassword(rawPassword);
+        LoginRequest loginReq = new LoginRequest(fixedEmail, rawPassword);
 
         HttpRequest loginRequest =
                 HttpRequest.newBuilder()
@@ -91,16 +85,16 @@ public class FixedAccountAuthIntegrationTest {
         // 4. refresh token 在 Redis 中轮换：旧令牌只能使用一次，退出后失效
         HttpResponse<String> rotated =
                 httpClient.send(
-                        refreshRequest(loginTokens.getRefreshToken()),
+                        refreshRequest(loginTokens.refreshToken()),
                         HttpResponse.BodyHandlers.ofString());
         Assertions.assertEquals(200, rotated.statusCode(), "refresh 应成功");
         String rotatedToken =
                 objectMapper.readTree(rotated.body()).get("data").get("refreshToken").asText();
-        Assertions.assertNotEquals(loginTokens.getRefreshToken(), rotatedToken, "refresh 应轮换令牌");
+        Assertions.assertNotEquals(loginTokens.refreshToken(), rotatedToken, "refresh 应轮换令牌");
 
         HttpResponse<String> replay =
                 httpClient.send(
-                        refreshRequest(loginTokens.getRefreshToken()),
+                        refreshRequest(loginTokens.refreshToken()),
                         HttpResponse.BodyHandlers.ofString());
         Assertions.assertEquals(401, replay.statusCode(), "已消费的 refresh token 不能重放");
 

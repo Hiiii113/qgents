@@ -22,8 +22,5 @@
         SELECT topic_id FROM topic_agents WHERE agent_id = #{agentId}
     </select>
 
-    <select id="countAgents" resultType="java.lang.Long">
-        SELECT COUNT(*) FROM topic_agents WHERE topic_id = #{topicId}
-    </select>
 
 </mapper>

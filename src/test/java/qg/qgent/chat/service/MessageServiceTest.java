@@ -94,7 +94,7 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
-        assertThatThrownBy(() -> service.sendAsAgent(agentId, topicId, new MessageSendRequest()))
+        assertThatThrownBy(() -> service.sendAsAgent(agentId, topicId, new MessageSendRequest("TEXT", Map.of("text", ""), null, null, null)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("AGENT_NOT_IN_TOPIC"));
@@ -124,7 +124,7 @@ class MessageServiceTest {
                         mock(ApplicationEventPublisher.class));
 
         assertThatThrownBy(() ->
-                        service.sendAsAgent(TestIds.next(), topicId, new MessageSendRequest()))
+                        service.sendAsAgent(TestIds.next(), topicId, new MessageSendRequest("TEXT", Map.of("text", ""), null, null, null)))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         error -> assertThat(error.code()).isEqualTo("TOPIC_NOT_FOUND"));
@@ -157,9 +157,7 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("CODE");
-        request.setContent(Map.of("language", "java", "code", "return 42;"));
+        MessageSendRequest request = new MessageSendRequest("CODE", Map.of("language", "java", "code", "return 42;"), null, null, null);
 
         assertThatThrownBy(() -> service.send(TestIds.next(), projectId, topicId, request))
                 .isInstanceOfSatisfying(
@@ -205,13 +203,8 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         publisher);
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "@助手 看下这个"));
-        Mention agent = new Mention();
-        agent.setType("AGENT");
-        agent.setId(agentId);
-        request.setMentions(List.of(agent));
+        Mention agent = new Mention("AGENT", agentId);
+        MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", "@助手 看下这个"), List.of(agent), null, null);
 
         assertThatThrownBy(() -> service.send(actor, projectId, topicId, request))
                 .isInstanceOfSatisfying(
@@ -258,13 +251,8 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         publisher);
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "@助手 看下这个"));
-        Mention agent = new Mention();
-        agent.setType("AGENT");
-        agent.setId(agentId);
-        request.setMentions(List.of(agent));
+        Mention agent = new Mention("AGENT", agentId);
+        MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", "@助手 看下这个"), List.of(agent), null, null);
 
         assertThatThrownBy(() -> service.send(actor, projectId, topicId, request))
                 .isInstanceOfSatisfying(
@@ -315,9 +303,7 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "任务更新"));
+        MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", "任务更新"), null, null, null);
 
         MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
@@ -325,9 +311,9 @@ class MessageServiceTest {
         verify(messages).insert(captured.capture());
         assertThat(captured.getValue().getSenderAgentId()).isEqualTo(agentId);
         assertThat(captured.getValue().getAuthorUserId()).isNull();
-        assertThat(response.getSenderType()).isEqualTo("AGENT");
-        assertThat(response.getSenderName()).isEqualTo("项目助手");
-        assertThat(response.getSenderId()).isEqualTo(agentId.toString());
+        assertThat(response.senderType()).isEqualTo("AGENT");
+        assertThat(response.senderName()).isEqualTo("项目助手");
+        assertThat(response.senderId()).isEqualTo(agentId.toString());
     }
 
     @ParameterizedTest
@@ -369,23 +355,30 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         publisher);
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "@编排助手 补齐邮箱登录功能"));
-        Mention agent = new Mention();
-        Mention user = new Mention();
-        user.setType("USER");
-        user.setId(TestIds.next());
-        request.setMentions(originallyMentioned ? List.of(agent, user) : List.of());
-        request.setClientMessageId("message-" + TestIds.next());
+        Mention agent = new Mention("AGENT", TestIds.next());
+        Mention user = new Mention("USER", TestIds.next());
+        String clientMessageId = "message-" + TestIds.next();
+        MessageSendRequest request =
+                new MessageSendRequest(
+                        "TEXT",
+                        Map.of("text", "@编排助手 补齐邮箱登录功能"),
+                        originallyMentioned ? List.of(agent, user) : List.of(),
+                        null,
+                        clientMessageId);
 
         MessageResponse first = service.send(actor, projectId, topicId, request);
         MessageResponse second = service.send(actor, projectId, topicId, request);
-        request.setMentions(List.of(agent));
-        MessageResponse changedRetry = service.send(actor, projectId, topicId, request);
+        MessageSendRequest changedRequest =
+                new MessageSendRequest(
+                        "TEXT",
+                        Map.of("text", "@编排助手 补齐邮箱登录功能"),
+                        List.of(agent),
+                        null,
+                        clientMessageId);
+        MessageResponse changedRetry = service.send(actor, projectId, topicId, changedRequest);
 
-        assertThat(second.getId()).isEqualTo(first.getId());
-        assertThat(changedRetry.getId()).isEqualTo(first.getId());
+        assertThat(second.id()).isEqualTo(first.id());
+        assertThat(changedRetry.id()).isEqualTo(first.id());
         verify(messages, times(1)).insert(any(MessageEntity.class));
         // 幂等重试不再重复发布提及事件。
         if (!originallyMentioned) {
@@ -398,8 +391,8 @@ class MessageServiceTest {
                         actor,
                         projectId,
                         topicId,
-                        Long.valueOf(first.getId()),
-                        first.getSequence(),
+                        Long.valueOf(first.id()),
+                        first.sequence(),
                         List.of(agent, user));
         verify(publisher).publishEvent(event);
         verifyNoMoreInteractions(publisher);
@@ -442,16 +435,13 @@ class MessageServiceTest {
                                 mock(AttachmentService.class),
                                 new ObjectMapper()),
                         publisher);
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "重试"));
-        request.setClientMessageId("duplicate-message");
-        Mention agent = new Mention();
-        request.setMentions(List.of(agent));
+        Mention agent = new Mention("AGENT", TestIds.next());
+        MessageSendRequest request =
+                new MessageSendRequest("TEXT", Map.of("text", "重试"), List.of(agent), null, "duplicate-message");
 
         MessageResponse response = service.send(TestIds.next(), projectId, topicId, request);
 
-        assertThat(response.getId()).isEqualTo(existing.getId().toString());
+        assertThat(response.id()).isEqualTo(existing.getId().toString());
         verifyNoInteractions(publisher);
     }
 
@@ -491,13 +481,10 @@ class MessageServiceTest {
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
 
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(Map.of("text", "这里回复正文"));
-        request.setReplyToId(TestIds.next());
+        MessageSendRequest request = new MessageSendRequest("TEXT", Map.of("text", "这里回复正文"), null, TestIds.next(), null);
         MessageEntity quoted = new MessageEntity();
         quoted.setTopicId(topicId);
-        when(messages.selectById(request.getReplyToId())).thenReturn(quoted);
+        when(messages.selectById(request.replyToId())).thenReturn(quoted);
 
         MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
@@ -505,9 +492,9 @@ class MessageServiceTest {
         verify(messages).insert(captured.capture());
         String storedContent = captured.getValue().getContent();
         assertThat(storedContent).isEqualTo("{\"text\":\"这里回复正文\"}");
-        assertThat(response.getType()).isEqualTo("TEXT");
-        assertThat(response.getReplyToId()).isEqualTo(request.getReplyToId().toString());
-        assertThat(response.getContent()).containsOnlyKeys("text");
+        assertThat(response.type()).isEqualTo("TEXT");
+        assertThat(response.replyToId()).isEqualTo(request.replyToId().toString());
+        assertThat(response.content()).containsOnlyKeys("text");
     }
 
     @Test
@@ -546,17 +533,15 @@ class MessageServiceTest {
                                 new ObjectMapper()),
                         mock(ApplicationEventPublisher.class));
 
-        MessageSendRequest request = new MessageSendRequest();
-        request.setType("TEXT");
-        request.setContent(
+        MessageSendRequest request = new MessageSendRequest("TEXT", 
                 Map.of(
                         "text",
-                        "{\"quotedMessageId\":\"example\",\"quotedText\":\"text\",\"replyText\":\"reply\"}"));
+                        "{\"quotedMessageId\":\"example\",\"quotedText\":\"text\",\"replyText\":\"reply\"}"), null, null, null);
 
         MessageResponse response = service.sendAsAgent(agentId, topicId, request);
 
-        assertThat(response.getContent()).isEqualTo(request.getContent());
-        assertThat(response.getReplyToId()).isNull();
+        assertThat(response.content()).isEqualTo(request.content());
+        assertThat(response.replyToId()).isNull();
     }
 
     @Test
@@ -594,10 +579,10 @@ class MessageServiceTest {
 
         var page = service.listAfterSequence(actor, projectId, topicId, 10L, 2);
 
-        assertThat(page.getData())
-                .extracting(MessageResponse::getSequence)
+        assertThat(page.data())
+                .extracting(MessageResponse::sequence)
                 .containsExactly(11L, 12L);
-        assertThat(page.getPage().isHasMore()).isFalse();
+        assertThat(page.page().hasMore()).isFalse();
         verify(groupService).requireTopic(projectId, topicId, actor);
         verify(messages).selectAfterSequence(topicId, 10L, 3);
     }
@@ -678,23 +663,23 @@ class MessageServiceTest {
 
         var page = service.list(actor, projectId, topicId, null, 2);
 
-        assertThat(page.getData())
-                .extracting(MessageResponse::getSequence)
+        assertThat(page.data())
+                .extracting(MessageResponse::sequence)
                 .containsExactly(12L, 11L);
-        assertThat(page.getPage().isHasMore()).isTrue();
-        assertThat(page.getData().getFirst().getSenderName()).isEqualTo("小王");
-        assertThat(page.getData().get(1).getContent())
+        assertThat(page.page().hasMore()).isTrue();
+        assertThat(page.data().getFirst().senderName()).isEqualTo("小王");
+        assertThat(page.data().get(1).content())
                 .containsEntry("previewable", true)
                 .containsEntry("previewType", "IMAGE");
         verify(attachments).messagePreviews(projectId, java.util.Set.of("9"));
         // 游标绑定群：同一群可续页，换一个群按无效游标拒绝
-        service.list(actor, projectId, topicId, page.getPage().getNextCursor(), 2);
+        service.list(actor, projectId, topicId, page.page().nextCursor(), 2);
         assertThatThrownBy(() ->
                         service.list(
                                 actor,
                                 projectId,
                                 TestIds.next(),
-                                page.getPage().getNextCursor(),
+                                page.page().nextCursor(),
                                 2))
                 .isInstanceOfSatisfying(
                         ApiException.class,
@@ -753,29 +738,22 @@ class MessageServiceTest {
                         views,
                         publisher);
 
-        Mention userMention = new Mention();
-        userMention.setType("USER");
-        userMention.setId(initiatingUserId);
-        Mention agentMention = new Mention();
-        agentMention.setType("AGENT");
-        agentMention.setId(targetAgentId);
-        MessageSendRequest withMentions = new MessageSendRequest();
-        withMentions.setType("TEXT");
-        withMentions.setContent(Map.of("text", "接口已就绪，请联调"));
-        withMentions.setMentions(List.of(userMention, agentMention));
+        Mention userMention = new Mention("USER", initiatingUserId);
+        Mention agentMention = new Mention("AGENT", targetAgentId);
+        MessageSendRequest withMentions = new MessageSendRequest("TEXT", Map.of("text", "接口已就绪，请联调"), List.of(userMention, agentMention), null, null);
 
         MessageResponse sent =
                 service.sendAsAgent(senderAgentId, topicId, initiatingUserId, withMentions);
 
-        assertThat(sent.getSenderType()).isEqualTo("AGENT");
-        assertThat(sent.getSenderId()).isEqualTo(senderAgentId.toString());
+        assertThat(sent.senderType()).isEqualTo("AGENT");
+        assertThat(sent.senderId()).isEqualTo(senderAgentId.toString());
         verify(groupService).requireActiveTopicAgent(projectId, topicId, targetAgentId);
         MessageSentEvent expectedEvent =
                 new MessageSentEvent(
                         initiatingUserId,
                         projectId,
                         topicId,
-                        Long.valueOf(sent.getId()),
+                        Long.valueOf(sent.id()),
                         5L,
                         "AGENT",
                         senderAgentId,
@@ -791,13 +769,11 @@ class MessageServiceTest {
                         "MESSAGE_MENTION",
                         "有人在Topic中提到了你",
                         "后端 Agent 在 Topic「登录联调」中提到了你：接口已就绪，请联调",
-                        sent.getId());
+                        sent.id());
         verify(users, never()).selectById(senderAgentId);
 
         // 无提及的 Agent 主动发言不发布提及事件
-        MessageSendRequest plain = new MessageSendRequest();
-        plain.setType("TEXT");
-        plain.setContent(Map.of("text", "普通同步"));
+        MessageSendRequest plain = new MessageSendRequest("TEXT", Map.of("text", "普通同步"), null, null, null);
         service.sendAsAgent(senderAgentId, topicId, initiatingUserId, plain);
         verifyNoMoreInteractions(publisher);
     }
