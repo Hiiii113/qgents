@@ -6,11 +6,6 @@
         SELECT * FROM agents WHERE project_id = #{projectId} AND default_agent = 1
     </select>
 
-    <select id="selectActiveByProject" resultType="qg.qgent.agent.entity.AgentEntity">
-        SELECT * FROM agents WHERE project_id = #{projectId} AND status = 'ACTIVE'
-        ORDER BY default_agent DESC, name
-    </select>
-
     <select id="selectPendingByProject" resultType="qg.qgent.agent.entity.AgentEntity">
         SELECT * FROM agents WHERE project_id = #{projectId} AND status = 'PENDING'
         ORDER BY created_at, id

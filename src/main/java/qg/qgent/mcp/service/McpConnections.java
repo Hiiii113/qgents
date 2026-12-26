@@ -15,6 +15,7 @@ import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.project.service.ProjectAccessService;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 
 @Service
@@ -85,9 +86,12 @@ public class McpConnections {
     @Transactional
     public void assign(Long projectId, Long actor, Long serverId, List<Long> agentIds) {
         McpServer server = requireEditable(projectId, actor, serverId, true);
+        McpCredential credential = sharedCredential(server);
+        var assigned = new HashSet<>(mapper.agentIds(credential.id()));
         List<Long> distinct = agentIds.stream().distinct().toList();
-        distinct.forEach(id -> agents.requireActiveProjectAgent(projectId, id));
-        mapper.replaceAgents(sharedCredential(server).id(), distinct);
+        distinct.stream().filter(id -> !assigned.contains(id))
+            .forEach(id -> agents.requireActiveProjectAgent(projectId, id));
+        mapper.replaceAgents(credential.id(), distinct);
     }
 
     McpServer requireEditable(Long projectId, Long actor, long serverId, boolean lock) {

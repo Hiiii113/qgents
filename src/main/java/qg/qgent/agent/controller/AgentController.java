@@ -23,15 +23,16 @@ public class AgentController {
     private final AgentApplicationService applications;
 
     /**
-     * 获取项目内已启用的 Agent
+     * 获取项目内 Agent；管理员可包含已停用的 Agent
      */
     @GetMapping("/projects/{projectId}/agents")
     public ApiResponse<List<AgentResponse>> list(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId) {
+        @PathVariable Long projectId,
+        @RequestParam(defaultValue = "false") boolean includeDisabled) {
         return ApiResponse.ok(
             applications
-                .enabledAgents(actor, projectId)
+                .listAgents(actor, projectId, includeDisabled)
                 .stream()
                 .map(AgentResponse::of)
                 .toList());

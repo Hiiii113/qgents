@@ -19,11 +19,6 @@ public interface AgentMapper extends BaseMapper<AgentEntity> {
     AgentEntity selectDefaultAgent(@Param("projectId") Long projectId);
 
     /**
-     * 项目内已启用的 Agent：只有它们能邀请加入 Topic和运行。
-     */
-    List<AgentEntity> selectActiveByProject(@Param("projectId") Long projectId);
-
-    /**
      * 项目内待审批的申请。
      */
     List<AgentEntity> selectPendingByProject(@Param("projectId") Long projectId);
