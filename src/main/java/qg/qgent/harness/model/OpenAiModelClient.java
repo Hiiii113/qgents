@@ -1,8 +1,5 @@
 package qg.qgent.harness.model;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.client.OpenAIClientAsync;
 import com.openai.client.OpenAIClientAsyncImpl;
 import com.openai.client.okhttp.OkHttpClient;
@@ -36,7 +33,6 @@ import com.openai.models.completions.CompletionUsage;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,21 +60,19 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     private final double temperature;
     private final long maxTokens;
     private final long contextWindow;
-    private final ObjectMapper objectMapper;
     // 所有请求共用一条连接池；单次流只包装传输，不能关掉共享实例。
     private final OkHttpClient transport;
     private final OpenAIClientAsync client;
 
     @Autowired
-    public OpenAiModelClient(AiModelProperties properties, ObjectMapper objectMapper) {
+    public OpenAiModelClient(AiModelProperties properties) {
         this(
             properties.getApiKey(),
             properties.getBaseUrl(),
             properties.getModel(),
             properties.getTemperature(),
             properties.getMaxTokens(),
-            properties.getContextWindow(),
-            objectMapper);
+            properties.getContextWindow());
     }
 
     public OpenAiModelClient(
@@ -87,8 +81,7 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         String model,
         double temperature,
         long maxTokens,
-        long contextWindow,
-        ObjectMapper objectMapper) {
+        long contextWindow) {
         if (maxTokens < 1) throw new IllegalArgumentException("max-tokens 必须大于 0");
         if (contextWindow < 1) throw new IllegalArgumentException("context-window 必须大于 0");
         this.baseUrl = baseUrl;
@@ -96,7 +89,6 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         this.temperature = temperature;
         this.maxTokens = maxTokens;
         this.contextWindow = contextWindow;
-        this.objectMapper = objectMapper;
         this.transport = OkHttpClient.builder().build();
         this.client =
             new OpenAIClientAsyncImpl(
@@ -115,16 +107,14 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         String apiKey,
         String model,
         double temperature,
-        long maxTokens,
-        ObjectMapper objectMapper) {
+        long maxTokens) {
         return new OpenAiModelClient(
             apiKey,
             baseUrl,
             model,
             temperature,
             maxTokens,
-            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
-            objectMapper);
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW);
     }
 
     @Override
@@ -307,36 +297,18 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     }
 
     private ChatCompletionTool tool(ToolDefinition definition) {
+        FunctionParameters.Builder parameters = FunctionParameters.builder();
+        definition.inputSchema().fields().forEachRemaining(
+            field -> parameters.putAdditionalProperty(field.getKey(), JsonValue.fromJsonNode(field.getValue())));
         FunctionDefinition.Builder function =
             FunctionDefinition.builder()
                 .name(definition.name())
-                .parameters(
-                    FunctionParameters.builder()
-                        .putAllAdditionalProperties(schemaProperties(definition))
-                        .build());
+                .parameters(parameters.build());
         if (definition.description() != null) {
             function.description(definition.description());
         }
         return ChatCompletionTool.ofFunction(
             ChatCompletionFunctionTool.builder().function(function.build()).build());
-    }
-
-    /**
-     * 工具 schema 由上游拼成 JSON 对象字符串，这里按顶层字段摊进 SDK 的参数对象。
-     */
-    private Map<String, JsonValue> schemaProperties(ToolDefinition definition) {
-        JsonNode schema;
-        try {
-            schema = objectMapper.readTree(definition.inputSchema());
-        } catch (JsonProcessingException exception) {
-            throw new IllegalArgumentException(
-                "工具 " + definition.name() + " 的参数 schema 不是合法 JSON", exception);
-        }
-        Map<String, JsonValue> properties = new HashMap<>();
-        schema.fields()
-            .forEachRemaining(
-                field -> properties.put(field.getKey(), JsonValue.fromJsonNode(field.getValue())));
-        return properties;
     }
 
     private static Reply reply(

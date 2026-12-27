@@ -48,6 +48,9 @@ import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
 import qg.qgent.harness.entity.FailureCode;
+import qg.qgent.harness.tool.Tool;
+import qg.qgent.harness.tool.ToolParam;
+import qg.qgent.harness.tool.ToolRegistry;
 
 class OpenAiModelClientTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -116,6 +119,45 @@ class OpenAiModelClientTest {
     }
 
     @Test
+    void sendsRegisteredNestedOptionalAndEmptyToolSchemasWithAutomaticToolChoice() throws Exception {
+        responder = (exchange, body) ->
+            sse(exchange, chunk(Map.of("role", "assistant", "content", "ok")), finish("stop"));
+        var registry = new ToolRegistry(JSON);
+        registry.register(new SchemaTools());
+        var definitions = registry.callbacks().stream()
+            .map(tool -> new ModelClient.ToolDefinition(tool.name(), tool.description(), tool.inputSchema()))
+            .toList();
+
+        client.stream(new ModelClient.Request(request("hello").messages(), definitions),
+            delta -> {}, () -> false, WAIT);
+
+        JsonNode body = bodies.getFirst();
+        assertThat(body.path("tool_choice").asText()).isEqualTo("auto");
+        assertThat(body.path("tools")).extracting(tool -> tool.at("/function/name").asText())
+            .containsExactlyInAnyOrder("prepare", "list");
+        for (JsonNode tool : body.path("tools")) {
+            assertThat(tool.path("type").asText()).isEqualTo("function");
+            JsonNode function = tool.path("function");
+            if (function.path("name").asText().equals("prepare")) {
+                assertThat(function.path("description").asText()).isEqualTo("Prepare repositories");
+                assertThat(function.path("parameters")).isEqualTo(JSON.readTree("""
+                    {"type":"object","properties":{
+                      "repositories":{"type":"array","items":{"type":"object","properties":{
+                        "name":{"type":"string","description":"Repository name"},
+                        "branches":{"type":"array","items":{"type":"string"}}},
+                        "required":["name"],"additionalProperties":false}},
+                      "limit":{"type":"integer"}},"required":["repositories"],"additionalProperties":false}
+                    """));
+            } else {
+                assertThat(function.path("name").asText()).isEqualTo("list");
+                assertThat(function.path("parameters")).isEqualTo(JSON.readTree("""
+                    {"type":"object","properties":{},"required":[],"additionalProperties":false}
+                    """));
+            }
+        }
+    }
+
+    @Test
     void defaultAiModelPropertiesExposeOneMillionWindowAndSendFixed65536MaxTokens() {
         responder =
             (exchange, body) ->
@@ -123,7 +165,7 @@ class OpenAiModelClientTest {
         AiModelProperties properties = new AiModelProperties();
         properties.setApiKey("test-key");
         properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-        OpenAiModelClient defaultClient = new OpenAiModelClient(properties, JSON);
+        OpenAiModelClient defaultClient = new OpenAiModelClient(properties);
         try {
             defaultClient.stream(request("hello"), delta -> {}, () -> false, WAIT);
 
@@ -146,7 +188,7 @@ class OpenAiModelClientTest {
         properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
         properties.setContextWindow(262_144L);
         properties.setMaxTokens(16_384L);
-        OpenAiModelClient customClient = new OpenAiModelClient(properties, JSON);
+        OpenAiModelClient customClient = new OpenAiModelClient(properties);
         try {
             customClient.stream(request("hello"), delta -> {}, () -> false, WAIT);
 
@@ -180,7 +222,7 @@ class OpenAiModelClientTest {
                     "524288",
                     "AI_MAX_TOKENS",
                     "32768"));
-        OpenAiModelClient overriddenClient = new OpenAiModelClient(overridden, JSON);
+        OpenAiModelClient overriddenClient = new OpenAiModelClient(overridden);
         try {
             overriddenClient.stream(request("override"), delta -> {}, () -> false, WAIT);
 
@@ -676,8 +718,7 @@ class OpenAiModelClientTest {
             "test-model",
             0.2,
             4096,
-            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
-            JSON);
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW);
     }
 
     private static ModelClient.Request request(String text) {
@@ -806,6 +847,18 @@ class OpenAiModelClientTest {
             }
         }
         return line.toString(StandardCharsets.US_ASCII);
+    }
+
+    record Repository(
+        @ToolParam(description = "Repository name") String name,
+        @ToolParam(required = false) List<String> branches) {}
+
+    static class SchemaTools {
+        @Tool(name = "prepare", description = "Prepare repositories")
+        public void prepare(List<Repository> repositories, @ToolParam(required = false) Integer limit) {}
+
+        @Tool(name = "list", description = "List repositories")
+        public void list() {}
     }
 
     private interface Responder {

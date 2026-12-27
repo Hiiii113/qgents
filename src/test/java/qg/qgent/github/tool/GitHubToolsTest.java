@@ -67,7 +67,7 @@ class GitHubToolsTest {
         var callback = registry.callbacks().stream()
             .filter(c -> c.name().equals("github_list_repositories"))
             .findFirst().orElseThrow();
-        assertThat(callback.inputSchema()).doesNotContain("scope", "TEAM");
+        assertThat(callback.inputSchema().toString()).doesNotContain("scope", "TEAM");
         ToolOutput out = callback.execute("{}");
         assertThat(out.isOk()).isTrue();
         assertThat(out.text())

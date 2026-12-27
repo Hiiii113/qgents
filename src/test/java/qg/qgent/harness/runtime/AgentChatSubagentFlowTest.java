@@ -1105,7 +1105,7 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
                         .filter(tool -> "wait_subagent".equals(tool.name()))
                         .findFirst()
                         .orElseThrow();
-        JsonNode schema = new ObjectMapper().readTree(wait.inputSchema());
+        JsonNode schema = wait.inputSchema();
         assertThat(schema.path("properties").has("waitSeconds")).isTrue();
         assertThat(schema.path("required").toString()).doesNotContain("waitSeconds");
     }

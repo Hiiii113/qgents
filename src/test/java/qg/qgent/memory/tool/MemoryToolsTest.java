@@ -52,8 +52,8 @@ class MemoryToolsTest {
         assertThat(registry.callbacks()).extracting(ToolCallback::name)
             .containsExactlyInAnyOrder("read_memory", "edit_memory", "write_memory");
         assertThat(registry.callbacks()).allSatisfy(callback -> {
-            assertThat(callback.inputSchema()).contains("scope").doesNotContain("actor", "projectId", "agentId");
-            if (!callback.name().equals("read_memory")) assertThat(callback.inputSchema()).doesNotContain("topicId");
+            assertThat(callback.inputSchema().toString()).contains("scope").doesNotContain("actor", "projectId", "agentId");
+            if (!callback.name().equals("read_memory")) assertThat(callback.inputSchema().toString()).doesNotContain("topicId");
         });
         ToolCallback edit = registry.callbacks().stream().filter(c -> c.name().equals("edit_memory")).findFirst().orElseThrow();
         ToolCallback write = registry.callbacks().stream().filter(c -> c.name().equals("write_memory")).findFirst().orElseThrow();

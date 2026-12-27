@@ -12,7 +12,6 @@ import qg.qgent.chat.dto.DirectConversationCreateRequest;
 import qg.qgent.chat.dto.DirectConversationResponse;
 import qg.qgent.chat.dto.DirectPeer;
 import qg.qgent.chat.dto.DirectReadResponse;
-import qg.qgent.chat.dto.TopicLatestMessage;
 import qg.qgent.chat.dto.MessageResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.entity.TopicEntity;
@@ -76,34 +75,26 @@ public class DirectMessageService {
         Map<Long, TopicEntity> topicsById =
             topics.selectBatchIds(ids).stream()
                 .collect(Collectors.toMap(TopicEntity::getId, Function.identity()));
-        Map<Long, TopicLatestMessage> latestById = conversationState.latestMessages(ids);
-        Map<Long, Long> unreadById = conversationState.unreadCounts(ids, actor);
-        Map<Long, DirectPeer> peers = peers(found, actor);
-        return found.stream()
-            .sorted(
-                Comparator.comparing(
-                        (DirectConversationEntity row) -> ConversationState.activity(topicOf(topicsById, row.getTopicId())))
-                    .reversed())
-            .map(row -> {
-                TopicEntity topic = topicOf(topicsById, row.getTopicId());
-                return response(
-                    row,
-                    topic,
-                    peers.get(row.getTopicId()),
-                    latestById.get(row.getTopicId()),
-                    unreadById.getOrDefault(row.getTopicId(), 0L));
-            })
-            .toList();
+        return responses(found, topicsById, actor);
     }
 
     public DirectConversationResponse get(Long actor, Long projectId, Long conversationId) {
         Conversation conversation = requireParticipant(actor, projectId, conversationId);
-        return response(
-            conversation.row(),
-            conversation.topic(),
-            peers(List.of(conversation.row()), actor).get(conversationId),
-            conversationState.latestMessages(List.of(conversationId)).get(conversationId),
-            conversationState.unreadCounts(List.of(conversationId), actor).getOrDefault(conversationId, 0L));
+        return responses(List.of(conversation.row()), Map.of(conversationId, conversation.topic()), actor).getFirst();
+    }
+
+    private List<DirectConversationResponse> responses(
+        List<DirectConversationEntity> found, Map<Long, TopicEntity> topicsById, Long actor) {
+        List<Long> ids = found.stream().map(DirectConversationEntity::getTopicId).toList();
+        var summaries = conversationState.summaries(ids, actor);
+        Map<Long, DirectPeer> peers = peers(found, actor);
+        return found.stream()
+            .sorted(Comparator.comparing(
+                (DirectConversationEntity row) -> ConversationState.activity(topicOf(topicsById, row.getTopicId())))
+                .reversed())
+            .map(row -> response(row, topicOf(topicsById, row.getTopicId()),
+                peers.get(row.getTopicId()), summaries.get(row.getTopicId())))
+            .toList();
     }
 
     /**
@@ -324,17 +315,16 @@ public class DirectMessageService {
         DirectConversationEntity conversation,
         TopicEntity topic,
         DirectPeer peer,
-        TopicLatestMessage latest,
-        long unreadCount) {
+        ConversationState.Summary summary) {
         return new DirectConversationResponse(
             conversation.getTopicId().toString(),
             conversation.getProjectId().toString(),
             peer,
-            latest,
+            summary.latestMessage(),
             iso(topic.getLastMessageAt()),
             iso(ConversationState.activity(topic)),
             iso(topic.getCreatedAt()),
-            unreadCount);
+            summary.unreadCount());
     }
 
     private TopicEntity topicOf(Map<Long, TopicEntity> topicsById, Long conversationId) {

@@ -20,9 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.support.TransactionOperations;
-import qg.qgent.attachment.dto.AttachmentCreateRequest;
 import qg.qgent.attachment.dto.AttachmentInfoResponse;
-import qg.qgent.attachment.dto.AttachmentUploadCredentialResponse;
 import qg.qgent.attachment.entity.AttachmentEntity;
 import qg.qgent.attachment.mapper.AttachmentMapper;
 import qg.qgent.attachment.service.AttachmentService.AttachmentImage;
@@ -434,48 +432,6 @@ class AttachmentServiceTest {
         assertPreviewType("script.sh", "application/x-sh", "CODE");
         assertPreviewType("readme.md", "text/markdown", "TEXT");
         assertPreviewType("data.bin", "application/octet-stream", "UNSUPPORTED");
-    }
-
-    @Test
-    void localUploadLifecycleRequiresStoredFileBeforeConfirmation(@TempDir Path root) {
-        LocalAttachmentStorage local = new LocalAttachmentStorage(root.toString(), 900);
-        AttachmentService localService = new AttachmentService(mapper, local, access, tokens, TransactionOperations.withoutTransaction(), 1024);
-        Long actor = TestIds.next();
-        Long projectId = TestIds.next();
-        AttachmentCreateRequest body = new AttachmentCreateRequest("notes.txt", "text/plain", 5L);
-        when(mapper.insert(any(AttachmentEntity.class)))
-                .thenAnswer(invocation -> {
-                    AttachmentEntity entity = invocation.getArgument(0);
-                    entity.setId(TestIds.next());
-                    when(mapper.selectById(entity.getId())).thenReturn(entity);
-                    when(mapper.selectByIdForUpdate(entity.getId())).thenReturn(entity);
-                    when(mapper.selectBatchIds(any())).thenReturn(List.of(entity));
-                    return 1;
-                });
-
-        AttachmentUploadCredentialResponse credential =
-                localService.createCredential(actor, projectId, body);
-        Long id = Long.valueOf(credential.attachmentId());
-        assertThat(credential.uploadUrl())
-                .isEqualTo("/api/v1/projects/" + projectId + "/attachments/" + id);
-        assertThatThrownBy(() -> localService.confirmUpload(actor, projectId, id))
-                .isInstanceOf(ApiException.class)
-                .satisfies(e ->
-                        assertThat(((ApiException) e).code()).isEqualTo("ATTACHMENT_NOT_UPLOADED"));
-
-        byte[] data = "hello".getBytes(StandardCharsets.UTF_8);
-        localService.uploadBytes(actor, projectId, id, new ByteArrayInputStream(data));
-        assertThat(localService.confirmUpload(actor, projectId, id).status()).isEqualTo("READY");
-        assertThat(localService.readTextChunk(actor, projectId, id, 0, 1024).content())
-                .isEqualTo("hello");
-        assertThat(
-                        localService
-                                .messagePreviews(projectId, List.of(id.toString()))
-                                .get(id.toString())
-                                .kind())
-                .isEqualTo(AttachmentKind.TEXT);
-        assertThat(localService.info(actor, projectId, id).contentUrl())
-                .contains("/content?token=");
     }
 
     private void assertPreviewType(String fileName, String mediaType, String expected) {

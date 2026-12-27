@@ -1,5 +1,7 @@
 package qg.qgent.harness.integration;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -378,7 +380,7 @@ class AgentToolLogMysqlIntegrationTest {
                 ToolCallback.of(
                         "mixed_probe",
                         "mixed",
-                        "{}",
+                        JsonNodeFactory.instance.objectNode(),
                         false,
                         args -> {
                             if (args.contains("succeed")) {
@@ -394,7 +396,7 @@ class AgentToolLogMysqlIntegrationTest {
                             return ToolOutput.done("{\"status\":\"noted\"}");
                         });
         ToolCallback neutralOnly =
-                ToolCallback.of("neutral_only", "neutral", "{}", false, args -> ToolOutput.done("plain text"));
+                ToolCallback.of("neutral_only", "neutral", JsonNodeFactory.instance.objectNode(), false, args -> ToolOutput.done("plain text"));
         McpToolCallbacks mcp = mock(McpToolCallbacks.class);
         when(mcp.forRun(projectId, agentId, actorId)).thenReturn(List.of(mixedProbe, neutralOnly));
 

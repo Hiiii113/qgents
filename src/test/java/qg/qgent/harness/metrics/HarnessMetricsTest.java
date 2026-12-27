@@ -1,5 +1,7 @@
 package qg.qgent.harness.metrics;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -60,11 +62,11 @@ class HarnessMetricsTest {
 
         List<ToolCallback> tools =
             List.of(
-                ToolCallback.of("mcp_1a_search_abcdef123456", "mcp", "{}", false, args -> ToolOutput.ok("ok")),
+                ToolCallback.of("mcp_1a_search_abcdef123456", "mcp", JsonNodeFactory.instance.objectNode(), false, args -> ToolOutput.ok("ok")),
                 ToolCallback.of(
                     "read_file",
                     "read",
-                    "{}",
+                    JsonNodeFactory.instance.objectNode(),
                     false,
                     args -> ToolOutput.error("NOT_FOUND", "missing")));
 

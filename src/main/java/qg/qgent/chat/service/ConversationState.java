@@ -21,16 +21,18 @@ public class ConversationState {
     private final MessageMapper messages;
     private final TopicReadStateMapper readState;
 
-    Map<Long, TopicLatestMessage> latestMessages(List<Long> topicIds) {
-        return messages.selectLatestByTopicIds(topicIds).stream()
+    Map<Long, Summary> summaries(List<Long> topicIds, Long userId) {
+        if (topicIds.isEmpty()) return Map.of();
+        var latest = messages.selectLatestByTopicIds(topicIds).stream()
             .collect(Collectors.toMap(TopicLatestMessageRow::getTopicId,
                 row -> new TopicLatestMessage(row.getSenderName(), row.getText(), row.getMessageType())));
+        var unread = messages.countUnreadByTopicIds(topicIds, userId).stream()
+            .collect(Collectors.toMap(TopicUnreadRow::getTopicId, TopicUnreadRow::getUnread));
+        return topicIds.stream().collect(Collectors.toMap(id -> id,
+            id -> new Summary(latest.get(id), unread.getOrDefault(id, 0L))));
     }
 
-    Map<Long, Long> unreadCounts(List<Long> topicIds, Long userId) {
-        return messages.countUnreadByTopicIds(topicIds, userId).stream()
-            .collect(Collectors.toMap(TopicUnreadRow::getTopicId, TopicUnreadRow::getUnread));
-    }
+    record Summary(TopicLatestMessage latestMessage, long unreadCount) {}
 
     long advanceRead(Long userId, Long topicId) {
         Long next = messages.nextSequence(topicId);

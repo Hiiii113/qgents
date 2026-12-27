@@ -1,5 +1,7 @@
 package qg.qgent.harness.runtime;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -652,7 +654,7 @@ class ToolOutputBoundaryFlowTest {
                 ToolCallback.of(
                     "mcp_probe",
                     "MCP probe",
-                    "{}",
+                    JsonNodeFactory.instance.objectNode(),
                     false,
                     args ->
                         args.contains("fail")

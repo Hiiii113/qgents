@@ -44,7 +44,7 @@ class ActivateSkillToolTest {
         assertThat(callback.description())
                 .doesNotContain("5", "预算", "激活", "Skill 目录")
                 .containsIgnoringCase("skill");
-        assertThat(callback.inputSchema())
+        assertThat(callback.inputSchema().toString())
                 .contains("skillId")
                 .doesNotContain("默认上下文");
 

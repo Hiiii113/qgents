@@ -1,25 +1,26 @@
 package qg.qgent.harness.tool;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
  * 注册后的单个工具：模型可见的元数据加按 JSON 参数调用的入口。
- * {@code inputSchema} 与入参是 JSON 文本；通过 {@link ToolOutput} 分离模型可见文本与内部执行状态。
+ * {@code inputSchema} 保留 JSON 对象，入参是 JSON 文本；通过 {@link ToolOutput} 分离模型可见文本与内部执行状态。
  * {@code parallelWhen} 按本次调用的参数判定能否与其他调用并行，读到写调用的工具只放行只读参数。
  */
 public final class ToolCallback {
     private final String name;
     private final String description;
-    private final String inputSchema;
+    private final ObjectNode inputSchema;
     private final Predicate<String> parallelWhen;
     private final Function<String, ToolOutput> execution;
 
     private ToolCallback(
         String name,
         String description,
-        String inputSchema,
+        ObjectNode inputSchema,
         Predicate<String> parallelWhen,
         Function<String, ToolOutput> execution) {
         this.name = Objects.requireNonNull(name, "name");
@@ -32,7 +33,7 @@ public final class ToolCallback {
     public static ToolCallback of(
         String name,
         String description,
-        String inputSchema,
+        ObjectNode inputSchema,
         boolean parallel,
         Function<String, ToolOutput> execution) {
         return of(name, description, inputSchema, arguments -> parallel, execution);
@@ -41,7 +42,7 @@ public final class ToolCallback {
     public static ToolCallback of(
         String name,
         String description,
-        String inputSchema,
+        ObjectNode inputSchema,
         Predicate<String> parallelWhen,
         Function<String, ToolOutput> execution) {
         return new ToolCallback(name, description, inputSchema, parallelWhen, execution);
@@ -55,7 +56,7 @@ public final class ToolCallback {
         return description;
     }
 
-    public String inputSchema() {
+    public ObjectNode inputSchema() {
         return inputSchema;
     }
 

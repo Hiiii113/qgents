@@ -345,7 +345,7 @@ class SandboxCommandsTest {
             .findFirst()
             .orElseThrow();
         assertThat(callback.description()).contains("sandbox").contains("2000 lines").contains("50 KiB").contains("rg");
-        assertThat(callback.inputSchema()).contains("Working directory").contains("Timeout in seconds");
+        assertThat(callback.inputSchema().toString()).contains("Working directory").contains("Timeout in seconds");
     }
 
     @Test
