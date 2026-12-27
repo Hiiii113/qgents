@@ -333,6 +333,10 @@ abstract class AgentChatTestSupport {
     protected ModelClient model() {
         ModelClient model = mock(ModelClient.class, CALLS_REAL_METHODS);
         when(model.contextWindow()).thenReturn(qg.qgent.harness.model.AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+        when(model.retryPolicy())
+                .thenReturn(
+                        new qg.qgent.harness.model.ModelStream.RetryPolicy(
+                                5, Duration.ofMillis(10), Duration.ofMillis(40)));
         return model;
     }
 

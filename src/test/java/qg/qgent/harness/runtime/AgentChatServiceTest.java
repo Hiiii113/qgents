@@ -444,7 +444,7 @@ class AgentChatServiceTest extends AgentChatTestSupport {
         assertThat(fixture.root().getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(fixture.root().getFailureCode())
                 .isEqualTo(FailureCode.UPSTREAM_RATE_LIMITED);
-        verify(model, times(3)).streamAttempt(any(), any(), any());
+        verify(model, times(6)).streamAttempt(any(), any(), any());
         verify(fixture.sessions()).stopExecutionsByAgentRun(fixture.root().getId());
     }
 
