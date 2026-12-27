@@ -129,6 +129,9 @@ public class AgentChatService {
 
     private void reply(TaskRun task, String instruction, TopicAgent slotKey) {
         Outcome outcome = runTask(task, instruction, slotKey);
+        if (outcome.status() == RunStatus.CANCELLED) {
+            return;
+        }
         String clientMessageId = "qgent-reply:" + outcome.runId();
         if (task.direct()) {
             MessageSendRequest reply =

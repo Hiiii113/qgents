@@ -689,4 +689,62 @@ class AgentChatServiceTest extends AgentChatTestSupport {
                 .anySatisfy(description -> assertThat(description).contains("docs.fresh"))
                 .noneSatisfy(description -> assertThat(description).contains("docs.gone"));
     }
+
+    @Test
+    void cancelledMentionAndDirectRunDoNotPostChatReply() {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                topic = TestIds.next(),
+                message = TestIds.next();
+        ModelClient topicModel = model();
+        Fixture topicFixture = fixture(topicModel, actor, project, topic, message, childExecutor);
+        AtomicReference<Runnable> topicCancelSignal = new AtomicReference<>();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            topicCancelSignal.set(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(topicFixture.runs())
+                .registerCancellationSignal(eq(topicFixture.root().getId()), any());
+        when(topicModel.streamAttempt(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            topicCancelSignal.get().run();
+                            throw new IllegalStateException("Agent 运行已取消");
+                        });
+
+        topicFixture.service().replyToMention(topicFixture.event(), topicFixture.agentId(), "帮我分析");
+
+        assertThat(topicFixture.root().getStatus()).isEqualTo(RunStatus.CANCELLED);
+        verify(topicFixture.messages(), never()).sendAsAgent(anyLong(), anyLong(), any());
+        verify(topicFixture.messages(), never()).sendAsAgent(anyLong(), anyLong(), anyLong(), any());
+        verify(topicFixture.messages(), never()).replyInConversation(anyLong(), anyLong(), any());
+
+        Long dmConversation = TestIds.next(), dmMessage = TestIds.next();
+        ModelClient dmModel = model();
+        Fixture dmFixture = fixture(dmModel, actor, project, dmConversation, dmMessage, childExecutor);
+        AtomicReference<Runnable> dmCancelSignal = new AtomicReference<>();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            dmCancelSignal.set(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(dmFixture.runs())
+                .registerCancellationSignal(eq(dmFixture.root().getId()), any());
+        when(dmModel.streamAttempt(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            dmCancelSignal.get().run();
+                            throw new IllegalStateException("Agent 运行已取消");
+                        });
+        DirectMessageSentEvent dmEvent =
+                new DirectMessageSentEvent(
+                        actor, project, dmConversation, dmMessage, dmFixture.agentId(), 1L);
+
+        dmFixture.service().replyToDirectMessage(dmEvent, "私聊分析");
+
+        assertThat(dmFixture.root().getStatus()).isEqualTo(RunStatus.CANCELLED);
+        verify(dmFixture.messages(), never()).replyInConversation(anyLong(), anyLong(), any());
+        verify(dmFixture.messages(), never()).sendAsAgent(anyLong(), anyLong(), any());
+    }
 }
