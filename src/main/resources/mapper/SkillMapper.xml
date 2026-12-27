@@ -8,6 +8,42 @@
                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
     </resultMap>
 
+    <sql id="unchangedSkill">
+        WHERE id = #{skill.id} AND status = #{skill.status} AND updated_at = #{skill.updatedAt}
+    </sql>
+
+    <update id="updateContent">
+        UPDATE skills
+        <set>
+            <if test="document != null">
+                name = #{document.name}, description = #{document.description}, content = #{document.content},
+            </if>
+            <if test="tags != null">
+                tags = #{tags,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler},
+            </if>
+            updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
+        </set>
+        <include refid="unchangedSkill"/>
+    </update>
+
+    <update id="transition">
+        UPDATE skills
+        <set>
+            status = #{target},
+            <if test="target == 'PENDING_REVIEW'">
+                submitted_by = #{actor}, submitted_at = #{at},
+            </if>
+            <if test="target == 'PUBLISHED' or target == 'REJECTED'">
+                reviewer_id = #{actor}, reviewed_at = #{at}, rejection_reason = #{reason,jdbcType=VARCHAR},
+            </if>
+            <if test="target == 'PUBLISHED'">
+                visibility = 'PROJECT_SHARED',
+            </if>
+            updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
+        </set>
+        <include refid="unchangedSkill"/>
+    </update>
+
     <select id="listSkills" resultMap="skill">
         SELECT * FROM skills WHERE project_id = #{projectId}
           AND (created_by = #{actor} OR (visibility = 'PROJECT_SHARED' AND (status = 'PUBLISHED' OR #{admin})))

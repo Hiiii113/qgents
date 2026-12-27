@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.realtime.websocket.RealtimeFrame;
@@ -83,14 +82,11 @@ public class EventService {
     }
 
     /**
-     * 受限会话按Topic 成员推送，默认 Topic与不关联会话的事件按项目成员推送。
+     * 会话事件按当前可见用户推送，项目级事件按项目成员推送。
      */
     private Set<Long> projectRecipients(Long projectId, Long topicId) {
         if (topicId != null) {
-            TopicEntity topic = topicMapper.selectById(topicId);
-            if (topic != null && Boolean.FALSE.equals(topic.getDefaultTopic())) {
-                return Set.copyOf(topicMapper.selectUserIds(topicId));
-            }
+            return Set.copyOf(topicMapper.selectVisibleUserIds(topicId));
         }
         return projectMemberMapper.selectMembers(projectId).stream()
             .map(member -> member.getUserId())

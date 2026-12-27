@@ -254,20 +254,10 @@ public class TopicService {
     }
 
     /**
-     * 会话的实时推送目标：默认 Topic是全部项目成员，Topic与私聊是 topic_users 成员。
-     * 只做推送寻址，不校验调用者权限。
+     * 当前可见会话的用户，用于实时推送和提及。
      */
     public Set<Long> memberUserIds(Long topicId) {
-        TopicEntity topic = topicMapper.selectById(topicId);
-        if (topic == null) {
-            return Set.of();
-        }
-        if (isDefault(topic)) {
-            return projectMemberMapper.selectMembers(topic.getProjectId()).stream()
-                .map(member -> member.getUserId())
-                .collect(Collectors.toSet());
-        }
-        return Set.copyOf(topicUserMapper.selectUserIds(topicId));
+        return Set.copyOf(topicMapper.selectVisibleUserIds(topicId));
     }
 
     private String id(Long value) {

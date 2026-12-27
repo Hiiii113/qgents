@@ -112,11 +112,11 @@ public class DirectMessageService {
     @Transactional
     public DirectConversationResponse create(
         Long actor, Long projectId, DirectConversationCreateRequest body) {
+        // 先锁项目行，再建立一致性读快照，让并发发起者能读到已提交的会话。
+        projects.selectByIdForUpdate(projectId);
         access.requireProjectMember(projectId, actor);
         DirectConversationEntity.Peer peer = requirePeer(projectId, actor, body);
         Pair pair = canonical(actor, peer);
-        // 项目行锁串行化同一项目的并发发起，避免建出两条会话或一条没有参与者的会话行。
-        projects.selectByIdForUpdate(projectId);
         DirectConversationEntity existing = find(projectId, pair);
         if (existing != null) {
             return get(actor, projectId, existing.getTopicId());
@@ -149,7 +149,8 @@ public class DirectMessageService {
     @Transactional
     public MessageResponse send(
         Long actor, Long projectId, Long conversationId, MessageSendRequest body) {
-        Conversation conversation = requireParticipant(actor, projectId, conversationId);
+        TopicEntity lockedConversation = topics.selectByIdForUpdate(conversationId);
+        Conversation conversation = requireParticipant(actor, projectId, conversationId, lockedConversation);
         Long agentPeer = conversation.row().agentPeerId();
         if (agentPeer != null) {
             agents.requireActiveProjectAgent(projectId, agentPeer);
@@ -168,12 +169,17 @@ public class DirectMessageService {
      * 参与者校验并取会话行；非参与者（包括项目管理员）一律按会话不存在处理。
      */
     private Conversation requireParticipant(Long actor, Long projectId, Long conversationId) {
+        return requireParticipant(actor, projectId, conversationId, null);
+    }
+
+    private Conversation requireParticipant(
+        Long actor, Long projectId, Long conversationId, TopicEntity lockedConversation) {
         access.requireProjectMember(projectId, actor);
         DirectConversationEntity row = conversations.selectById(conversationId);
         if (row == null || !projectId.equals(row.getProjectId()) || !row.involves(actor)) {
             throw notFound();
         }
-        TopicEntity topic = topics.selectById(conversationId);
+        TopicEntity topic = lockedConversation == null ? topics.selectById(conversationId) : lockedConversation;
         if (topic == null || !topic.isDirect() || !projectId.equals(topic.getProjectId())) {
             throw new IllegalStateException("私聊会话行不一致, conversationId=" + conversationId);
         }

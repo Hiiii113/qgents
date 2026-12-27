@@ -68,7 +68,7 @@ class AliyunOssAttachmentStorageTest {
     @Test
     void rejectsBackendProxyUploads() {
         assertThatThrownBy(() ->
-                        storage.storeBytes("key", new ByteArrayInputStream(new byte[1]), 1, 100))
+                        storage.storeBytes("key", new ByteArrayInputStream(new byte[1]), 1, 100, Runnable::run))
                 .isInstanceOf(ApiException.class)
                 .satisfies(e ->
                         assertThat(((ApiException) e).code())

@@ -107,8 +107,8 @@ final class WorkspaceSession implements WorkSession {
             WorkspaceEntity workspace = workspaces.require(work.projectId, effectiveWorkspaceId);
             if (selectsWorkspace) {
                 if (!effectiveWorkspaceId.equals(execution.run.getWorkspaceId())) {
+                    runs.updateWorkspace(execution.run.getId(), effectiveWorkspaceId);
                     execution.run.setWorkspaceId(effectiveWorkspaceId);
-                    runs.save(execution.run);
                 }
             }
             Long targetWorkspaceId = effectiveWorkspaceId;
@@ -144,8 +144,8 @@ final class WorkspaceSession implements WorkSession {
         synchronized (this) {
             this.workspaceId = workspaceId;
         }
+        runs.updateWorkspace(execution.run.getId(), workspaceId);
         execution.run.setWorkspaceId(workspaceId);
-        runs.save(execution.run);
         onWorkspaceChanged.accept(workspace);
     }
 

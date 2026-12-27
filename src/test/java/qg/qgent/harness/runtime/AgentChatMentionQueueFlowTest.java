@@ -173,11 +173,9 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
     }
 
     @Test
-    void appendedMentionsDuringToolExecutionWaitForToolsAndConsumeOnceInSequenceOrderWithSenders()
+    void sameSenderMentionsWaitForToolsAndAreConsumedOnceInSequenceOrder()
             throws Exception {
         Long actor = TestIds.next(),
-                colleagueA = TestIds.next(),
-                colleagueB = TestIds.next(),
                 project = TestIds.next(),
                 topic = TestIds.next();
         CountDownLatch toolStarted = new CountDownLatch(1);
@@ -206,9 +204,9 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                             return new ChatHistoryService.SearchResult(List.of(), false);
                         });
         MessageSentEvent laterSeq =
-                new MessageSentEvent(colleagueB, project, topic, TestIds.next(), 12L, List.of());
+                new MessageSentEvent(actor, project, topic, TestIds.next(), 12L, List.of());
         MessageSentEvent earlierSeq =
-                new MessageSentEvent(colleagueA, project, topic, TestIds.next(), 11L, List.of());
+                new MessageSentEvent(actor, project, topic, TestIds.next(), 11L, List.of());
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var running =
@@ -233,7 +231,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         assertFalse(toolInterrupted.get());
         assertThat(requests).hasSize(2);
         verify(fixture.runs(), times(1))
-                .startRoot(any(), any(), any(), any(), any(), any());
+                .startRoot(any(), any(), any(), any(), any(), any(), any());
         List<ModelMessage> secondRoundMessages = requests.get(1).messages();
         List<String> appendedTexts =
                 secondRoundMessages.stream()
@@ -245,8 +243,8 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         String appended = appendedTexts.getFirst();
         assertThat(appended)
                 .contains("<appended_mentions source=\"topic_mention\">")
-                .contains("[11] USER " + colleagueA + " (message ID " + earlierSeq.messageId() + "): 错误码改成 401")
-                .contains("[12] USER " + colleagueB + " (message ID " + laterSeq.messageId() + "): 顺便加审计日志")
+                .contains("[11] USER " + actor + " (message ID " + earlierSeq.messageId() + "): 错误码改成 401")
+                .contains("[12] USER " + actor + " (message ID " + laterSeq.messageId() + "): 顺便加审计日志")
                 .endsWith("</appended_mentions>");
         assertThat(appended.indexOf("错误码改成 401"))
                 .isLessThan(appended.indexOf("顺便加审计日志"));
@@ -255,9 +253,67 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
     }
 
     @Test
+    void reviewConfirmationAndDifferentSendersStartSeparateRoots() throws Exception {
+        Long admin = TestIds.next(), member = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
+        Long sendingAgent = TestIds.next();
+        var model = model();
+        var requests = new CopyOnWriteArrayList<ModelClient.Request>();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(model.streamAttempt(any(), any(), any())).thenAnswer(invocation -> {
+            requests.add(invocation.getArgument(0));
+            if (requests.size() == 1) {
+                started.countDown();
+                await(release);
+            }
+            return reply("已收到");
+        });
+        var fixture = fixture(model, admin, project, topic, TestIds.next(), childExecutor);
+        when(fixture.access().isProjectAdmin(project, admin)).thenReturn(true);
+        var visibleTopic = fixture.groups().requireTopic(project, topic, admin);
+        when(fixture.groups().requireTopic(project, topic, member)).thenReturn(visibleTopic);
+        var pending = new AgentEntity();
+        pending.setId(TestIds.next());
+        pending.setStatus(AgentEntity.STATUS_PENDING);
+        when(fixture.agentApplications().pendingApplications(admin, project)).thenReturn(List.of(pending));
+        var memberMention = new MessageSentEvent(member, project, topic, TestIds.next(), 12L, List.of());
+        var agentMention = new MessageSentEvent(admin, project, topic, TestIds.next(), 11L,
+            "AGENT", sendingAgent, List.of());
+        var confirmation = new MessageSentEvent(admin, project, topic, TestIds.next(), 10L, List.of());
+        String command = "@Qgent /agent-application approve " + pending.getId();
+
+        var root = rootExecutor.submit(() ->
+            fixture.service().replyToMention(fixture.event(), fixture.agentId(), "管理员任务"));
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            fixture.service().replyToMention(memberMention, fixture.agentId(), "成员任务");
+            fixture.service().replyToMention(agentMention, fixture.agentId(), "Agent 任务");
+            fixture.service().replyToMention(confirmation, fixture.agentId(), command);
+        } finally {
+            release.countDown();
+        }
+        root.get(5, TimeUnit.SECONDS);
+
+        assertThat(requests).hasSize(4);
+        assertThat(requests).extracting(request -> text(request.messages().get(1)))
+            .satisfiesExactly(
+                text -> assertThat(text).contains("管理员任务").doesNotContain("成员任务", "Agent 任务", command),
+                text -> assertThat(text).contains(command),
+                text -> assertThat(text).contains("Agent 任务"),
+                text -> assertThat(text).contains("成员任务"));
+        assertThat(requests.getFirst().tools()).extracting(ModelClient.ToolDefinition::name)
+            .contains("list_pending_agent_applications");
+        for (var request : requests.subList(2, 4)) {
+            assertThat(request.tools()).extracting(ModelClient.ToolDefinition::name)
+                .doesNotContain("list_pending_agent_applications", "approve_agent_application", "reject_agent_application");
+        }
+        assertThat(pending.getStatus()).isEqualTo(AgentEntity.STATUS_PENDING);
+        verify(fixture.agentApplications(), never()).approve(any(), any(), any(), any());
+    }
+
+    @Test
     void mentionArrivingDuringFinalResponseIsConsumedBeforeFinishing() throws Exception {
         Long actor = TestIds.next(),
-                colleague = TestIds.next(),
                 project = TestIds.next(),
                 topic = TestIds.next();
         CountDownLatch firstModelStarted = new CountDownLatch(1);
@@ -278,7 +334,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                         });
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
         MessageSentEvent followUp =
-                new MessageSentEvent(colleague, project, topic, TestIds.next(), 20L, List.of());
+                new MessageSentEvent(actor, project, topic, TestIds.next(), 20L, List.of());
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var running =
@@ -295,7 +351,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
 
         assertThat(requests).hasSize(2);
         verify(fixture.runs(), times(1))
-                .startRoot(any(), any(), any(), any(), any(), any());
+                .startRoot(any(), any(), any(), any(), any(), any(), any());
         verify(fixture.messages(), times(1))
                 .sendAsAgent(
                         eq(fixture.agentId()),
@@ -331,7 +387,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                                 new ContextMessage(
                                         null, null, 1L, "TEXT", "AGENT", fixture.agentId().toString(), "第一轮完成", null, null, null, null)));
         AtomicInteger rootStarts = new AtomicInteger();
-        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
+        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             rootStarts.incrementAndGet();
@@ -384,7 +440,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         assertThat(rootStarts.get()).isEqualTo(2);
         assertThat(modelCalls.get()).isEqualTo(2);
         verify(fixture.runs())
-                .startRoot(fixture.agentId(), project, topic, secondMessageId, colleague, "再加一个退出接口");
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, colleague, "再加一个退出接口", null);
         verify(fixture.messages(), times(2)).sendAsAgent(eq(fixture.agentId()), eq(topic), any());
     }
 
@@ -417,9 +473,9 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
 
         assertThat(requests).hasSize(2);
         verify(fixture.runs(), times(2))
-                .startRoot(any(), any(), any(), any(), any(), any());
+                .startRoot(any(), any(), any(), any(), any(), any(), any());
         verify(fixture.runs())
-                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "按刚才的设计实现");
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "按刚才的设计实现", null);
         String secondPrompt = text(requests.get(1).messages().get(1));
         assertThat(secondPrompt).contains("接口设计完成").contains("按刚才的设计实现");
     }
@@ -460,9 +516,9 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         }
 
         verify(fixture.runs(), times(2))
-                .startRoot(any(), any(), any(), any(), any(), any());
+                .startRoot(any(), any(), any(), any(), any(), any(), any());
         verify(fixture.runs())
-                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "第二次任务");
+                .startRoot(fixture.agentId(), project, topic, secondMessageId, actor, "第二次任务", null);
         verify(fixture.messages())
                 .sendAsAgent(
                         eq(fixture.agentId()),
@@ -584,7 +640,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "负责前端")));
         when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
-        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
+        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             AgentRunEntity entity = new AgentRunEntity();
@@ -810,7 +866,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                                         frontendAgent.toString(), "前端 Agent", null, null, "AGENT", "前端")));
         when(fixture.groups().topicAgentIds(topic)).thenReturn(List.of(backendAgent, frontendAgent));
         List<AgentRunEntity> startedRoots = new CopyOnWriteArrayList<>();
-        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any()))
+        when(fixture.runs().startRoot(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
                             AgentRunEntity entity = new AgentRunEntity();

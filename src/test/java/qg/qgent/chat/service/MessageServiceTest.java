@@ -317,13 +317,14 @@ class MessageServiceTest {
                 });
         when(messages.selectById(any())).thenAnswer(invocation -> stored.get());
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        TopicService groupService = mock(TopicService.class);
         MessageService service =
                 new MessageService(
                         messages,
                         groups,
                         mock(DirectConversationMapper.class),
                         mock(UserMapper.class),
-                        mock(TopicService.class),
+                        groupService,
                         new ObjectMapper(),
                         mock(EventService.class),
                         mock(NotificationService.class),
@@ -335,6 +336,7 @@ class MessageServiceTest {
                         publisher);
         Mention agent = new Mention("AGENT", TestIds.next());
         Mention user = new Mention("USER", TestIds.next());
+        when(groupService.memberUserIds(topicId)).thenReturn(java.util.Set.of(user.id()));
         String clientMessageId = "message-" + TestIds.next();
         MessageSendRequest request =
                 new MessageSendRequest(
@@ -717,6 +719,7 @@ class MessageServiceTest {
                         publisher);
 
         Mention userMention = new Mention("USER", initiatingUserId);
+        when(groupService.memberUserIds(topicId)).thenReturn(java.util.Set.of(initiatingUserId));
         Mention agentMention = new Mention("AGENT", targetAgentId);
         MessageSendRequest withMentions = new MessageSendRequest("TEXT", Map.of("text", "接口已就绪，请联调"), List.of(userMention, agentMention), null, null);
 

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -22,6 +23,7 @@ import java.util.function.Consumer;
 final class ChildRunRegistry implements AgentLoop.UpdateSource {
     // 注入父 Agent 历史的结果上限（含截断标记）；完整结果仍保存在子运行记录里。
     private static final int NOTIFIED_RESULT_LIMIT = 4000;
+    private static final long SETTLEMENT_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final String NOTIFIED_RESULT_TRUNCATED =
         "\n...[truncated; full result saved in subagent run record]";
 
@@ -35,6 +37,7 @@ final class ChildRunRegistry implements AgentLoop.UpdateSource {
     private final Map<Long, ModelMessage> notifications = new LinkedHashMap<>();
     // 与 notifications 同一把锁，保证最终通知与“没有活动子 Agent”同时可见。
     private int active;
+    private boolean settlementFailed;
     private volatile boolean closing;
 
     ChildRunRegistry(int limit, BooleanSupplier rootCancelled) {
@@ -98,18 +101,25 @@ final class ChildRunRegistry implements AgentLoop.UpdateSource {
     /**
      * 根运行收尾：等待全部子 Agent 结算。
      */
-    void awaitIdle() {
+    boolean awaitIdle() {
+        long deadline = System.nanoTime() + SETTLEMENT_TIMEOUT_NANOS;
         boolean interrupted = false;
-        synchronized (lock) {
-            while (active > 0) {
-                try {
-                    lock.wait();
-                } catch (InterruptedException exception) {
-                    interrupted = true;
+        try {
+            synchronized (lock) {
+                while (active > 0) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) return false;
+                    try {
+                        TimeUnit.NANOSECONDS.timedWait(lock, remaining);
+                    } catch (InterruptedException exception) {
+                        interrupted = true;
+                    }
                 }
+                return !settlementFailed;
             }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        if (interrupted) Thread.currentThread().interrupt();
     }
 
     void close() {
@@ -145,6 +155,17 @@ final class ChildRunRegistry implements AgentLoop.UpdateSource {
         }
     }
 
+    void failSettlement(Execution child, Throwable failure) {
+        synchronized (child) {
+            synchronized (lock) {
+                settlementFailed = true;
+                if (child.releaseReservation()) active--;
+                child.finishTurn(failure);
+                lock.notifyAll();
+            }
+        }
+    }
+
     boolean publishFinish(Execution child) {
         synchronized (child) {
             synchronized (lock) {
@@ -167,7 +188,7 @@ final class ChildRunRegistry implements AgentLoop.UpdateSource {
                             + boundedResult(child.run.getResult())
                             + "\n</subagent_notification>"));
                 if (child.releaseReservation()) active--;
-                child.finishTurn(child.run);
+                child.finishTurn(null);
                 lock.notifyAll();
                 return true;
             }

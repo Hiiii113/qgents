@@ -45,7 +45,7 @@ class TopicMapperTest {
             assertThat(topics.listVisibleByProject(1L, 1L))
                 .extracting(TopicEntity::getId, TopicEntity::getName)
                 .containsExactly(tuple(100L, "默认"), tuple(101L, "受邀"));
-            assertThat(topics.selectUserIds(101L)).containsExactly(1L);
+            assertThat(topics.selectVisibleUserIds(101L)).containsExactly(1L);
             assertThat(topics.countMembersByTopicIds(List.of(100L, 101L)))
                 .extracting(TopicMemberCountRow::getTopicId, TopicMemberCountRow::getMemberCount)
                 .containsExactlyInAnyOrder(tuple(100L, 3L), tuple(101L, 2L));

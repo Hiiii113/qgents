@@ -15,6 +15,8 @@ import java.util.List;
 public interface ProjectMemberMapper {
     int insert(ProjectMemberEntity member);
 
+    long countAdmins(@Param("projectId") Long projectId);
+
     ProjectMemberEntity selectByProjectAndUser(
         @Param("projectId") Long projectId, @Param("userId") Long userId);
 

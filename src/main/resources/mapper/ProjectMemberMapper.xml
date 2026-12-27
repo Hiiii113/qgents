@@ -31,6 +31,10 @@
         ORDER BY pm.user_id LIMIT #{limit}
     </select>
 
+    <select id="countAdmins" resultType="long">
+        SELECT COUNT(*) FROM project_members WHERE project_id = #{projectId} AND role = 'PROJECT_ADMIN'
+    </select>
+
     <update id="updateRole">
         UPDATE project_members
         SET role = #{role}

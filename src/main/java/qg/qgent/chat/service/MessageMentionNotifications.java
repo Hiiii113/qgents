@@ -9,6 +9,7 @@ import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 
 import java.util.List;
+import java.util.Set;
 
 final class MessageMentionNotifications {
     private static final Logger log = LoggerFactory.getLogger(MessageService.class);
@@ -16,12 +17,14 @@ final class MessageMentionNotifications {
     private final UserMapper userMapper;
     private final NotificationService notificationService;
     private final MessageViews views;
+    private final TopicService topics;
 
     MessageMentionNotifications(
-        UserMapper userMapper, NotificationService notificationService, MessageViews views) {
+        UserMapper userMapper, NotificationService notificationService, MessageViews views, TopicService topics) {
         this.userMapper = userMapper;
         this.notificationService = notificationService;
         this.views = views;
+        this.topics = topics;
     }
 
     void notifyUsers(MessageSentEvent event, String topicName, String textPreview) {
@@ -54,7 +57,9 @@ final class MessageMentionNotifications {
                     + (textPreview == null || textPreview.isBlank()
                         ? ""
                         : "：" + textPreview);
+            Set<Long> visibleUsers = topics.memberUserIds(event.topicId());
             for (Long userId : users) {
+                if (!visibleUsers.contains(userId)) continue;
                 notificationService.notify(
                     userId,
                     event.projectId(),

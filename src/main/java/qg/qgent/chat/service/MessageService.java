@@ -5,7 +5,6 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import qg.qgent.chat.dto.Mention;
 import qg.qgent.chat.dto.MessageResponse;
 import qg.qgent.chat.dto.MessageSendRequest;
 import qg.qgent.chat.entity.MessageEntity;
@@ -51,9 +50,9 @@ public class MessageService {
         this.topicService = topicService;
         this.content = new MessageContent(mapper);
         this.writer = new MessageWriter(
-            messageMapper, topicMapper, directConversations, eventService, views, eventPublisher, content);
+            messageMapper, topicMapper, directConversations, eventService, views, eventPublisher, content, topicService);
         this.queries = new MessageQueries(messageMapper, views);
-        this.mentionNotifications = new MessageMentionNotifications(userMapper, notificationService, views);
+        this.mentionNotifications = new MessageMentionNotifications(userMapper, notificationService, views, topicService);
     }
 
     /**
@@ -71,22 +70,19 @@ public class MessageService {
     @Transactional
     public MessageResponse send(Long actor, Long projectId, Long topicId, MessageSendRequest body) {
         // 默认 Topic对项目成员开放，受限 Topic要求受邀成员身份；私聊使用独立入口。
-        topicService.requireTopic(projectId, topicId, actor);
         TopicEntity topic = topicMapper.selectByIdForUpdate(topicId);
+        topicService.requireTopic(projectId, topicId, actor);
         if (topic == null || !topic.getProjectId().equals(projectId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
-        requireActiveMentionedAgents(projectId, topicId, body.mentions());
         return writer.write(topic, actor, null, actor, body);
     }
 
     /**
      * 私聊里用户发出的消息；参与者校验由 {@code DirectMessageService} 完成。
      */
-    @Transactional
-    public MessageResponse sendInConversation(
-        Long actor, TopicEntity conversation, MessageSendRequest body) {
-        TopicEntity lockedConversation = topicMapper.selectByIdForUpdate(conversation.getId());
+    MessageResponse sendInConversation(
+        Long actor, TopicEntity lockedConversation, MessageSendRequest body) {
         return writer.write(lockedConversation, actor, null, actor, body);
     }
 
@@ -126,19 +122,7 @@ public class MessageService {
             throw new ApiException(HttpStatus.NOT_FOUND, "TOPIC_NOT_FOUND", "Topic 不存在或无权访问");
         }
         topicService.requireTopicAgent(topicId, agentId);
-        requireActiveMentionedAgents(topic.getProjectId(), topicId, body.mentions());
         return writer.write(topic, null, agentId, initiatingActorId, body);
-    }
-
-    private void requireActiveMentionedAgents(Long projectId, Long topicId, List<Mention> mentions) {
-        if (mentions == null) {
-            return;
-        }
-        for (Mention mention : mentions) {
-            if ("AGENT".equals(mention.type())) {
-                topicService.requireActiveTopicAgent(projectId, topicId, mention.id());
-            }
-        }
     }
 
     /**

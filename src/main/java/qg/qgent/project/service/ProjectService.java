@@ -216,6 +216,9 @@ public class ProjectService {
         requireActive(project);
         String role = requireMemberRole(request.role());
         ProjectMemberView member = requireMemberView(projectId, userId);
+        if (!"PROJECT_ADMIN".equals(role)) {
+            requireAnotherAdmin(projectId, member);
+        }
         memberMapper.updateRole(projectId, userId, role);
         member.setRole(role);
         return memberResponse(member);
@@ -227,8 +230,15 @@ public class ProjectService {
         access.requireAdmin(project, actor);
         requireActive(project);
         ProjectMemberView member = requireMemberView(projectId, userId);
+        requireAnotherAdmin(projectId, member);
         memberMapper.deleteByProjectAndUser(projectId, userId);
         return memberResponse(member);
+    }
+
+    private void requireAnotherAdmin(Long projectId, ProjectMemberView member) {
+        if ("PROJECT_ADMIN".equals(member.getRole()) && memberMapper.countAdmins(projectId) <= 1) {
+            throw conflict("LAST_PROJECT_ADMIN", "项目必须保留至少一名管理员");
+        }
     }
 
     private String requireMemberRole(String role) {

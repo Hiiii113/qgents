@@ -146,7 +146,7 @@ class AgentChatServiceTest extends AgentChatTestSupport {
         fixture.service().replyToMention(fixture.event(), agent, "你好");
 
         verify(fixture.runs())
-                .startRoot(agent, project, group, message, actor, "你好");
+                .startRoot(agent, project, group, message, actor, "你好", null);
         verify(fixture.messages()).sendAsAgent(eq(agent), eq(group), any());
     }
 
@@ -180,7 +180,7 @@ class AgentChatServiceTest extends AgentChatTestSupport {
         assertThat(outcome.metrics().completionTokens()).isEqualTo(15);
         assertThat(outcome.metrics().cachedTokens()).isEqualTo(40);
         verify(fixture.runs())
-                .startRoot(fixture.agentId(), project, group, null, actor, "检查状态");
+                .startRoot(fixture.agentId(), project, group, null, actor, "检查状态", null);
         verify(fixture.messages(), never()).sendAsAgent(anyLong(), anyLong(), any());
         verify(fixture.messages(), never()).replyInConversation(anyLong(), anyLong(), any());
     }
@@ -360,7 +360,7 @@ class AgentChatServiceTest extends AgentChatTestSupport {
                         fixture.service().replyToMention(fixture.event(), fixture.agentId(), "你好"))
                 .isInstanceOf(ApiException.class);
 
-        verify(fixture.runs(), never()).startRoot(any(), any(), any(), any(), any(), any());
+        verify(fixture.runs(), never()).startRoot(any(), any(), any(), any(), any(), any(), any());
         verify(fixture.messages(), never()).sendAsAgent(any(), any(), any());
         verify(model, never()).streamAttempt(any(), any(), any());
     }

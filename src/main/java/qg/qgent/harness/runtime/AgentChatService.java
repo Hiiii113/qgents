@@ -167,7 +167,7 @@ public class AgentChatService {
 
     /**
      * 在事件源头同步完成 (topicId, agentId) 准入与入队，避免异步线程调度打乱消息顺序；
-     * 仅首个占槽的调用返回可执行任务，其余同键消息直接入队由当前运行消费。
+     * 仅首个占槽的调用返回可执行任务，其余同键消息入队等待当前或后续运行。
      */
     public Runnable admitMention(MessageSentEvent event, Long agentId, String instruction) {
         return mentions.admit(event, agentId, instruction, this::replyToClaimedMention);
@@ -251,11 +251,8 @@ public class AgentChatService {
                 task.topicId(),
                 task.triggerMessageId(),
                 task.actorId(),
-                instruction);
-        if (loop.modelName() != null && !loop.modelName().isBlank()) {
-            root.setModelName(loop.modelName());
-            runService.save(root);
-        }
+                instruction,
+                loop.modelName());
         RunStreamSink sink = streams.sink(root);
         WorkContext work =
             new WorkContext(
@@ -343,19 +340,21 @@ public class AgentChatService {
             }
         } finally {
             if (slotKey != null) mentions.enterFinishing(slotKey);
-            RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
-            if (slotKey != null) mentions.settleInRunQueue(slotKey, finalStatus == RunStatus.CANCELLED);
-            metrics.runFinished(
-                true,
-                finalStatus,
-                loop.modelName(),
-                root.getRounds() == null ? rounds : root.getRounds(),
-                runStartNanos);
-            // finishRoot 在并发取消时可能把运行改为 CANCELLED，终态事件以记录为准。
-            sink.finished();
-            runService.unregisterCancellationSignal(root.getId());
-            Thread.interrupted();
-            if (wasInterrupted) rootWorker.interrupt();
+            try {
+                RunStatus finalStatus = lifecycle.finish(root, status, resultText, rounds);
+                if (slotKey != null) mentions.settleInRunQueue(slotKey, finalStatus == RunStatus.CANCELLED);
+                metrics.runFinished(
+                    true,
+                    finalStatus,
+                    loop.modelName(),
+                    root.getRounds() == null ? rounds : root.getRounds(),
+                    runStartNanos);
+                sink.finished();
+            } finally {
+                runService.unregisterCancellationSignal(root.getId());
+                Thread.interrupted();
+                if (wasInterrupted) rootWorker.interrupt();
+            }
         }
         AgentLoop.Metrics totalMetrics =
             new AgentLoop.Metrics(
@@ -483,7 +482,7 @@ public class AgentChatService {
             AgentApplicationTools applicationTools =
                 canDelegate
                     ? new AgentApplicationTools(
-                    agentApplications, work.actorId, work.projectId)
+                    agentApplications, work.actorId, work.projectId, execution.run.getTriggerMessageId())
                     : null;
             TopicMessageTool topicMessageTool =
                 canDelegate && !work.direct

@@ -19,7 +19,7 @@ public interface TopicMapper extends BaseMapper<TopicEntity> {
     List<TopicEntity> selectTopicsForMemoryScan(
         @Param("afterTopicId") Long afterTopicId, @Param("limit") int limit);
 
-    List<Long> selectUserIds(@Param("topicId") Long topicId);
+    List<Long> selectVisibleUserIds(@Param("topicId") Long topicId);
 
     List<TopicEntity> listVisibleByProject(@Param("projectId") Long projectId, @Param("userId") Long userId);
 

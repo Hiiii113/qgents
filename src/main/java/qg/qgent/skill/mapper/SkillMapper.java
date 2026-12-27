@@ -5,6 +5,9 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import qg.qgent.skill.dto.ContextSkill;
 import qg.qgent.skill.entity.SkillEntity;
+import qg.qgent.skill.service.SkillDocument;
+
+import java.time.LocalDateTime;
 
 import java.util.List;
 
@@ -13,6 +16,18 @@ import java.util.List;
  */
 @Mapper
 public interface SkillMapper extends BaseMapper<SkillEntity> {
+
+    int updateContent(
+        @Param("skill") SkillEntity skill,
+        @Param("document") SkillDocument document,
+        @Param("tags") List<String> tags);
+
+    int transition(
+        @Param("skill") SkillEntity skill,
+        @Param("target") String target,
+        @Param("actor") Long actor,
+        @Param("at") LocalDateTime at,
+        @Param("reason") String reason);
 
     /**
      * 查询自己的 Skill、已发布共享内容；管理员可查看所有共享状态。

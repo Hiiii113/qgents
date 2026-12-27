@@ -877,7 +877,7 @@ class Spec64EvalBoundaryTest {
 
             AgentRunService runs = mock(AgentRunService.class);
             AtomicLong runIds = new AtomicLong(1000L);
-            when(runs.startRoot(any(), any(), any(), any(), any(), any()))
+            when(runs.startRoot(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     AgentRunEntity run = new AgentRunEntity();
                     run.setId(runIds.incrementAndGet());

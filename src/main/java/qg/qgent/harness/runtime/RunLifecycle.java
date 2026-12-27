@@ -1,6 +1,7 @@
 package qg.qgent.harness.runtime;
 
 import qg.qgent.harness.entity.AgentRunEntity;
+import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
 import qg.qgent.harness.service.AgentRunService;
 import qg.qgent.sandbox.service.SandboxSessionManager;
@@ -52,7 +53,11 @@ final class RunLifecycle {
      */
     RunStatus finish(AgentRunEntity run, RunStatus status, String result, int rounds) {
         if (isRoot(run)) {
-            awaitChildren(status);
+            if (!awaitChildren(status)) {
+                status = RunStatus.FAILED;
+                result = "子 Agent 收尾失败";
+                run.setFailureCode(FailureCode.AGENT_FAILURE);
+            }
             run.addMetrics(work.children.totalMetrics(), null);
         }
         boolean commandsStopped = false;
@@ -79,14 +84,18 @@ final class RunLifecycle {
             work.openedWorkspaces.forEach(
                 workspaceId -> sessions.release(workspaceId, work.rootRunId));
             runs.finishRoot(run, status, result, rounds);
-            return status;
+            return run.getStatus();
         }
     }
 
-    private void awaitChildren(RunStatus status) {
+    void failChildSettlement(ChildRuns.Execution child, Throwable failure) {
+        work.children.failSettlement(child, failure);
+    }
+
+    private boolean awaitChildren(RunStatus status) {
         work.children.close();
         if (status != RunStatus.SUCCEEDED || work.isCancelled()) work.children.cancelAll();
-        work.children.awaitIdle();
+        return work.children.awaitIdle();
     }
 
     private boolean isCancelled(AgentRunEntity run) {

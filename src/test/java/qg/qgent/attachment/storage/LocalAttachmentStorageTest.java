@@ -44,7 +44,7 @@ class LocalAttachmentStorageTest {
 
         assertThat(storage.objectSize(objectKey)).isEmpty();
 
-        storage.storeBytes(objectKey, new ByteArrayInputStream(payload), payload.length, 1024);
+        storage.storeBytes(objectKey, new ByteArrayInputStream(payload), payload.length, 1024, Runnable::run);
 
         assertThat(storage.objectSize(objectKey)).hasValue(payload.length);
         AttachmentContent content = storage.loadContent(objectKey, "notes.txt", "text/plain");
@@ -60,7 +60,7 @@ class LocalAttachmentStorageTest {
         LocalAttachmentStorage storage = storage();
         assertThatThrownBy(() ->
                         storage.storeBytes(
-                                "../evil.txt", new ByteArrayInputStream(new byte[0]), 0, 1024))
+                                "../evil.txt", new ByteArrayInputStream(new byte[0]), 0, 1024, Runnable::run))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> storage.loadContent("../../etc/passwd", null, null))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -71,7 +71,7 @@ class LocalAttachmentStorageTest {
         LocalAttachmentStorage storage = storage();
         String key = "projects/" + TestIds.next() + "/attachments/" + TestIds.next();
         byte[] payload = "0123456789".getBytes(StandardCharsets.UTF_8);
-        storage.storeBytes(key, new ByteArrayInputStream(payload), payload.length, 1024);
+        storage.storeBytes(key, new ByteArrayInputStream(payload), payload.length, 1024, Runnable::run);
         try (var stream = storage.loadRange(key, 6, 8)) {
             assertThat(stream.read()).isEqualTo('6');
             assertThat(stream.readAllBytes()).isEqualTo("78".getBytes(StandardCharsets.UTF_8));
@@ -87,11 +87,11 @@ class LocalAttachmentStorageTest {
         LocalAttachmentStorage storage = storage();
         String key = "projects/" + TestIds.next() + "/attachments/" + TestIds.next();
         assertThatThrownBy(
-                        () -> storage.storeBytes(key, new ByteArrayInputStream(new byte[5]), 6, 10))
+                        () -> storage.storeBytes(key, new ByteArrayInputStream(new byte[5]), 6, 10, Runnable::run))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         assertThatThrownBy(() ->
-                        storage.storeBytes(key, new ByteArrayInputStream(new byte[11]), 11, 10))
+                        storage.storeBytes(key, new ByteArrayInputStream(new byte[11]), 11, 10, Runnable::run))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         java.io.InputStream broken =
@@ -101,7 +101,7 @@ class LocalAttachmentStorageTest {
                         throw new java.io.IOException("interrupted");
                     }
                 };
-        assertThatThrownBy(() -> storage.storeBytes(key, broken, 6, 10))
+        assertThatThrownBy(() -> storage.storeBytes(key, broken, 6, 10, Runnable::run))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         try (var files = java.nio.file.Files.walk(root)) {

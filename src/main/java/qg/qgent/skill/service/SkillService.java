@@ -118,18 +118,8 @@ public class SkillService {
     public SkillResponse update(
         Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
         SkillEntity skill = requireEditable(actor, projectId, skillId);
-        if (request.content() != null) {
-            SkillDocument document = SkillDocument.parse(request.content());
-            skill.setName(document.name());
-            skill.setDescription(document.description());
-            skill.setContent(document.content());
-        }
-        if (request.tags() != null) {
-            skill.setTags(request.tags());
-        }
-        skillMapper.updateById(skill);
-        publish("skill.updated", projectId, skillId);
-        return toResponse(skillMapper.selectById(skillId));
+        SkillDocument document = request.content() == null ? null : SkillDocument.parse(request.content());
+        return saved(skill, skillMapper.updateContent(skill, document, request.tags()), "skill.updated");
     }
 
     /**
@@ -141,12 +131,7 @@ public class SkillService {
         if (!SUBMITTABLE.contains(skill.getStatus())) {
             throw stateConflict(skill.getStatus());
         }
-        skill.setStatus("PENDING_REVIEW");
-        skill.setSubmittedBy(actor);
-        skill.setSubmittedAt(LocalDateTime.now(ZoneOffset.UTC));
-        skillMapper.updateById(skill);
-        publish("skill.submit-review", projectId, skillId);
-        return toResponse(skillMapper.selectById(skillId));
+        return transition(skill, "PENDING_REVIEW", actor, null, "skill.submit-review");
     }
 
     /**
@@ -159,13 +144,7 @@ public class SkillService {
         if (!"PENDING_REVIEW".equals(skill.getStatus())) {
             throw stateConflict(skill.getStatus());
         }
-        skill.setStatus("PUBLISHED");
-        skill.setVisibility("PROJECT_SHARED");
-        skill.setReviewerId(actor);
-        skill.setReviewedAt(LocalDateTime.now(ZoneOffset.UTC));
-        skillMapper.updateById(skill);
-        publish("skill.published", projectId, skillId);
-        return toResponse(skillMapper.selectById(skillId));
+        return transition(skill, "PUBLISHED", actor, null, "skill.published");
     }
 
     /**
@@ -178,13 +157,7 @@ public class SkillService {
         if (!"PENDING_REVIEW".equals(skill.getStatus())) {
             throw stateConflict(skill.getStatus());
         }
-        skill.setStatus("REJECTED");
-        skill.setReviewerId(actor);
-        skill.setRejectionReason(reason);
-        skill.setReviewedAt(LocalDateTime.now(ZoneOffset.UTC));
-        skillMapper.updateById(skill);
-        publish("skill.rejected", projectId, skillId);
-        return toResponse(skillMapper.selectById(skillId));
+        return transition(skill, "REJECTED", actor, reason, "skill.rejected");
     }
 
     /**
@@ -196,10 +169,20 @@ public class SkillService {
         if (!"PUBLISHED".equals(skill.getStatus())) {
             throw stateConflict(skill.getStatus());
         }
-        skill.setStatus("ARCHIVED");
-        skillMapper.updateById(skill);
-        publish("skill.archived", projectId, skillId);
-        return toResponse(skillMapper.selectById(skillId));
+        return transition(skill, "ARCHIVED", actor, null, "skill.archived");
+    }
+
+    private SkillResponse transition(SkillEntity skill, String target, Long actor, String reason, String event) {
+        int changed = skillMapper.transition(skill, target, actor, LocalDateTime.now(ZoneOffset.UTC), reason);
+        return saved(skill, changed, event);
+    }
+
+    private SkillResponse saved(SkillEntity skill, int changed, String event) {
+        if (changed == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "SKILL_CHANGED", "Skill 已变更，请刷新后重试");
+        }
+        publish(event, skill.getProjectId(), skill.getId());
+        return toResponse(skillMapper.selectById(skill.getId()));
     }
 
     /**

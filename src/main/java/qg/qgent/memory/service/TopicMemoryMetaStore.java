@@ -6,6 +6,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -34,12 +35,14 @@ public class TopicMemoryMetaStore {
     public TopicMemoryMeta read(Path directory) {
         Path file = metaFile(directory);
         try {
-            return json.readValue(
+            TopicMemoryMeta meta = json.readValue(
                 Files.readString(file, StandardCharsets.UTF_8), TopicMemoryMeta.class);
+            if (meta == null) throw new IOException("Topic 记忆元数据为空");
+            return meta;
         } catch (NoSuchFileException missing) {
             return TopicMemoryMeta.initial();
         } catch (IOException e) {
-            throw new IllegalStateException("Topic 记忆元数据读取失败: " + file, e);
+            throw new UncheckedIOException("Topic 记忆元数据读取失败: " + file, e);
         }
     }
 

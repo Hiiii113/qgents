@@ -23,7 +23,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
-import qg.qgent.chat.entity.TopicEntity;
 import qg.qgent.chat.mapper.TopicMapper;
 import qg.qgent.chat.mapper.view.TopicMemberRow;
 import qg.qgent.project.mapper.ProjectMemberMapper;
@@ -39,11 +38,7 @@ class EventServiceTest {
         Long projectId = TestIds.next();
         Long topicId = TestIds.next();
         Long invitedUser = TestIds.next();
-        TopicEntity group = new TopicEntity();
-        group.setId(topicId);
-        group.setDefaultTopic(false);
-        when(fixture.groups.selectById(topicId)).thenReturn(group);
-        when(fixture.groups.selectUserIds(topicId)).thenReturn(List.of(invitedUser));
+        when(fixture.groups.selectVisibleUserIds(topicId)).thenReturn(List.of(invitedUser));
 
         fixture.service()
                 .publish(
@@ -73,12 +68,7 @@ class EventServiceTest {
         Long topicId = TestIds.next();
         Long first = TestIds.next();
         Long second = TestIds.next();
-        TopicEntity group = new TopicEntity();
-        group.setId(topicId);
-        group.setDefaultTopic(true);
-        when(fixture.groups.selectById(topicId)).thenReturn(group);
-        when(fixture.projectMembers.selectMembers(projectId))
-                .thenReturn(List.of(projectMember(first), projectMember(second)));
+        when(fixture.groups.selectVisibleUserIds(topicId)).thenReturn(List.of(first, second));
 
         fixture.service()
                 .publish(
@@ -91,7 +81,6 @@ class EventServiceTest {
         ArgumentCaptor<Set<Long>> recipients = recipientCaptor();
         verify(fixture.realtime).broadcastToUsers(recipients.capture(), any(RealtimeFrame.class));
         assertEquals(Set.of(first, second), recipients.getValue());
-        verify(fixture.groups, never()).selectUserIds(any());
     }
 
     @Test

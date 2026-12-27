@@ -19,6 +19,7 @@ import qg.qgent.chat.service.MessageService;
 import qg.qgent.harness.model.ModelClient;
 import qg.qgent.memory.config.TopicMemoryProperties;
 
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -127,8 +128,9 @@ public class TopicMemoryExtractionService {
             Map<Long, Long> latestByTopic = latestSequences(page);
             for (TopicEntity topic : page) {
                 scannedTopicIds.add(topic.getId());
-                if (due(topic, now, latestByTopic.getOrDefault(topic.getId(), 0L))) {
-                    submit(topic.getProjectId(), topic.getId());
+                long latest = latestByTopic.getOrDefault(topic.getId(), 0L);
+                if (due(topic, now, latest)) {
+                    submit(topic.getProjectId(), topic.getId(), latest);
                 }
             }
             if (page.size() < properties.getScanPageSize()) {
@@ -143,9 +145,9 @@ public class TopicMemoryExtractionService {
     /**
      * 队列满时跳过本轮，下一轮扫描再试；不能中断其余 Topic的扫描。
      */
-    private void submit(Long projectId, Long topicId) {
+    private void submit(Long projectId, Long topicId, long latest) {
         try {
-            executor.execute(() -> extract(projectId, topicId));
+            executor.execute(() -> extract(projectId, topicId, latest));
         } catch (RejectedExecutionException exception) {
             recordExtraction("rejected", 0L);
             log.warn("Topic 记忆提炼队列已满，跳过本轮, projectId={}, topicId={}", projectId, topicId);
@@ -158,13 +160,18 @@ public class TopicMemoryExtractionService {
      * 写入失败（提炼期间 Agent 改过Topic 记忆）时放弃本次旧结果，不覆盖 Agent 的新改动，也不推进进度。
      */
     public void extract(Long projectId, Long topicId) {
+        extract(projectId, topicId, 0L);
+    }
+
+    private void extract(Long projectId, Long topicId, long observedSequence) {
         if (!inProgress.add(topicId)) {
             return;
         }
-        long through = memories.meta(projectId, topicId).lastProcessedSequence();
-        processedSequences.merge(topicId, through, Math::max);
+        long through = processedSequences.getOrDefault(topicId, 0L);
         long startNanos = System.nanoTime();
         try {
+            through = memories.meta(projectId, topicId).lastProcessedSequence();
+            processedSequences.merge(topicId, through, Math::max);
             List<MessageEntity> batch =
                 chatMessages.selectAfterSequence(
                     topicId, through, properties.getMaxMessagesPerRun());
@@ -194,7 +201,7 @@ public class TopicMemoryExtractionService {
                 through);
         } catch (RuntimeException exception) {
             recordExtraction("failed", System.nanoTime() - startNanos);
-            recordFailure(projectId, topicId, through, exception);
+            recordFailure(projectId, topicId, Math.max(through, observedSequence), exception);
         } finally {
             inProgress.remove(topicId);
         }
@@ -221,12 +228,18 @@ public class TopicMemoryExtractionService {
      */
     private boolean due(TopicEntity topic, LocalDateTime now, long latest) {
         Long topicId = topic.getId();
-        if (inProgress.contains(topicId) || latest <= 0) {
+        if (inProgress.contains(topicId) || latest <= 0 || backingOff(topicId, latest, now)) {
             return false;
         }
-        long processed = processedSequence(topic.getProjectId(), topicId);
+        long processed;
+        try {
+            processed = processedSequence(topic.getProjectId(), topicId);
+        } catch (UncheckedIOException exception) {
+            recordFailure(topic.getProjectId(), topicId, latest, exception);
+            return false;
+        }
         long newMessages = latest - processed;
-        if (newMessages <= 0 || backingOff(topicId, latest, now)) {
+        if (newMessages <= 0) {
             return false;
         }
         long idle = idleMinutes(topic, now);

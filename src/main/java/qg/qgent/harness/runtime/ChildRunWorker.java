@@ -1,5 +1,7 @@
 package qg.qgent.harness.runtime;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import qg.qgent.harness.entity.AgentRunEntity;
 import qg.qgent.harness.entity.FailureCode;
 import qg.qgent.harness.entity.RunStatus;
@@ -21,6 +23,8 @@ import java.util.function.Function;
  * 调度子 Agent 的模型循环，结算轮次与用量。
  */
 final class ChildRunWorker {
+    private static final Logger log = LoggerFactory.getLogger(ChildRunWorker.class);
+
     private final Executor executor;
     private final AgentRunService runs;
     private final RunLifecycle lifecycle;
@@ -49,13 +53,6 @@ final class ChildRunWorker {
         this.metrics = metrics;
     }
 
-    void recordModel(AgentRunEntity run) {
-        if (loop.modelName() != null && !loop.modelName().isBlank()) {
-            run.setModelName(loop.modelName());
-            runs.save(run);
-        }
-    }
-
     boolean submit(Execution child) {
         FutureTask<Void> task =
             new FutureTask<>(() -> {
@@ -78,12 +75,12 @@ final class ChildRunWorker {
         int totalRounds = 0;
         try {
             if (!child.beginWorker()) {
-                observedStatus = RunStatus.CANCELLED;
-                finish(child, RunStatus.CANCELLED, "子 Agent 已停止", 0, null);
+                observedStatus = finish(child, RunStatus.CANCELLED, "子 Agent 已停止", 0, null);
                 return;
             }
-            RunStreamSink sink = sinks.apply(child.run);
+            RunStreamSink sink = null;
             try {
+                sink = sinks.apply(child.run);
                 while (true) {
                     AgentLoop.Result result = null;
                     RuntimeException failure = null;
@@ -135,8 +132,7 @@ final class ChildRunWorker {
                             break;
                         }
                     }
-                    observedStatus = lifecycle.finish(child.run, finishStatus, finishResult, totalRounds);
-                    sink.finished();
+                    observedStatus = finishClaimed(child, finishStatus, finishResult, totalRounds, sink);
                     return;
                 }
             } catch (RuntimeException exception) {
@@ -145,29 +141,55 @@ final class ChildRunWorker {
                     rootCancelled.getAsBoolean() || child.isStopRequested()
                         ? RunStatus.CANCELLED
                         : RunStatus.FAILED;
-                finish(child, observedStatus, failure(exception), totalRounds, sink);
+                observedStatus = finish(child, observedStatus, failure(exception), totalRounds, sink);
             }
         } finally {
             metrics.runFinished(
                 false,
-                child.run.getStatus() != null ? child.run.getStatus() : observedStatus,
+                observedStatus,
                 loop.modelName(),
                 totalRounds,
                 startNanos);
         }
     }
 
-    private void finish(
+    private RunStatus finish(
         Execution child,
         RunStatus status,
         String result,
         int rounds,
         RunStreamSink sink) {
-        synchronized (child) {
-            if (!child.beginFinishing()) return;
+        if (!child.beginFinishing()) return child.run.getStatus();
+        return finishClaimed(child, status, result, rounds, sink);
+    }
+
+    private RunStatus finishClaimed(
+        Execution child, RunStatus status, String result, int rounds, RunStreamSink sink) {
+        Integer previousRounds = child.run.getRounds();
+        try {
+            try {
+                status = lifecycle.finish(child.run, status, result, rounds);
+            } catch (RuntimeException exception) {
+                log.warn("Retrying child run settlement, runId={}", child.run.getId(), exception);
+                child.run.setRounds(previousRounds);
+                child.run.setFailureCode(FailureCode.AGENT_FAILURE);
+                status = lifecycle.finish(child.run, RunStatus.FAILED, failure(exception), rounds);
+            }
+        } catch (RuntimeException | Error failure) {
+            log.error("Child run settlement failed, runId={}", child.run.getId(), failure);
+            child.run.setStatus(RunStatus.FAILED);
+            child.run.setFailureCode(FailureCode.AGENT_FAILURE);
+            lifecycle.failChildSettlement(child, failure);
+            status = RunStatus.FAILED;
         }
-        lifecycle.finish(child.run, status, result, rounds);
-        if (sink != null) sink.finished();
+        if (sink != null) {
+            try {
+                sink.finished();
+            } catch (RuntimeException failure) {
+                log.warn("Child run stream finalization failed, runId={}", child.run.getId(), failure);
+            }
+        }
+        return status;
     }
 
     static AgentLoop.UpdateSource updates(Execution child) {

@@ -28,8 +28,9 @@ class AgentApplicationToolsTest {
     private final AgentApplicationService applications = mock(AgentApplicationService.class);
     private final Long actor = TestIds.next();
     private final Long projectId = TestIds.next();
+    private final Long confirmationId = TestIds.next();
     private final AgentApplicationTools tools =
-            new AgentApplicationTools(applications, actor, projectId);
+            new AgentApplicationTools(applications, actor, projectId, confirmationId);
 
     @Test
     void exposesApplicationAndApprovalTools() {
@@ -137,7 +138,7 @@ class AgentApplicationToolsTest {
     void approvalUsesTheApplicationIdAndReturnsTheActivatedAgent() {
         AgentEntity activated = pending(TestIds.next());
         activated.setStatus(AgentEntity.STATUS_ACTIVE);
-        when(applications.approve(actor, projectId, activated.getId())).thenReturn(activated);
+        when(applications.approve(actor, projectId, activated.getId(), confirmationId)).thenReturn(activated);
 
         ToolOutput result = tools.approveAgentApplication(activated.getId().toString());
 
@@ -145,7 +146,7 @@ class AgentApplicationToolsTest {
         assertThat(result.text())
                 .contains("applicationId=" + activated.getId(), "status=ACTIVE")
                 .doesNotContain("\"ok\"");
-        verify(applications).approve(actor, projectId, activated.getId());
+        verify(applications).approve(actor, projectId, activated.getId(), confirmationId);
     }
 
     @Test
@@ -156,14 +157,14 @@ class AgentApplicationToolsTest {
         ToolOutput reject = tools.rejectAgentApplication(" ");
         assertThat(reject.isFailed()).isTrue();
         assertThat(reject.errorCode()).isEqualTo("AGENT_APPLICATION_ID_INVALID");
-        verify(applications, never()).approve(any(), any(), any());
-        verify(applications, never()).reject(any(), any(), any());
+        verify(applications, never()).approve(any(), any(), any(), any());
+        verify(applications, never()).reject(any(), any(), any(), any());
     }
 
     @Test
     void approvalRejectionBecomesToolError() {
         Long application = TestIds.next();
-        when(applications.approve(actor, projectId, application))
+        when(applications.approve(actor, projectId, application, confirmationId))
                 .thenThrow(
                         new ApiException(
                                 HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限"));
@@ -179,7 +180,7 @@ class AgentApplicationToolsTest {
     void rejectionUsesTheApplicationIdAndReportsIt() {
         AgentEntity rejected = pending(TestIds.next());
         rejected.setStatus(AgentEntity.STATUS_REJECTED);
-        when(applications.reject(actor, projectId, rejected.getId())).thenReturn(rejected);
+        when(applications.reject(actor, projectId, rejected.getId(), confirmationId)).thenReturn(rejected);
 
         ToolOutput result = tools.rejectAgentApplication(rejected.getId().toString());
 
@@ -187,7 +188,7 @@ class AgentApplicationToolsTest {
         assertThat(result.text())
                 .contains("applicationId=" + rejected.getId(), "status=REJECTED")
                 .doesNotContain("\"ok\"");
-        verify(applications).reject(actor, projectId, rejected.getId());
+        verify(applications).reject(actor, projectId, rejected.getId(), confirmationId);
     }
 
     private AgentEntity pending(Long agentId) {
