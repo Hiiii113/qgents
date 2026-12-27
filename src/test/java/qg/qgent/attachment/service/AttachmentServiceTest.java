@@ -323,15 +323,21 @@ class AttachmentServiceTest {
         AttachmentEntity pending = attachment(attachmentId, projectId, "doc.pdf", "application/pdf", "PENDING");
         pending.setUploadedBy(actor);
         when(mapper.selectById(attachmentId)).thenReturn(pending);
+        when(mapper.selectByIdForUpdate(attachmentId)).thenReturn(pending);
+        var staged = mock(AttachmentStorageStrategy.StagedUpload.class);
+        when(storage.stageBytes(eq(pending.getObjectKey()), any(InputStream.class), eq(10L), eq(52428800L)))
+                .thenReturn(staged);
 
         service.uploadBytes(actor, projectId, attachmentId, new ByteArrayInputStream(payload));
 
         verify(storage)
-                .storeBytes(
+                .stageBytes(
                         eq("projects/" + projectId + "/attachments/" + attachmentId),
                         any(InputStream.class),
                         eq(10L),
-                        eq(52428800L), any());
+                        eq(52428800L));
+        verify(staged).promote();
+        verify(staged).close();
     }
 
     @Test

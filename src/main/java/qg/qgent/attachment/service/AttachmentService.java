@@ -117,12 +117,13 @@ public class AttachmentService {
         AttachmentEntity attachment = requireUploader(
             actor, requireAttachment(projectId, attachmentMapper.selectById(attachmentId)));
         requirePendingUpload(attachment);
-        storage.storeBytes(
-            attachment.getObjectKey(), bytes, attachment.getSizeBytes(), maxSizeBytes,
-            promote -> transactions.executeWithoutResult(status -> {
+        try (var staged = storage.stageBytes(
+            attachment.getObjectKey(), bytes, attachment.getSizeBytes(), maxSizeBytes)) {
+            transactions.executeWithoutResult(status -> {
                 requirePendingUpload(lockUpload(actor, projectId, attachmentId));
-                promote.run();
-            }));
+                staged.promote();
+            });
+        }
     }
 
     private AttachmentEntity lockUpload(Long actor, Long projectId, Long attachmentId) {

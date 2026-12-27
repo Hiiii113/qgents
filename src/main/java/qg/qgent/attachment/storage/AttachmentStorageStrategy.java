@@ -6,7 +6,6 @@ import qg.qgent.common.web.ApiException;
 
 import java.io.InputStream;
 import java.util.OptionalLong;
-import java.util.function.Consumer;
 
 /**
  * 本地磁盘和 OSS 共用的附件存取接口；OSS 使用浏览器直传。
@@ -15,12 +14,19 @@ public interface AttachmentStorageStrategy {
     UploadCredential createCredential(String objectKey, String mediaType);
 
     /**
-     * 本地存储完整暂存并校验大小，再通过 promote 回调在附件行锁内发布文件。
+     * 暂存并校验完整内容，调用方负责发布与关闭；OSS 使用浏览器直传。
      */
-    default void storeBytes(
-        String objectKey, InputStream bytes, long expectedSize, long maxSize, Consumer<Runnable> promote) {
+    default StagedUpload stageBytes(
+        String objectKey, InputStream bytes, long expectedSize, long maxSize) {
         throw new ApiException(
             HttpStatus.CONFLICT, "ATTACHMENT_DIRECT_UPLOAD_REQUIRED", "请使用返回的上传地址上传文件");
+    }
+
+    interface StagedUpload extends AutoCloseable {
+        void promote();
+
+        @Override
+        void close();
     }
 
     OptionalLong objectSize(String objectKey);

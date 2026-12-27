@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import qg.qgent.agent.dto.AgentApplicationRequest;
 import qg.qgent.agent.entity.AgentEntity;
 import qg.qgent.agent.mapper.AgentMapper;
-import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.service.ProjectAccessService;
@@ -16,37 +15,29 @@ import qg.qgent.project.service.ProjectAccessService;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * 自定义 Agent 申请与审批：任一项目成员提交，项目管理员按申请 ID 审批后生效。
  * <p>
- * 服务端核验项目管理员身份、申请状态与默认 Topic 中的确认消息。
+ * 服务端核验项目管理员身份、所属项目与申请状态。
  * 待审批申请也计入项目 Agent 数量上限，被拒绝的申请释放名额；申请与计数在同一项目行锁内完成。
  */
 @Service
 public class AgentApplicationService {
-    private static final Pattern REVIEW_COMMAND = Pattern.compile(
-        "(?:@" + Pattern.quote(AgentService.DEFAULT_AGENT_NAME)
-            + "\\h+)?/agent-application\\h+(approve|reject)\\h+([1-9][0-9]*)");
-
     private final AgentMapper agents;
     private final ProjectAccessService access;
     private final ProjectMapper projects;
-    private final MessageMapper messages;
     private final int maxAgentsPerProject;
 
     public AgentApplicationService(
         AgentMapper agents,
         ProjectAccessService access,
         ProjectMapper projects,
-        MessageMapper messages,
         @Value("${app.agent.max-per-project:10}") int maxAgentsPerProject) {
         if (maxAgentsPerProject < 1) throw new IllegalArgumentException("max-per-project 必须大于 0");
         this.agents = agents;
         this.access = access;
         this.projects = projects;
-        this.messages = messages;
         this.maxAgentsPerProject = maxAgentsPerProject;
     }
 
@@ -113,8 +104,10 @@ public class AgentApplicationService {
      * 管理员按申请 ID 审批通过；身份、所属项目与申请状态由服务端核验。
      */
     @Transactional
-    public AgentEntity approve(Long actor, Long projectId, Long applicationId, Long triggerMessageId) {
-        requireReview(actor, projectId, applicationId, triggerMessageId, "approve");
+    public AgentEntity approve(Long actor, Long projectId, Long applicationId) {
+        projects.selectByIdForUpdate(projectId);
+        access.requireProjectAdmin(projectId, actor);
+        requirePendingApplication(projectId, applicationId);
         if (agents.activate(applicationId, actor) == 0) {
             throw notPending();
         }
@@ -162,33 +155,14 @@ public class AgentApplicationService {
      * 管理员拒绝申请：被拒绝的申请不能激活，也不再占用数量上限。
      */
     @Transactional
-    public AgentEntity reject(Long actor, Long projectId, Long applicationId, Long triggerMessageId) {
-        requireReview(actor, projectId, applicationId, triggerMessageId, "reject");
+    public AgentEntity reject(Long actor, Long projectId, Long applicationId) {
+        projects.selectByIdForUpdate(projectId);
+        access.requireProjectAdmin(projectId, actor);
+        requirePendingApplication(projectId, applicationId);
         if (agents.reject(applicationId, actor) == 0) {
             throw notPending();
         }
         return agents.selectById(applicationId);
-    }
-
-    public static boolean isReviewCommand(String text) {
-        return REVIEW_COMMAND.matcher(text.strip()).matches();
-    }
-
-    private void requireReview(
-        Long actor, Long projectId, Long applicationId, Long triggerMessageId, String action) {
-        projects.selectByIdForUpdate(projectId);
-        access.requireProjectAdmin(projectId, actor);
-        requirePendingApplication(projectId, applicationId);
-        String text = triggerMessageId == null ? null
-            : messages.selectDefaultTopicUserText(projectId, triggerMessageId, actor);
-        if (text != null) {
-            var command = REVIEW_COMMAND.matcher(text.strip());
-            if (command.matches() && action.equals(command.group(1)) && applicationId.toString().equals(command.group(2))) {
-                return;
-            }
-        }
-        throw new ApiException(
-            HttpStatus.FORBIDDEN, "AGENT_APPLICATION_CONFIRMATION_REQUIRED", "请在默认 Topic 确认这条 Agent 申请");
     }
 
     private void requirePendingApplication(Long projectId, Long applicationId) {
