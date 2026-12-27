@@ -35,6 +35,8 @@ import java.util.List;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -43,7 +45,7 @@ class GitHubInstallationMysqlIntegrationTest {
     @TempDir Path root;
 
     @Test
-    void installsAndListsRepositoriesWithinTheAuthorizedProject() throws Exception {
+    void installsImportsAndSyncsRepositoriesWithinTheAuthorizedProject() throws Exception {
         try (var db = new IsolatedMysql(UserMapper.class, ProjectMapper.class, ProjectMemberMapper.class,
             GitHubInstallationMapper.class, GitHubInstallationStateMapper.class, ProjectRepositoryMapper.class)) {
             var projects = db.mapper(ProjectMapper.class);
@@ -70,7 +72,7 @@ class GitHubInstallationMysqlIntegrationTest {
                 new TokenService("01234567890123456789012345678901", 15, 30, 30),
                 new ProjectDirectoryService(root.toString(), root.toString()), new WorkspaceOperationLock(sandbox));
             var mvc = MockMvcBuilders.standaloneSetup(
-                    new GitHubRepositoryController(service, mock(GitHubItemService.class), "https://web.example.test"))
+                    new GitHubRepositoryController(service, new GitHubItemService(service), "https://web.example.test"))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .addFilters(new RequestIdFilter())
@@ -112,9 +114,78 @@ class GitHubInstallationMysqlIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
             mvc.perform(post(installations + "/{id}/sync", secondProject, localId)).andExpect(status().isNotFound());
             mvc.perform(post(installations + "/{id}/sync", firstProject, localId)).andExpect(status().isOk());
+
+            long installationId = Long.parseLong(localId);
+            var compiler = new GitHubAppClient.Repository(
+                34L, "owner/compiler", "main", "https://github.com/owner/compiler", true);
+            var editor = new GitHubAppClient.Repository(
+                35L, "owner/editor", "develop", "https://github.com/owner/editor", false);
+            when(app.repositories(12L)).thenReturn(List.of(editor, compiler));
+            var imported = service.importRepository(admin, firstProject, installationId, 34L);
+            var other = service.importRepository(admin, firstProject, installationId, 35L);
+            assertThat(imported.getFullName()).isEqualTo("owner/compiler");
+            assertThat(imported.getDefaultBranch()).isEqualTo("main");
+            assertThat(imported.getProjectId()).isEqualTo(firstProject);
+            assertThat(service.importRepository(admin, firstProject, installationId, 34L).getId())
+                .isEqualTo(imported.getId());
+            assertThat(service.listProjectRepositories(member, firstProject))
+                .extracting("id").containsExactlyInAnyOrder(imported.getId(), other.getId());
+            assertThat(service.catalog(member, firstProject).items())
+                .extracting(GitHubRepositoryService.CatalogRepository::providerRepositoryId)
+                .containsExactly(34L, 35L);
+
+            when(app.installationToken(12L, 34L)).thenReturn("compiler-1", "compiler-2", "compiler-3", "compiler-4");
+            when(app.installationToken(12L, 35L)).thenReturn("editor-1", "editor-2", "editor-3");
+            assertThat(service.repositoryTokenByProviderId(member, firstProject, 34L)).isEqualTo("compiler-1");
+            assertThat(service.repositoryToken(member, firstProject, "owner/compiler"))
+                .isEqualTo(new GitHubRepositoryService.RepositoryToken("compiler-2", 34L));
+            assertThat(service.repositoryToken(member, firstProject, "owner/editor"))
+                .isEqualTo(new GitHubRepositoryService.RepositoryToken("editor-1", 35L));
+            assertThat(service.repositoryTokenByProviderId(member, firstProject, 35L)).isEqualTo("editor-2");
+            notImported(() -> service.repositoryToken(admin, secondProject, "owner/compiler"));
+            notImported(() -> service.repositoryTokenByProviderId(admin, secondProject, 34L));
+
+            when(app.repositories(12L)).thenReturn(List.of(editor, new GitHubAppClient.Repository(
+                34L, "owner/renamed", "release", "https://github.com/owner/renamed", true)));
+            service.sync(admin, firstProject, installationId);
+            assertThat(service.repositoryToken(member, firstProject, "owner/renamed"))
+                .isEqualTo(new GitHubRepositoryService.RepositoryToken("compiler-3", 34L));
+            notImported(() -> service.repositoryToken(member, firstProject, "owner/compiler"));
+            assertThat(service.repositoryTokenByProviderId(member, firstProject, 34L)).isEqualTo("compiler-4");
+            assertThat(service.listProjectRepositories(member, firstProject))
+                .filteredOn(r -> r.getProviderRepositoryId() == 34L).singleElement().satisfies(r -> {
+                    assertThat(r.getId()).isEqualTo(imported.getId());
+                    assertThat(r.getFullName()).isEqualTo("owner/renamed");
+                    assertThat(r.getDefaultBranch()).isEqualTo("release");
+                    assertThat(r.getHtmlUrl()).isEqualTo("https://github.com/owner/renamed");
+                });
+
+            when(app.repositories(12L)).thenReturn(List.of(editor));
+            service.sync(admin, firstProject, installationId);
+            assertThat(service.catalog(member, firstProject).items())
+                .extracting(GitHubRepositoryService.CatalogRepository::fullName).containsExactly("owner/editor");
+            assertThat(service.listProjectRepositories(member, firstProject))
+                .extracting("id").containsExactly(other.getId());
+            notImported(() -> service.repositoryToken(member, firstProject, "owner/renamed"));
+            notImported(() -> service.repositoryTokenByProviderId(member, firstProject, 34L));
+            assertThat(service.repositoryTokenByProviderId(member, firstProject, 35L)).isEqualTo("editor-3");
+
+            when(app.installation(12L)).thenReturn(new GitHubAppClient.Installation(12L, "owner", "Organization", true));
+            service.sync(admin, firstProject, installationId);
+            assertThatThrownBy(() -> service.repositoryToken(member, firstProject, "owner/editor"))
+                .isInstanceOfSatisfying(qg.qgent.common.web.ApiException.class,
+                    error -> assertThat(error.code()).isEqualTo("INSTALLATION_SUSPENDED"));
+            assertThatThrownBy(() -> service.repositoryTokenByProviderId(member, firstProject, 35L))
+                .isInstanceOfSatisfying(qg.qgent.common.web.ApiException.class,
+                    error -> assertThat(error.code()).isEqualTo("INSTALLATION_SUSPENDED"));
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    private void notImported(org.assertj.core.api.ThrowableAssert.ThrowingCallable lookup) {
+        assertThatThrownBy(lookup).isInstanceOfSatisfying(qg.qgent.common.web.ApiException.class,
+            error -> assertThat(error.code()).isEqualTo("REPOSITORY_NOT_IMPORTED"));
     }
 
     private Long createUser(UserMapper users, String name) {

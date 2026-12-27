@@ -1,5 +1,6 @@
 package qg.qgent.agent.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -86,11 +87,18 @@ public class AgentApplicationService {
     }
 
     /**
-     * 项目内已启用的 Agent，供群设置邀请成员使用。
+     * 默认仅列出已启用的 Agent；管理员可同时查看已停用的 Agent。
      */
-    public List<AgentEntity> enabledAgents(Long actor, Long projectId) {
-        access.requireProjectMember(projectId, actor);
-        return agents.selectActiveByProject(projectId);
+    public List<AgentEntity> listAgents(Long actor, Long projectId, boolean includeDisabled) {
+        String role = access.requireProjectMember(projectId, actor);
+        List<String> statuses = includeDisabled && "PROJECT_ADMIN".equals(role)
+            ? List.of(AgentEntity.STATUS_ACTIVE, AgentEntity.STATUS_DISABLED)
+            : List.of(AgentEntity.STATUS_ACTIVE);
+        return agents.selectList(Wrappers.<AgentEntity>lambdaQuery()
+            .eq(AgentEntity::getProjectId, projectId)
+            .in(AgentEntity::getStatus, statuses)
+            .orderByDesc(AgentEntity::getDefaultAgent)
+            .orderByAsc(AgentEntity::getName));
     }
 
     /**

@@ -23,9 +23,6 @@ class AgentMapperTest {
             insertAgent(mapper, 2L, "其他项目助手", true, AgentEntity.STATUS_ACTIVE, null);
 
             assertThat(mapper.selectDefaultAgent(1L).getId()).isEqualTo(defaultAgent.getId());
-            assertThat(mapper.selectActiveByProject(1L))
-                .extracting(AgentEntity::getId)
-                .containsExactly(defaultAgent.getId(), activeCustom.getId());
             assertThat(mapper.selectPendingByProject(1L))
                 .extracting(AgentEntity::getId)
                 .containsExactly(pendingToApprove.getId(), pendingToReject.getId());
@@ -48,9 +45,8 @@ class AgentMapperTest {
             // 停用与重新启用按当前状态原子推进。
             assertThat(mapper.disable(activeCustom.getId())).isEqualTo(1);
             assertThat(mapper.disable(activeCustom.getId())).isZero();
-            assertThat(mapper.selectActiveByProject(1L))
-                .extracting(AgentEntity::getId)
-                .containsExactly(defaultAgent.getId(), pendingToApprove.getId());
+            assertThat(mapper.selectById(activeCustom.getId()).getStatus())
+                .isEqualTo(AgentEntity.STATUS_DISABLED);
             assertThat(mapper.enable(activeCustom.getId())).isEqualTo(1);
             assertThat(mapper.enable(activeCustom.getId())).isZero();
             assertThat(mapper.selectById(activeCustom.getId()).getStatus())

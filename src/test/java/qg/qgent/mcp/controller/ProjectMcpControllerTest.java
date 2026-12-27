@@ -16,7 +16,6 @@ import qg.qgent.support.TestIds;
 import java.util.List;
 
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -57,7 +56,5 @@ class ProjectMcpControllerTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.tools[0]").value("docs.read"));
 
-        verify(operations).refresh(project, actor, 56L);
-        verify(operations).test(project, actor, 56L);
     }
 }

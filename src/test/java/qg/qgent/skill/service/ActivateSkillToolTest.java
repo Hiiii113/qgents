@@ -1,4 +1,4 @@
-package qg.qgent.skill.tool;
+package qg.qgent.skill.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -19,7 +19,7 @@ import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
-import qg.qgent.skill.service.SkillService;
+import qg.qgent.skill.tool.ActivateSkillTool;
 import qg.qgent.support.TestIds;
 import qg.qgent.user.mapper.UserMapper;
 
@@ -28,7 +28,7 @@ class ActivateSkillToolTest {
     private final SkillMapper mapper = mock(SkillMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
     private final SkillService skills =
-            new SkillService(mapper, access, mock(UserMapper.class), mock(EventService.class));
+            new SkillService(mapper, access, new SkillViews(mock(UserMapper.class)), mock(EventService.class));
     private final Long actor = TestIds.next();
     private final Long projectId = TestIds.next();
     private final ActivateSkillTool tool = new ActivateSkillTool(skills, actor, projectId);

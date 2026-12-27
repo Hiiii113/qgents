@@ -661,7 +661,7 @@ class ToolOutputBoundaryFlowTest {
             when(mcp.forRun(any(), any(), any())).thenReturn(List.of(mcpProbe));
 
             this.chatService =
-                new AgentChatService(
+                qg.qgent.harness.runtime.AgentChatFixtures.create(
                     new GitHubCapability(mock(SandboxCommands.class), mock(GitHubRepositoryService.class)),
                     mock(SandboxCommands.class),
                     workspaceService,

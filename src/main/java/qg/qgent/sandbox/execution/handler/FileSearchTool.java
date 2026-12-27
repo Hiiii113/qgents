@@ -64,42 +64,16 @@ public class FileSearchTool {
             return ToolOutput.ok("No files found.");
         }
         GlobFilter filter = new GlobFilter(glob);
-        List<String> matches = new ArrayList<>();
+        List<String> matches;
         try {
-            Files.walkFileTree(
-                target,
-                new SimpleFileVisitor<>() {
-                    @Override
-                    public FileVisitResult preVisitDirectory(
-                        Path dir, BasicFileAttributes attributes) {
-                        checkInterrupted();
-                        if (attributes.isSymbolicLink()) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        if (!dir.equals(target) && ignoredDirectory(dir)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        return FileVisitResult.CONTINUE;
-                    }
-
-                    @Override
-                    public FileVisitResult visitFile(
-                        Path file, BasicFileAttributes attributes) {
-                        checkInterrupted();
-                        if (attributes.isSymbolicLink() || !attributes.isRegularFile()) {
-                            return FileVisitResult.CONTINUE;
-                        }
-                        if (filter.matches(root.relativize(file), target.relativize(file))) {
-                            matches.add(relative(root, file));
-                        }
-                        return FileVisitResult.CONTINUE;
-                    }
-                });
+            matches = candidateFiles(root, target).stream()
+                .filter(file -> filter.matches(root.relativize(file), target.relativize(file)))
+                .map(file -> relative(root, file))
+                .toList();
         } catch (IOException exception) {
             throw new IllegalStateException(
                 "File discovery failed: " + exception.getMessage(), exception);
         }
-        matches.sort(Comparator.naturalOrder());
         boolean truncated = matches.size() > limit;
         List<String> selected = matches.subList(0, Math.min(limit, matches.size()));
         if (selected.isEmpty()) {
@@ -142,7 +116,10 @@ public class FileSearchTool {
         GlobFilter fileFilter = glob == null || glob.isBlank() ? null : new GlobFilter(glob);
         List<Path> candidates;
         try {
-            candidates = candidateFiles(root, target, fileFilter);
+            candidates = candidateFiles(root, target).stream()
+                .filter(file -> fileFilter == null || fileFilter.matches(
+                    root.relativize(file), target.equals(file) ? null : target.relativize(file), file.getFileName()))
+                .toList();
         } catch (IOException exception) {
             throw new IllegalStateException(
                 "Code search failed: " + exception.getMessage(), exception);
@@ -231,15 +208,9 @@ public class FileSearchTool {
         return ToolOutput.ok(result.toString());
     }
 
-    private List<Path> candidateFiles(
-        Path workspace, Path target, GlobFilter filter) throws IOException {
+    private List<Path> candidateFiles(Path workspace, Path target) throws IOException {
         if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
-            return filter == null
-                    || filter.matches(
-                        workspace.relativize(target),
-                        target.getFileName())
-                ? List.of(target)
-                : List.of();
+            return List.of(target);
         }
         List<Path> candidates = new ArrayList<>();
         Files.walkFileTree(
@@ -265,13 +236,7 @@ public class FileSearchTool {
                     if (attributes.isSymbolicLink() || !attributes.isRegularFile()) {
                         return FileVisitResult.CONTINUE;
                     }
-                    if (filter == null
-                        || filter.matches(
-                            workspace.relativize(file),
-                            target.relativize(file),
-                            file.getFileName())) {
-                        candidates.add(file);
-                    }
+                    candidates.add(file);
                     return FileVisitResult.CONTINUE;
                 }
             });

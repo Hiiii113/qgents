@@ -2,7 +2,6 @@ package qg.qgent.mcp.tool;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -40,6 +39,7 @@ public class McpToolCallbacks {
     private final McpOperations operations;
     private final ObjectMapper json;
     private final MeterRegistry registry;
+    private final McpResultRenderer renderer;
 
     public McpToolCallbacks(McpOperations operations, ObjectMapper json) {
         this(operations, json, new SimpleMeterRegistry());
@@ -50,6 +50,7 @@ public class McpToolCallbacks {
         this.operations = operations;
         this.json = json;
         this.registry = registry;
+        this.renderer = new McpResultRenderer(json);
     }
 
     public List<ToolCallback> forRun(Long projectId, Long agentId, Long actor) {
@@ -117,9 +118,9 @@ public class McpToolCallbacks {
             long startNanos = System.nanoTime();
             try {
                 var result = operations.call(run, server.id(), version, tool.name(), arguments);
+                String payload = renderer.render(result);
                 boolean isError = Boolean.TRUE.equals(result.isError());
                 recordMcpCall(isError ? "tool_error" : "ok", System.nanoTime() - startNanos);
-                String payload = renderResult(result);
                 if (isError) {
                     return payload.isBlank()
                         ? ToolOutput.error("MCP_TOOL_ERROR", "MCP tool reported an error")
@@ -170,99 +171,6 @@ public class McpToolCallbacks {
             }
             return call.apply(arguments);
         });
-    }
-
-    private String renderResult(McpSchema.CallToolResult result) {
-        String contentText = renderContent(result.content());
-        Object structured = result.structuredContent();
-        String structuredText = renderStructured(structured);
-        if (contentText.isEmpty()) return structuredText;
-        if (structuredText.isEmpty()) return contentText;
-        if (sameJson(contentText, structured)) return contentText;
-        return contentText + "\n\n" + structuredText;
-    }
-
-    private String renderContent(List<McpSchema.Content> blocks) {
-        if (blocks == null || blocks.isEmpty()) return "";
-        List<String> parts = new ArrayList<>(blocks.size());
-        for (McpSchema.Content block : blocks) {
-            if (block == null) continue;
-            String rendered = renderBlock(block);
-            if (!rendered.isEmpty()) parts.add(rendered);
-        }
-        return String.join("\n\n", parts);
-    }
-
-    private String renderBlock(McpSchema.Content block) {
-        if (block instanceof McpSchema.TextContent text) {
-            return text.text() == null ? "" : text.text();
-        }
-        if (block instanceof McpSchema.EmbeddedResource embedded) {
-            return renderResource(embedded.resource());
-        }
-        if (block instanceof McpSchema.ResourceLink link) {
-            return renderResourceLink(link);
-        }
-        if (block instanceof McpSchema.ImageContent image) {
-            return renderBinary("Image", image.mimeType(), image.data());
-        }
-        if (block instanceof McpSchema.AudioContent audio) {
-            return renderBinary("Audio", audio.mimeType(), audio.data());
-        }
-        return encode(block);
-    }
-
-    private String renderResource(McpSchema.ResourceContents resource) {
-        if (resource instanceof McpSchema.TextResourceContents text) {
-            String body = text.text() == null ? "" : text.text();
-            if (text.uri() == null || text.uri().isBlank()) return body;
-            return "[Resource: " + text.uri() + "]\n" + body;
-        }
-        if (resource instanceof McpSchema.BlobResourceContents blob) {
-            StringBuilder out = new StringBuilder("[Binary resource");
-            if (blob.uri() != null && !blob.uri().isBlank()) out.append(": ").append(blob.uri());
-            if (blob.mimeType() != null && !blob.mimeType().isBlank()) out.append(", ").append(blob.mimeType());
-            if (blob.blob() != null) out.append(", ").append(blob.blob().length()).append(" base64 chars");
-            return out.append(']').toString();
-        }
-        return resource == null ? "" : encode(resource);
-    }
-
-    private String renderResourceLink(McpSchema.ResourceLink link) {
-        StringBuilder out = new StringBuilder("[Resource link");
-        String label = link.title() != null && !link.title().isBlank() ? link.title() : link.name();
-        if (label != null && !label.isBlank()) out.append(": ").append(label);
-        out.append(']');
-        if (link.uri() != null && !link.uri().isBlank()) out.append(' ').append(link.uri());
-        if (link.mimeType() != null && !link.mimeType().isBlank()) out.append(" (").append(link.mimeType()).append(')');
-        if (link.description() != null && !link.description().isBlank()) out.append(" - ").append(link.description());
-        return out.toString();
-    }
-
-    private String renderBinary(String kind, String mimeType, String data) {
-        StringBuilder out = new StringBuilder("[").append(kind);
-        if (mimeType != null && !mimeType.isBlank()) out.append(": ").append(mimeType);
-        if (data != null) out.append(", ").append(data.length()).append(" base64 chars");
-        return out.append(']').toString();
-    }
-
-    private String renderStructured(Object structured) {
-        if (structured == null) return "";
-        if (structured instanceof String text) return text;
-        return encode(structured);
-    }
-
-    private boolean sameJson(String contentText, Object structured) {
-        if (structured instanceof String text) return contentText.equals(text);
-        String trimmed = contentText.trim();
-        if (trimmed.isEmpty() || (trimmed.charAt(0) != '{' && trimmed.charAt(0) != '[')) return false;
-        try {
-            JsonNode left = json.readTree(trimmed);
-            JsonNode right = json.valueToTree(structured);
-            return left.equals(right);
-        } catch (JsonProcessingException | IllegalArgumentException e) {
-            return false;
-        }
     }
 
     private String toolName(McpServer server, String name) {

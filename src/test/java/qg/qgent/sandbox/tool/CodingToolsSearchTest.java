@@ -93,6 +93,24 @@ class CodingToolsSearchTest {
     }
 
     @Test
+    void findAndGrepKeepTheirDistinctGlobScopesAndDoNotCreateMissingDirectories() throws Exception {
+        write("src/nested/Main.java", "needle\n");
+        assertThat(tools.findFiles("*.java", "src", null).text()).isEqualTo("No files found.");
+        assertThat(tools.grepSearch("needle", true, "src", "*.java", false, "files", null).text())
+            .isEqualTo("src/nested/Main.java");
+        assertThat(tools.findFiles("*.java", "src/nested/Main.java", null).text())
+            .isEqualTo("No files found.");
+        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "*.java", false, "files", null).text())
+            .isEqualTo("src/nested/Main.java");
+        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "{,*.txt}", false, "files", null).text())
+            .isEqualTo("No matches found.");
+        assertThat(tools.findFiles("**/*", "missing/nested", null).text()).isEqualTo("No files found.");
+        assertThat(tools.grepSearch("needle", true, "missing/nested", null, false, null, null).text())
+            .isEqualTo("No matches found.");
+        assertThat(workspace.resolve("missing")).doesNotExist();
+    }
+
+    @Test
     void findFilesDefaultsTo200AndSupportsLimitUpTo1000() throws Exception {
         for (int index = 0; index < 250; index++) {
             write(String.format("many/f%03d.txt", index), "content\n");

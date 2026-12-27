@@ -198,15 +198,19 @@ class AgentRunServiceTest {
     void completedRootRejectsLateCancellationAndPreservesMetricsAndFailureCode() {
         AgentRunEntity run = root(messageId);
         run.setFailureCode(FailureCode.UPSTREAM_RATE_LIMITED);
-        run.setPromptTokens(100L);
+        addMetrics(run);
         service.finishRoot(run, RunStatus.FAILED, "限流", 2);
         assertThat(service.cancel(actor, projectId, topicId, messageId)).isZero();
         AgentRunEntity finished = service.findById(run.getId());
         assertThat(finished.getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(finished.getFailureCode()).isEqualTo(FailureCode.UPSTREAM_RATE_LIMITED);
-        assertThat(finished.getPromptTokens()).isEqualTo(100L);
-        assertThat(finished.getRounds()).isEqualTo(2);
-        assertThat(finished.getFinishedAt()).isNotNull();
+        assertThat(finished.getResult()).isEqualTo("限流");
+        assertCompletion(finished);
+        run.setPromptTokens(999L);
+        run.setModelName("late-model");
+        run.setFailureCode(FailureCode.AGENT_FAILURE);
+        service.finishRoot(run, RunStatus.SUCCEEDED, "迟到的成功", 9);
+        assertThat(service.findById(run.getId())).usingRecursiveComparison().isEqualTo(finished);
     }
 
     @Test
@@ -214,11 +218,39 @@ class AgentRunServiceTest {
         AgentRunEntity run = root(messageId);
         var sink = streams.sink(run);
         sink.toolStarted("pending", "read_file", "{}");
+        addMetrics(run);
+        run.setFailureCode(FailureCode.UPSTREAM_TIMEOUT);
         service.cancelRoot(run.getId());
         service.finishRoot(run, RunStatus.SUCCEEDED, "完成", 2);
         assertThat(status(run)).isEqualTo(RunStatus.CANCELLED);
-        assertThat(service.findById(run.getId()).getResult()).isEqualTo("Agent 运行已取消");
+        var finished = service.findById(run.getId());
+        assertThat(finished.getResult()).isEqualTo("Agent 运行已取消");
+        assertThat(finished.getFailureCode()).isNull();
+        assertCompletion(finished);
+        run.setPromptTokens(999L);
+        service.finishRoot(run, RunStatus.FAILED, "迟到的失败", 9);
+        assertThat(service.findById(run.getId())).usingRecursiveComparison().isEqualTo(finished);
         sink.finished();
+    }
+
+    private void addMetrics(AgentRunEntity run) {
+        run.addMetrics(new qg.qgent.harness.runtime.AgentLoop.Metrics(
+            100L, 20L, 30L, 4L, 50L, 60L, 70L, 8, 1), "test-model");
+    }
+
+    private void assertCompletion(AgentRunEntity run) {
+        assertThat(run.getPromptTokens()).isEqualTo(100L);
+        assertThat(run.getCompletionTokens()).isEqualTo(20L);
+        assertThat(run.getCachedTokens()).isEqualTo(30L);
+        assertThat(run.getReasoningTokens()).isEqualTo(4L);
+        assertThat(run.getTtftMs()).isEqualTo(50L);
+        assertThat(run.getModelTimeMs()).isEqualTo(60L);
+        assertThat(run.getToolTimeMs()).isEqualTo(70L);
+        assertThat(run.getToolCalls()).isEqualTo(8);
+        assertThat(run.getFailedToolCalls()).isEqualTo(1);
+        assertThat(run.getModelName()).isEqualTo("test-model");
+        assertThat(run.getRounds()).isEqualTo(2);
+        assertThat(run.getFinishedAt()).isNotNull();
     }
 
     @Test
