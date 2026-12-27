@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,7 +45,10 @@ class LocalAttachmentStorageTest {
 
         assertThat(storage.objectSize(objectKey)).isEmpty();
 
-        storage.storeBytes(objectKey, new ByteArrayInputStream(payload), payload.length, 1024, Runnable::run);
+        try (var staged = storage.stageBytes(objectKey, new ByteArrayInputStream(payload), payload.length, 1024)) {
+            assertThat(storage.objectSize(objectKey)).isEmpty();
+            staged.promote();
+        }
 
         assertThat(storage.objectSize(objectKey)).hasValue(payload.length);
         AttachmentContent content = storage.loadContent(objectKey, "notes.txt", "text/plain");
@@ -59,8 +63,8 @@ class LocalAttachmentStorageTest {
     void rejectsPathTraversalObjectKey() {
         LocalAttachmentStorage storage = storage();
         assertThatThrownBy(() ->
-                        storage.storeBytes(
-                                "../evil.txt", new ByteArrayInputStream(new byte[0]), 0, 1024, Runnable::run))
+                        storage.stageBytes(
+                                "../evil.txt", new ByteArrayInputStream(new byte[0]), 0, 1024))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> storage.loadContent("../../etc/passwd", null, null))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -71,7 +75,9 @@ class LocalAttachmentStorageTest {
         LocalAttachmentStorage storage = storage();
         String key = "projects/" + TestIds.next() + "/attachments/" + TestIds.next();
         byte[] payload = "0123456789".getBytes(StandardCharsets.UTF_8);
-        storage.storeBytes(key, new ByteArrayInputStream(payload), payload.length, 1024, Runnable::run);
+        try (var staged = storage.stageBytes(key, new ByteArrayInputStream(payload), payload.length, 1024)) {
+            staged.promote();
+        }
         try (var stream = storage.loadRange(key, 6, 8)) {
             assertThat(stream.read()).isEqualTo('6');
             assertThat(stream.readAllBytes()).isEqualTo("78".getBytes(StandardCharsets.UTF_8));
@@ -87,11 +93,11 @@ class LocalAttachmentStorageTest {
         LocalAttachmentStorage storage = storage();
         String key = "projects/" + TestIds.next() + "/attachments/" + TestIds.next();
         assertThatThrownBy(
-                        () -> storage.storeBytes(key, new ByteArrayInputStream(new byte[5]), 6, 10, Runnable::run))
+                        () -> storage.stageBytes(key, new ByteArrayInputStream(new byte[5]), 6, 10))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         assertThatThrownBy(() ->
-                        storage.storeBytes(key, new ByteArrayInputStream(new byte[11]), 11, 10, Runnable::run))
+                        storage.stageBytes(key, new ByteArrayInputStream(new byte[11]), 11, 10))
                 .isInstanceOf(qg.qgent.common.web.ApiException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         java.io.InputStream broken =
@@ -101,11 +107,30 @@ class LocalAttachmentStorageTest {
                         throw new java.io.IOException("interrupted");
                     }
                 };
-        assertThatThrownBy(() -> storage.storeBytes(key, broken, 6, 10, Runnable::run))
+        assertThatThrownBy(() -> storage.stageBytes(key, broken, 6, 10))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(storage.objectSize(key)).isEmpty();
         try (var files = java.nio.file.Files.walk(root)) {
             assertThat(files.filter(java.nio.file.Files::isRegularFile).toList()).isEmpty();
+        }
+    }
+
+    @Test
+    void closingUnpromotedUploadPreservesExistingBytesAndDeletesTemporaryFile() throws Exception {
+        LocalAttachmentStorage storage = storage();
+        String key = "projects/" + TestIds.next() + "/attachments/" + TestIds.next();
+        byte[] original = "first".getBytes(StandardCharsets.UTF_8);
+        try (var staged = storage.stageBytes(key, new ByteArrayInputStream(original), original.length, 1024)) {
+            staged.promote();
+        }
+
+        try (var staged = storage.stageBytes(key, new ByteArrayInputStream(new byte[5]), 5, 1024)) {
+            assertThat(Files.readAllBytes(root.resolve(key))).isEqualTo(original);
+        }
+
+        assertThat(Files.readAllBytes(root.resolve(key))).isEqualTo(original);
+        try (var files = Files.walk(root)) {
+            assertThat(files.filter(Files::isRegularFile).toList()).containsExactly(root.resolve(key));
         }
     }
 }

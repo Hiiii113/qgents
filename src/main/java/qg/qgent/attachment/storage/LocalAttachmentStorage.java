@@ -23,7 +23,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.OptionalLong;
-import java.util.function.Consumer;
 
 /**
  * 未启用 OSS 时，将附件存入本地磁盘。
@@ -61,10 +60,11 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
     }
 
     @Override
-    public void storeBytes(
-        String objectKey, InputStream bytes, long expectedSize, long maxSize, Consumer<Runnable> promote) {
+    public StagedUpload stageBytes(
+        String objectKey, InputStream bytes, long expectedSize, long maxSize) {
         Path target = resolve(objectKey);
         Path temporary = null;
+        boolean staged = false;
         try {
             Files.createDirectories(target.getParent());
             temporary = Files.createTempFile(target.getParent(), ".upload-", ".tmp");
@@ -88,27 +88,37 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
                         HttpStatus.CONFLICT, "ATTACHMENT_SIZE_MISMATCH", "实际文件大小与申请上传时不一致");
                 }
             }
-            Path staged = temporary;
-            promote.accept(() -> promote(staged, target));
+            staged = true;
+            return new LocalStagedUpload(temporary, target);
         } catch (IOException e) {
             throw new IllegalStateException("Unable to store attachment locally: " + objectKey, e);
         } finally {
-            // 清理失败不能覆盖真正的失败原因：残留的 .upload-*.tmp 不在读取路径上。
-            if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException e) {
-                    log.warn("Unable to delete staged attachment {}", temporary, e);
-                }
-            }
+            if (!staged && temporary != null) deleteTemporary(temporary);
         }
     }
 
-    private void promote(Path staged, Path target) {
+    private record LocalStagedUpload(Path temporary, Path target) implements StagedUpload {
+        @Override
+        public void promote() {
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to promote staged attachment: " + target, e);
+            }
+        }
+
+        @Override
+        public void close() {
+            deleteTemporary(temporary);
+        }
+    }
+
+    private static void deleteTemporary(Path temporary) {
+        // 清理失败不能覆盖真正的失败原因：残留的 .upload-*.tmp 不在读取路径上。
         try {
-            Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.deleteIfExists(temporary);
         } catch (IOException e) {
-            throw new IllegalStateException("Unable to promote staged attachment: " + target, e);
+            log.warn("Unable to delete staged attachment {}", temporary, e);
         }
     }
 
