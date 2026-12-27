@@ -38,6 +38,10 @@ public interface ModelClient {
         return AiModelProperties.DEFAULT_MAX_TOKENS;
     }
 
+    default ModelStream.RetryPolicy retryPolicy() {
+        return ModelStream.RetryPolicy.DEFAULT;
+    }
+
     record Request(List<ModelMessage> messages, List<ToolDefinition> tools) {
         public Request {
             messages = List.copyOf(messages);

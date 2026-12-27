@@ -634,7 +634,7 @@ class OpenAiModelClientTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @Timeout(15)
-    void retriesConnectionResetOnlyBeforeText(boolean sentText) throws Exception {
+    void retriesConnectionResetBeforeAndAfterPartialText(boolean sentText) throws Exception {
         try (ServerSocket peer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
              var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             peer.setSoTimeout(5_000);
@@ -656,23 +656,72 @@ class OpenAiModelClientTest {
                     }
                     socket.setSoLinger(true, 0);
                 }
+                try (Socket retry = peer.accept()) {
+                    retry.setSoTimeout(5_000);
+                    readRequest(retry.getInputStream());
+                    writeRawStream(retry, "data: " + chunk(Map.of("content", "恢复")) + "\n\n"
+                        + "data: " + finish("stop") + "\n\ndata: [DONE]\n\n");
+                }
+                assertThat(result.get(2, TimeUnit.SECONDS).message().text()).isEqualTo("恢复");
                 if (sentText) {
-                    assertStreamFailure(result, FailureCode.UPSTREAM_SERVER_ERROR);
-                    assertThat(deltas).containsExactly("部分正文");
+                    assertThat(deltas).containsExactly("部分正文", "恢复");
                 } else {
-                    try (Socket retry = peer.accept()) {
-                        retry.setSoTimeout(5_000);
-                        readRequest(retry.getInputStream());
-                        writeRawStream(retry, "data: " + chunk(Map.of("content", "恢复")) + "\n\n"
-                            + "data: " + finish("stop") + "\n\ndata: [DONE]\n\n");
-                    }
-                    assertThat(result.get(2, TimeUnit.SECONDS).message().text()).isEqualTo("恢复");
                     assertThat(deltas).containsExactly("恢复");
                 }
             } finally {
                 local.destroy();
             }
         }
+    }
+
+    @Test
+    @Timeout(10)
+    void retriesHttp200MidReplyStreamErrorUpToConfiguredMaxRetries() {
+        AtomicInteger attempts = new AtomicInteger();
+        responder = (exchange, body) -> {
+            int attempt = attempts.incrementAndGet();
+            if (attempt <= 5) {
+                sse(
+                    exchange,
+                    chunk(Map.of("content", "半截回复")),
+                    JSON.writeValueAsString(
+                        Map.of(
+                            "error",
+                            Map.of(
+                                "message",
+                                "OpenCode Go: connection lost mid-reply (unexpected EOF)"))));
+                return;
+            }
+            sse(exchange, chunk(Map.of("content", "第6次成功")), finish("stop"));
+        };
+
+        var reply = client.stream(request("你好"), delta -> {}, () -> false, WAIT);
+
+        assertThat(requests).hasSize(6);
+        assertThat(reply.message().text()).isEqualTo("第6次成功");
+    }
+
+    @Test
+    void classifiesHttp200ContextLengthErrorWithoutRetrying() {
+        responder = (exchange, body) ->
+            sse(
+                exchange,
+                JSON.writeValueAsString(
+                    Map.of(
+                        "error",
+                        Map.of(
+                            "type", "invalid_request_error",
+                            "code", "context_length_exceeded",
+                            "message", "maximum context length exceeded"))));
+
+        assertThatThrownBy(() -> client.stream(request("你好"), delta -> {}, () -> false, WAIT))
+            .isInstanceOfSatisfying(
+                ModelFailureException.class,
+                failure -> {
+                    assertThat(failure.isContextLengthExceeded()).isTrue();
+                    assertThat(failure.code().upstreamRetryable()).isFalse();
+                });
+        assertThat(requests).hasSize(1);
     }
 
     private static void assertStreamFailure(Future<ModelClient.Reply> result, FailureCode expected) {
@@ -718,7 +767,8 @@ class OpenAiModelClientTest {
             "test-model",
             0.2,
             4096,
-            AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+            AiModelProperties.DEFAULT_CONTEXT_WINDOW,
+            new ModelStream.RetryPolicy(5, Duration.ofMillis(50), Duration.ofMillis(200)));
     }
 
     private static ModelClient.Request request(String text) {

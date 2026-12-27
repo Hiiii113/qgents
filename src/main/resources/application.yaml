@@ -77,6 +77,8 @@ app:
     max-rounds: ${APP_AGENT_MAX_ROUNDS:100}
     # 单轮模型调用的总时限，包含等待首段和消费完整流的时间。
     model-call-timeout: ${APP_AGENT_MODEL_CALL_TIMEOUT:5m}
+    # 单轮模型调用遇到限流、5xx 或流中断线时的最大重试次数（指数退避）。
+    model-max-retries: ${APP_AGENT_MODEL_MAX_RETRIES:5}
     # 同一步中已声明可并行工具的最大在途数；1 表示串行执行。
     max-parallel-tool-calls: ${APP_AGENT_MAX_PARALLEL_TOOL_CALLS:4}
     # 每个根运行同时活跃的子 Agent 数量上限。

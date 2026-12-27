@@ -51,6 +51,8 @@ class AgentLoopTest {
     void stubDefaultContextWindow() {
         when(model.contextWindow())
                 .thenReturn(qg.qgent.harness.model.AiModelProperties.DEFAULT_CONTEXT_WINDOW);
+        when(model.retryPolicy())
+                .thenReturn(new ModelStream.RetryPolicy(5, Duration.ofMillis(10), Duration.ofMillis(40)));
     }
 
     private AgentLoop loop(int rounds) {
@@ -2048,6 +2050,9 @@ class AgentLoopTest {
         when(model.streamAttempt(any(), any(), any()))
                 .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
                 .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
+                .thenThrow(upstreamFailure(FailureCode.UPSTREAM_RATE_LIMITED))
                 .thenThrow(upstreamFailure(FailureCode.UPSTREAM_SERVER_ERROR));
 
         AgentLoop.Result result =
@@ -2060,11 +2065,11 @@ class AgentLoopTest {
         assertThat(result.success()).isFalse();
         assertThat(result.text()).isEqualTo("模型服务暂时不可用，请稍后重试");
         assertThat(result.failureCode()).isEqualTo(FailureCode.UPSTREAM_SERVER_ERROR);
-        verify(model, times(3)).streamAttempt(any(), any(), any());
+        verify(model, times(6)).streamAttempt(any(), any(), any());
     }
 
     @Test
-    void doesNotRetryUpstreamFailureAfterTextWasEmitted() {
+    void retriesUpstreamFailureAfterPartialTextWasEmitted() {
         AgentLoop loop = loop(3);
         when(model.streamAttempt(any(), any(), any()))
                 .thenAnswer(invocation -> {
@@ -2073,7 +2078,7 @@ class AgentLoopTest {
                     throw new ModelFailureException(
                             FailureCode.UPSTREAM_SERVER_ERROR, new IllegalStateException("503"));
                 })
-                .thenReturn(reply("不应重试"));
+                .thenReturn(reply("重试成功"));
         RecordingSink sink = new RecordingSink();
 
         AgentLoop.Result result =
@@ -2085,10 +2090,10 @@ class AgentLoopTest {
                         AgentLoop.UpdateSource.NONE,
                         sink);
 
-        assertThat(result.success()).isFalse();
-        assertThat(result.failureCode()).isEqualTo(FailureCode.UPSTREAM_SERVER_ERROR);
-        assertThat(sink.deltas).containsExactly("部分正文");
-        verify(model, times(1)).streamAttempt(any(), any(), any());
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("重试成功");
+        assertThat(result.failureCode()).isNull();
+        verify(model, times(2)).streamAttempt(any(), any(), any());
     }
 
     private static ModelFailureException upstreamFailure(FailureCode code) {

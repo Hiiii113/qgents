@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import qg.qgent.harness.entity.FailureCode;
 
@@ -60,19 +61,27 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     private final double temperature;
     private final long maxTokens;
     private final long contextWindow;
+    private final ModelStream.RetryPolicy retryPolicy;
     // 所有请求共用一条连接池；单次流只包装传输，不能关掉共享实例。
     private final OkHttpClient transport;
     private final OpenAIClientAsync client;
 
     @Autowired
-    public OpenAiModelClient(AiModelProperties properties) {
+    public OpenAiModelClient(
+        AiModelProperties properties,
+        @Value("${app.agent.model-max-retries:5}") int maxRetries) {
         this(
             properties.getApiKey(),
             properties.getBaseUrl(),
             properties.getModel(),
             properties.getTemperature(),
             properties.getMaxTokens(),
-            properties.getContextWindow());
+            properties.getContextWindow(),
+            ModelStream.RetryPolicy.withMaxRetries(maxRetries));
+    }
+
+    public OpenAiModelClient(AiModelProperties properties) {
+        this(properties, ModelStream.RetryPolicy.DEFAULT_MAX_RETRIES);
     }
 
     public OpenAiModelClient(
@@ -82,6 +91,24 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         double temperature,
         long maxTokens,
         long contextWindow) {
+        this(
+            apiKey,
+            baseUrl,
+            model,
+            temperature,
+            maxTokens,
+            contextWindow,
+            ModelStream.RetryPolicy.DEFAULT);
+    }
+
+    OpenAiModelClient(
+        String apiKey,
+        String baseUrl,
+        String model,
+        double temperature,
+        long maxTokens,
+        long contextWindow,
+        ModelStream.RetryPolicy retryPolicy) {
         if (maxTokens < 1) throw new IllegalArgumentException("max-tokens 必须大于 0");
         if (contextWindow < 1) throw new IllegalArgumentException("context-window 必须大于 0");
         this.baseUrl = baseUrl;
@@ -89,6 +116,7 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
         this.temperature = temperature;
         this.maxTokens = maxTokens;
         this.contextWindow = contextWindow;
+        this.retryPolicy = retryPolicy == null ? ModelStream.RetryPolicy.DEFAULT : retryPolicy;
         this.transport = OkHttpClient.builder().build();
         this.client =
             new OpenAIClientAsyncImpl(
@@ -135,6 +163,11 @@ public class OpenAiModelClient implements ModelClient, DisposableBean {
     @Override
     public long maxTokens() {
         return maxTokens;
+    }
+
+    @Override
+    public ModelStream.RetryPolicy retryPolicy() {
+        return retryPolicy;
     }
 
     @Override

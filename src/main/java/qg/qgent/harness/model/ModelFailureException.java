@@ -9,7 +9,7 @@ import java.util.Locale;
 import qg.qgent.harness.entity.FailureCode;
 
 /**
- * 可分类的上游模型失败；识别 429、5xx、连接中断以及 HTTP 400 上下文长度超限，其余错误保持原样。
+ * 可分类的上游模型失败；识别 429、5xx、HTTP 200 流内错误、连接中断以及 HTTP 400 上下文长度超限，其余错误保持原样。
  */
 public final class ModelFailureException extends RuntimeException {
     private static final List<String> CONTEXT_LENGTH_CODES =
@@ -68,19 +68,33 @@ public final class ModelFailureException extends RuntimeException {
                 if (status >= 500 && status < 600) {
                     return new ModelFailureException(FailureCode.UPSTREAM_SERVER_ERROR, error);
                 }
+                if (status == 200) {
+                    if (isContextLengthError(service)) {
+                        return contextLengthExceeded(error);
+                    }
+                    return new ModelFailureException(FailureCode.UPSTREAM_SERVER_ERROR, error);
+                }
                 if (status == 400 && isContextLengthError(service)) {
                     return contextLengthExceeded(error);
                 }
                 return error;
             }
-            if (current instanceof SocketException || current instanceof EOFException
-                || (current instanceof ProtocolException
-                    && "unexpected end of stream".equals(current.getMessage()))) {
+            if (current instanceof SocketException
+                || current instanceof EOFException
+                || isTruncatedStreamProtocolError(current)) {
                 return new ModelFailureException(FailureCode.UPSTREAM_SERVER_ERROR, error);
             }
             current = current.getCause();
         }
         return error;
+    }
+
+    private static boolean isTruncatedStreamProtocolError(Throwable error) {
+        if (!(error instanceof ProtocolException) || error.getMessage() == null) {
+            return false;
+        }
+        String message = error.getMessage().toLowerCase(Locale.ROOT);
+        return message.contains("unexpected end of stream") || message.contains("unexpected eof");
     }
 
     private static boolean isContextLengthError(OpenAIServiceException service) {

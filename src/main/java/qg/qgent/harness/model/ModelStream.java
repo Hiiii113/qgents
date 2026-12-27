@@ -5,20 +5,59 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import qg.qgent.harness.entity.FailureCode;
 
 /**
- * 一轮模型流的截止时间与取消信号。传输层负责在 await 退出后关闭未完成的请求。
+ * 一轮模型流的截止时间、退避重试与取消信号。传输层负责在 await 退出后关闭未完成的请求。
  */
 public final class ModelStream {
+    private static final Logger log = LoggerFactory.getLogger(ModelStream.class);
     private static final long CANCELLATION_CHECK_NANOS = Duration.ofMillis(10).toNanos();
-    private static final long INITIAL_BACKOFF_NANOS = Duration.ofMillis(50).toNanos();
-    private static final int MAX_RETRIES = 2;
+
+    public record RetryPolicy(int maxRetries, Duration initialBackoff, Duration maxBackoff) {
+        public static final int DEFAULT_MAX_RETRIES = 5;
+        public static final Duration DEFAULT_INITIAL_BACKOFF = Duration.ofSeconds(1);
+        public static final Duration DEFAULT_MAX_BACKOFF = Duration.ofSeconds(16);
+        public static final RetryPolicy DEFAULT =
+            new RetryPolicy(DEFAULT_MAX_RETRIES, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_BACKOFF);
+
+        public RetryPolicy {
+            if (maxRetries < 0) {
+                throw new IllegalArgumentException("model-max-retries 不能小于 0");
+            }
+            if (initialBackoff == null || initialBackoff.isNegative()) {
+                throw new IllegalArgumentException("initialBackoff 不能为负");
+            }
+            if (maxBackoff == null || maxBackoff.compareTo(initialBackoff) < 0) {
+                throw new IllegalArgumentException("maxBackoff 不能小于 initialBackoff");
+            }
+        }
+
+        public static RetryPolicy withMaxRetries(int maxRetries) {
+            return new RetryPolicy(maxRetries, DEFAULT_INITIAL_BACKOFF, DEFAULT_MAX_BACKOFF);
+        }
+
+        long backoffNanos(int retryIndex) {
+            long initial = initialBackoff.toNanos();
+            long max = maxBackoff.toNanos();
+            if (initial == 0L || max == 0L) {
+                return 0L;
+            }
+            int shift = Math.min(retryIndex, 30);
+            long base = initial >= (max >> shift) ? max : initial << shift;
+            long capped = Math.min(base, max);
+            double jitter = 0.8 + ThreadLocalRandom.current().nextDouble(0.4);
+            return Math.max(1L, Math.min(max, Math.round(capped * jitter)));
+        }
+    }
 
     private final BooleanSupplier cancelled;
     private final long deadline;
@@ -34,33 +73,69 @@ public final class ModelStream {
         Consumer<String> textDelta,
         BooleanSupplier cancelled,
         Duration timeout) {
+        return run(client, request, textDelta, cancelled, timeout, client.retryPolicy());
+    }
+
+    static ModelClient.Reply run(
+        ModelClient client,
+        ModelClient.Request request,
+        Consumer<String> textDelta,
+        BooleanSupplier cancelled,
+        Duration timeout,
+        RetryPolicy policy) {
+        RetryPolicy effective = policy == null ? RetryPolicy.DEFAULT : policy;
         ModelStream stream = new ModelStream(cancelled, timeout);
-        AtomicBoolean emitted = new AtomicBoolean();
-        Consumer<String> emit = text -> {
-            if (text == null || text.isEmpty()) return;
-            emitted.set(true);
-            textDelta.accept(text);
-        };
         for (int retry = 0; ; retry++) {
             stream.remainingNanos();
+            AtomicBoolean emittedThisAttempt = new AtomicBoolean();
+            Consumer<String> emit = text -> {
+                if (text == null || text.isEmpty()) return;
+                emittedThisAttempt.set(true);
+                textDelta.accept(text);
+            };
             try {
                 ModelClient.Reply reply = client.streamAttempt(request, emit, stream);
-                if (emitted.get() || retry == MAX_RETRIES || !empty(reply)) return reply;
+                if (retry >= effective.maxRetries() || !empty(reply)) return reply;
+                long delayNanos = effective.backoffNanos(retry);
+                log.warn(
+                    "empty model stream reply; retrying {}/{} after {}ms",
+                    retry + 1,
+                    effective.maxRetries(),
+                    TimeUnit.NANOSECONDS.toMillis(delayNanos));
+                stream.backoff(delayNanos);
             } catch (ModelFailureException failure) {
                 stream.checkCancelled();
-                if (emitted.get() || retry == MAX_RETRIES || !failure.code().upstreamRetryable()) {
+                if (!failure.code().upstreamRetryable()) {
                     throw failure;
                 }
                 if (failure.code() == FailureCode.UPSTREAM_TIMEOUT) {
-                    if (retry != 0) throw failure;
-                    // 保留原有的首包超时补偿。限流及网络错误的重试共用同一个截止时间。
+                    if (emittedThisAttempt.get() || retry != 0 || effective.maxRetries() == 0) {
+                        throw failure;
+                    }
+                    // 保留原有的首包超时补偿；已吐正文后超时不再开第二个整轮窗口。
                     ModelStream timeoutRetry = new ModelStream(cancelled, timeout);
                     timeoutRetry.checkCancelled();
                     return client.streamAttempt(request, emit, timeoutRetry);
                 }
+                if (retry >= effective.maxRetries()) {
+                    throw failure;
+                }
+                long delayNanos = effective.backoffNanos(retry);
+                log.warn(
+                    "transient model stream failure ({}); retrying {}/{} after {}ms: {}",
+                    failure.code(),
+                    retry + 1,
+                    effective.maxRetries(),
+                    TimeUnit.NANOSECONDS.toMillis(delayNanos),
+                    rootMessage(failure));
+                stream.backoff(delayNanos);
             }
-            stream.backoff(INITIAL_BACKOFF_NANOS << retry);
         }
+    }
+
+    private static String rootMessage(Throwable failure) {
+        Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
+        return cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
     }
 
     private static boolean empty(ModelClient.Reply reply) {
