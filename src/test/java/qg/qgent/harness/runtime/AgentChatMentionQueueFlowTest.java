@@ -978,4 +978,74 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                 .extracting(m -> m.type() + ":" + m.id())
                 .containsExactly("USER:" + pmUser, "AGENT:" + frontendAgent);
     }
+
+    @Test
+    void directMessagesArrivingDuringActiveRunAppendIntoSameRunWithoutStartingSecondRun()
+            throws Exception {
+        Long actor = TestIds.next(),
+                project = TestIds.next(),
+                conversation = TestIds.next(),
+                firstMessage = TestIds.next(),
+                secondMessage = TestIds.next();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        List<ModelClient.Request> requests = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = model();
+        when(model.streamAttempt(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            ModelClient.Request req = invocation.getArgument(0);
+                            requests.add(req);
+                            if (calls.incrementAndGet() == 1) {
+                                firstStarted.countDown();
+                                await(releaseFirst);
+                                return reply("第一轮先回应");
+                            }
+                            return reply("已合并第二条私聊并回复");
+                        });
+        var fixture = fixture(model, actor, project, conversation, firstMessage, childExecutor);
+        DirectMessageSentEvent firstEvent =
+                new DirectMessageSentEvent(
+                        actor, project, conversation, firstMessage, fixture.agentId(), 1L);
+        DirectMessageSentEvent secondEvent =
+                new DirectMessageSentEvent(
+                        actor, project, conversation, secondMessage, fixture.agentId(), 2L);
+
+        Runnable firstWorker = fixture.service().admitDirectMessage(firstEvent, "第一条私聊");
+        assertThat(firstWorker).isNotNull();
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var running = executor.submit(firstWorker);
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+
+            Runnable secondWorker = fixture.service().admitDirectMessage(secondEvent, "补充一条私聊");
+            assertThat(secondWorker).isNull();
+            releaseFirst.countDown();
+            running.get(5, TimeUnit.SECONDS);
+        }
+
+        verify(fixture.runs(), times(1))
+                .startRoot(
+                        eq(fixture.agentId()),
+                        eq(project),
+                        eq(conversation),
+                        eq(firstMessage),
+                        eq(actor),
+                        eq("第一条私聊"),
+                        any());
+        assertThat(requests).hasSize(2);
+        assertThat(
+                        requests.get(1).messages().stream()
+                                .filter(ModelMessage.UserMessage.class::isInstance)
+                                .map(ModelMessage.UserMessage.class::cast)
+                                .map(ModelMessage.UserMessage::text)
+                                .toList())
+                .anySatisfy(
+                        content ->
+                                assertThat(content)
+                                        .contains("<appended_messages source=\"direct_message\">")
+                                        .contains("补充一条私聊"));
+        verify(fixture.messages(), times(1))
+                .replyInConversation(eq(fixture.agentId()), eq(conversation), any());
+    }
 }

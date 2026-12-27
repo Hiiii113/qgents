@@ -109,22 +109,50 @@ public class AgentChatService {
     }
 
     /**
-     * 私聊里用户直接发来的消息：不需要提及，也只会回给这条会话的双方。
+     * 私聊里用户直接发来的消息：不需要提及，也只会回给这条会话的双方；
+     * 与 Topic 提及共用按 (conversationId, agentId) 占槽的追加队列，避免运行中连发并发起多个根运行。
      */
     public void replyToDirectMessage(DirectMessageSentEvent event, String instruction) {
-        reply(
-            new TaskRun(
-                event.agentId(),
+        Runnable worker = admitDirectMessage(event, instruction);
+        if (worker != null) {
+            worker.run();
+        }
+    }
+
+    /**
+     * 在事件源头同步完成私聊 (conversationId, agentId) 准入与入队；
+     * 仅首个占槽的调用返回可执行任务，其余同会话消息追加进当前运行或排队等待下一次运行。
+     */
+    public Runnable admitDirectMessage(DirectMessageSentEvent event, String instruction) {
+        MessageSentEvent synthetic =
+            new MessageSentEvent(
+                event.actor(),
                 event.projectId(),
                 event.conversationId(),
+                event.messageId(),
+                event.sequenceNo(),
+                "USER",
+                event.actor(),
+                List.of());
+        return mentions.admit(
+            synthetic, event.agentId(), instruction, true, this::replyToClaimedDirectMessage);
+    }
+
+    private void replyToClaimedDirectMessage(PendingMention mention, TopicAgent key) {
+        MessageSentEvent event = mention.event();
+        reply(
+            new TaskRun(
+                mention.agentId(),
+                event.projectId(),
+                event.topicId(),
                 event.actor(),
                 event.messageId(),
                 true,
                 false,
                 event.actor(),
                 event.sequenceNo()),
-            instruction,
-            null);
+            mention.instruction(),
+            key);
     }
 
     private void reply(TaskRun task, String instruction, TopicAgent slotKey) {

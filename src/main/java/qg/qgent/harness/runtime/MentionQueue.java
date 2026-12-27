@@ -28,7 +28,7 @@ final class MentionQueue {
     }
 
     record PendingMention(
-        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder) {
+        MessageSentEvent event, Long agentId, String instruction, boolean direct, long arrivalOrder) {
         private static final Comparator<PendingMention> ORDER =
             Comparator.comparing(
                     (PendingMention m) -> m.event().sequenceNo(),
@@ -53,9 +53,15 @@ final class MentionQueue {
     Runnable admit(
         MessageSentEvent event, Long agentId, String instruction,
         BiConsumer<PendingMention, TopicAgent> reply) {
+        return admit(event, agentId, instruction, false, reply);
+    }
+
+    Runnable admit(
+        MessageSentEvent event, Long agentId, String instruction, boolean direct,
+        BiConsumer<PendingMention, TopicAgent> reply) {
         TopicAgent key = new TopicAgent(event.topicId(), agentId);
         PendingMention incoming =
-            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
+            new PendingMention(event, agentId, instruction, direct, mentionArrivalSeq.incrementAndGet());
         if (!claimOrEnqueue(key, incoming)) {
             return null;
         }
@@ -250,10 +256,16 @@ final class MentionQueue {
 
     private List<ModelMessage> formatAppendedMentions(List<PendingMention> mentions) {
         if (mentions.isEmpty()) return List.of();
-        StringBuilder text =
-            new StringBuilder(
-                "<appended_mentions source=\"topic_mention\">\n"
-                    + "New @ mentions received during this run (in send order):\n");
+        boolean direct = mentions.getFirst().direct();
+        String tag = direct ? "appended_messages" : "appended_mentions";
+        String source = direct ? "direct_message" : "topic_mention";
+        String heading =
+            direct
+                ? "New direct messages received during this run (in send order):\n"
+                : "New @ mentions received during this run (in send order):\n";
+        StringBuilder text = new StringBuilder();
+        text.append('<').append(tag).append(" source=\"").append(source).append("\">\n");
+        text.append(heading);
         for (PendingMention mention : mentions) {
             if (mention.event().sequenceNo() != null) {
                 text.append('[').append(mention.event().sequenceNo()).append("] ");
@@ -264,7 +276,7 @@ final class MentionQueue {
             }
             text.append(": ").append(mention.instruction()).append('\n');
         }
-        text.append("</appended_mentions>");
+        text.append("</").append(tag).append('>');
         return List.of(new ModelMessage.UserMessage(text.toString()));
     }
 
