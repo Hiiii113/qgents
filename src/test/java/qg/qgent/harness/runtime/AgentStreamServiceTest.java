@@ -113,7 +113,7 @@ class AgentStreamServiceTest {
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.FAILED, false),
                 org.assertj.core.groups.Tuple.tuple("读取文件 Secret.java", ExecutionStepStatus.SUCCEEDED, false),
                 org.assertj.core.groups.Tuple.tuple("执行工具", ExecutionStepStatus.UNKNOWN, false),
-                org.assertj.core.groups.Tuple.tuple("执行命令 git", ExecutionStepStatus.CANCELLED, false),
+                org.assertj.core.groups.Tuple.tuple("运行 git status", ExecutionStepStatus.CANCELLED, false),
                 org.assertj.core.groups.Tuple.tuple("写入文件", ExecutionStepStatus.SUCCEEDED, false));
         // 迟到的同 callId 再次开始不能让已结束步骤回退到 RUNNING。
         sink.toolStarted("call-1", "read_file", "{\"path\":\"src/Secret.java\"}");
@@ -167,7 +167,7 @@ class AgentStreamServiceTest {
             .extracting(ExecutionStep::summary, ExecutionStep::status, ExecutionStep::fromSubagent)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("派发子任务", ExecutionStepStatus.SUCCEEDED, false),
-                org.assertj.core.groups.Tuple.tuple("执行命令 mvn", ExecutionStepStatus.SUCCEEDED, true),
+                org.assertj.core.groups.Tuple.tuple("已运行 mvn test", ExecutionStepStatus.SUCCEEDED, true),
                 org.assertj.core.groups.Tuple.tuple("编辑文件 App.java", ExecutionStepStatus.RUNNING, true));
 
         // 子运行被取消时，悬挂的子步骤转为中性 CANCELLED，根运行本身仍继续运行。
@@ -486,6 +486,39 @@ class AgentStreamServiceTest {
         // 终态后忽略迟到的用量上报
         rootSink.usageRecorded(999L, 999L);
         assertThat(recent(root, root.getCreatedBy()).promptTokens()).isEqualTo(1500L);
+    }
+
+    @Test
+    void formatsCodingToolSummariesInChineseWithCommandTenseAndRedactsSecrets() {
+        assertThat(ToolStepSummary.summary("read_file", "{\"path\":\"src/App.java\"}"))
+            .isEqualTo("读取文件 App.java");
+        assertThat(ToolStepSummary.summary("edit_file", "{\"path\":\"src/App.java\"}"))
+            .isEqualTo("编辑文件 App.java");
+        assertThat(ToolStepSummary.summary("write_file", "{\"path\":\"docs/note.md\"}"))
+            .isEqualTo("写入文件 note.md");
+        assertThat(ToolStepSummary.summary("grep_search", "{\"pattern\":\"AgentLoop\"}"))
+            .isEqualTo("搜索代码 AgentLoop");
+        assertThat(ToolStepSummary.summary("find_files", "{\"glob\":\"**/*.java\"}"))
+            .isEqualTo("查找文件 **/*.java");
+        assertThat(
+                ToolStepSummary.summary(
+                    "run_command",
+                    "{\"command\":[\"bash\",\"-lc\",\"git status --short && ls\"]}",
+                    ExecutionStepStatus.RUNNING))
+            .isEqualTo("正在运行 git status --short && ls");
+        assertThat(
+                ToolStepSummary.summary(
+                    "run_command",
+                    "{\"command\":[\"bash\",\"-lc\",\"git status --short && ls\"]}",
+                    ExecutionStepStatus.SUCCEEDED))
+            .isEqualTo("已运行 git status --short && ls");
+        assertThat(
+                ToolStepSummary.summary(
+                    "run_command",
+                    "{\"command\":[\"curl\",\"-H\",\"Authorization: Bearer sk-1234567890\",\"https://user:pass@example.com\"]}",
+                    ExecutionStepStatus.SUCCEEDED))
+            .doesNotContain("sk-1234567890", "user:pass")
+            .startsWith("已运行 curl ");
     }
 
     private List<RealtimeFrame> frames() {

@@ -6,40 +6,77 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import qg.qgent.harness.dto.ExecutionStepStatus;
 import qg.qgent.harness.entity.RunStatus;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
- * 将工具调用记录映射为简短可读的执行步骤摘要与展示状态，不暴露原始工具入参或输出。
+ * 将工具调用记录映射为简短可读的执行步骤摘要与展示状态，不暴露原始工具输出或敏感凭证。
  */
 final class ToolStepSummary {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int MAX_LABEL_CHARS = 40;
+    private static final int MAX_LABEL_CHARS = 80;
+    private static final int MAX_COMMAND_PREVIEW_CHARS = 120;
+    private static final Pattern SECRET_ASSIGNMENT =
+        Pattern.compile(
+            "(?i)\\b(token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|authorization)\\s*([:=])\\s*(\"[^\"]*\"|'[^']*'|\\S+)");
+    private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)\\b(Bearer)\\s+\\S+");
+    private static final Pattern URL_CREDENTIALS = Pattern.compile("(https?://)([^/\\s:@]+:[^@\\s]+)@");
+    private static final Pattern KNOWN_KEY_PREFIX =
+        Pattern.compile("\\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,})");
 
     private ToolStepSummary() {
     }
 
+    record StepText(String running, String succeeded, String other) {
+        static StepText constant(String text) {
+            return new StepText(text, text, text);
+        }
+
+        String forStatus(ExecutionStepStatus status) {
+            if (status == ExecutionStepStatus.RUNNING) {
+                return running;
+            }
+            if (status == ExecutionStepStatus.SUCCEEDED) {
+                return succeeded;
+            }
+            return other;
+        }
+    }
+
     static String summary(String toolName, String rawInput) {
+        return summary(toolName, rawInput, ExecutionStepStatus.RUNNING);
+    }
+
+    static String summary(String toolName, String rawInput, ExecutionStepStatus status) {
+        return stepText(toolName, rawInput).forStatus(status);
+    }
+
+    static StepText stepText(String toolName, String rawInput) {
         if (toolName == null || toolName.isBlank()) {
-            return "执行工具";
+            return StepText.constant("执行工具");
         }
         String name = toolName.trim();
         if (name.startsWith("mcp__")) {
-            return "调用外部工具";
+            return StepText.constant("调用外部工具");
         }
         if (name.startsWith("github_")) {
-            return switch (name) {
+            return StepText.constant(switch (name) {
                 case "github_list_repositories" -> "查看 GitHub 仓库";
                 case "github_git" -> "执行 Git 远端操作";
                 default -> "访问 GitHub";
-            };
+            });
         }
-        return switch (name) {
+        if ("run_command".equals(name)) {
+            return commandStepText(rawInput);
+        }
+        return StepText.constant(switch (name) {
             case "read_file" -> withFileTarget("读取文件", rawInput);
-            case "find_files" -> "查找文件";
-            case "grep_search" -> "搜索代码";
+            case "find_files" -> withTextField("查找文件", rawInput, "glob");
+            case "grep_search" -> withTextField("搜索代码", rawInput, "pattern");
             case "write_file" -> withFileTarget("写入文件", rawInput);
             case "edit_file" -> withFileTarget("编辑文件", rawInput);
-            case "run_command" -> withCommandExecutable(rawInput);
             case "list_workspaces" -> "查看工作区列表";
             case "prepare_workspace" -> "准备工作区";
             case "use_workspace" -> "切换工作区";
@@ -65,7 +102,7 @@ final class ToolStepSummary {
             case "approve_agent_application" -> "通过 Agent 申请";
             case "reject_agent_application" -> "拒绝 Agent 申请";
             default -> "执行工具";
-        };
+        });
     }
 
     /**
@@ -103,20 +140,73 @@ final class ToolStepSummary {
         return file == null ? verb : verb + " " + file;
     }
 
-    private static String withCommandExecutable(String rawInput) {
+    private static String withTextField(String verb, String rawInput, String field) {
+        String preview = sanitizePreview(readStringField(rawInput, field), MAX_LABEL_CHARS);
+        return preview == null ? verb : verb + " " + preview;
+    }
+
+    private static StepText commandStepText(String rawInput) {
+        String preview = extractCommandPreview(rawInput);
+        if (preview == null) {
+            return new StepText("正在运行命令", "已运行命令", "运行命令");
+        }
+        return new StepText("正在运行 " + preview, "已运行 " + preview, "运行 " + preview);
+    }
+
+    private static String extractCommandPreview(String rawInput) {
         JsonNode root = parseJson(rawInput);
         if (root == null) {
-            return "执行命令";
+            return null;
         }
         JsonNode command = root.get("command");
-        if (command != null && command.isArray() && !command.isEmpty()) {
-            String first = command.get(0).asText("");
-            String exe = shortExecutable(first);
-            if (exe != null) {
-                return "执行命令 " + exe;
+        if (command == null || !command.isArray() || command.isEmpty()) {
+            return null;
+        }
+        List<String> argv = new ArrayList<>(command.size());
+        for (JsonNode item : command) {
+            String text = item.asText("");
+            if (!text.isBlank()) {
+                argv.add(text.trim());
             }
         }
-        return "执行命令";
+        if (argv.isEmpty()) {
+            return null;
+        }
+        String rawPreview = unwrapShellScript(argv);
+        return sanitizePreview(rawPreview, MAX_COMMAND_PREVIEW_CHARS);
+    }
+
+    /**
+     * 当命令是 `bash -lc "..."` 或 `sh -c "..."` 时，直接展示实际执行的脚本开头，避免整行只看到 `bash -lc`。
+     */
+    private static String unwrapShellScript(List<String> argv) {
+        String exe = shortFileName(argv.getFirst());
+        if (argv.size() >= 3
+            && ("bash".equals(exe) || "sh".equals(exe) || "zsh".equals(exe))
+            && isShellCommandFlag(argv.get(1))) {
+            return argv.get(2);
+        }
+        return String.join(" ", argv);
+    }
+
+    private static boolean isShellCommandFlag(String arg) {
+        return "-c".equals(arg) || "-lc".equals(arg) || "-cl".equals(arg);
+    }
+
+    private static String sanitizePreview(String raw, int maxChars) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String singleLine = raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+        singleLine = singleLine.replaceAll("\\s+", " ");
+        if (singleLine.isEmpty() || containsControlChar(singleLine)) {
+            return null;
+        }
+        String redacted = SECRET_ASSIGNMENT.matcher(singleLine).replaceAll("$1$2***");
+        redacted = BEARER_TOKEN.matcher(redacted).replaceAll("$1 ***");
+        redacted = URL_CREDENTIALS.matcher(redacted).replaceAll("$1***@");
+        redacted = KNOWN_KEY_PREFIX.matcher(redacted).replaceAll("***");
+        return redacted.length() <= maxChars ? redacted : redacted.substring(0, maxChars) + "…";
     }
 
     private static String withMemoryScope(String verb, String rawInput) {
@@ -173,26 +263,6 @@ final class ToolStepSummary {
             return null;
         }
         return base.length() <= MAX_LABEL_CHARS ? base : base.substring(0, MAX_LABEL_CHARS) + "…";
-    }
-
-    private static String shortExecutable(String raw) {
-        String base = shortFileName(raw);
-        if (base == null || base.length() > 24) {
-            return null;
-        }
-        for (int i = 0; i < base.length(); i++) {
-            char ch = base.charAt(i);
-            boolean safe = (ch >= 'a' && ch <= 'z')
-                || (ch >= 'A' && ch <= 'Z')
-                || (ch >= '0' && ch <= '9')
-                || ch == '-'
-                || ch == '_'
-                || ch == '.';
-            if (!safe) {
-                return null;
-            }
-        }
-        return base;
     }
 
     private static boolean containsControlChar(String text) {

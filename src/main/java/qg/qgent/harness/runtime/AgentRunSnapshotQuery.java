@@ -317,12 +317,13 @@ final class AgentRunSnapshotQuery {
             int seq = 1;
             for (AgentRunToolEntity row : rows) {
                 AgentRunEntity owner = runById.getOrDefault(row.getRunId(), root);
+                ExecutionStepStatus stepStatus = ToolStepSummary.stepStatus(row.getState(), owner.getStatus());
                 steps.add(
                     new ExecutionStep(
                         stepId(row.getRunId(), row.getToolCallId()),
                         seq++,
-                        ToolStepSummary.summary(row.getTool(), row.getInput()),
-                        ToolStepSummary.stepStatus(row.getState(), owner.getStatus()),
+                        ToolStepSummary.summary(row.getTool(), row.getInput(), stepStatus),
+                        stepStatus,
                         !root.getId().equals(row.getRunId()),
                         iso(row.getStartedAt()),
                         iso(row.getFinishedAt())));

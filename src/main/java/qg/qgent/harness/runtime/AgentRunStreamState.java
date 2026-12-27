@@ -137,7 +137,7 @@ final class AgentRunStreamState {
         boolean fromSubagent,
         LocalDateTime startedAt) {
         String stepId = stepId(stepRunId, toolCallId);
-        String summary = ToolStepSummary.summary(toolName, rawInput);
+        ToolStepSummary.StepText text = ToolStepSummary.stepText(toolName, rawInput);
         String startedIso = iso(startedAt);
         synchronized (this) {
             if (closed) {
@@ -151,7 +151,7 @@ final class AgentRunStreamState {
                 steps.put(
                     stepId,
                     new MutableStep(
-                        stepId, stepRunId, nextStepSequence++, summary,
+                        stepId, stepRunId, nextStepSequence++, text,
                         ExecutionStepStatus.RUNNING, fromSubagent, startedIso, null));
             }
             enqueueUpdate(status);
@@ -308,7 +308,7 @@ final class AgentRunStreamState {
         private final String stepId;
         private final Long runId;
         private final int sequence;
-        private final String summary;
+        private final ToolStepSummary.StepText text;
         private ExecutionStepStatus status;
         private final boolean fromSubagent;
         private final String startedAt;
@@ -318,7 +318,7 @@ final class AgentRunStreamState {
             String stepId,
             Long runId,
             int sequence,
-            String summary,
+            ToolStepSummary.StepText text,
             ExecutionStepStatus status,
             boolean fromSubagent,
             String startedAt,
@@ -326,7 +326,7 @@ final class AgentRunStreamState {
             this.stepId = stepId;
             this.runId = runId;
             this.sequence = sequence;
-            this.summary = summary;
+            this.text = text;
             this.status = status;
             this.fromSubagent = fromSubagent;
             this.startedAt = startedAt;
@@ -335,7 +335,7 @@ final class AgentRunStreamState {
 
         ExecutionStep toImmutable() {
             return new ExecutionStep(
-                stepId, sequence, summary, status, fromSubagent, startedAt, finishedAt);
+                stepId, sequence, text.forStatus(status), status, fromSubagent, startedAt, finishedAt);
         }
     }
 
