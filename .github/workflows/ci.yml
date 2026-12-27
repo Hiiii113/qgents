@@ -51,6 +51,7 @@ jobs:
         run: |
           $required = @(
             'agent.mapper.AgentMapperTest'
+            'attachment.storage.AvatarLifecycleFlowTest'
             'chat.mapper.DirectConversationMapperTest'
             'chat.mapper.MessageTypeMysqlIntegrationTest'
             'chat.mapper.MessageLatestSequenceMysqlIntegrationTest'
@@ -71,7 +72,6 @@ jobs:
             'sandbox.runtime.DockerSandboxCommandIntegrationTest'
             'skill.mapper.SkillMapperTest'
             'user.mapper.UserMapperTest'
-            'user.service.AvatarServiceTest'
           )
           foreach ($suite in $required) {
             $path = "target/surefire-reports/TEST-qg.qgent.$suite.xml"
