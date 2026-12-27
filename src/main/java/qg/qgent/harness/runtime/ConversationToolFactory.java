@@ -113,7 +113,7 @@ final class ConversationToolFactory {
             AgentApplicationTools applicationTools =
                 canDelegate
                     ? new AgentApplicationTools(
-                    agentApplications, work.actorId, work.projectId, execution.run.getTriggerMessageId())
+                    agentApplications, work.actorId, work.projectId)
                     : null;
             TopicMessageTool topicMessageTool =
                 canDelegate && !work.direct

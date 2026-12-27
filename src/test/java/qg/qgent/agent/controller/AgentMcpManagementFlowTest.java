@@ -20,7 +20,6 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import qg.qgent.agent.mapper.AgentMapper;
 import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.agent.service.AgentService;
-import qg.qgent.chat.mapper.MessageMapper;
 import qg.qgent.common.web.GlobalExceptionHandler;
 import qg.qgent.common.web.RequestIdFilter;
 import qg.qgent.mcp.controller.ProjectMcpController;
@@ -65,12 +64,11 @@ class AgentMcpManagementFlowTest {
                 """);
         }
         var session = db.transactionalSession(AgentMapper.class, ProjectMapper.class,
-            ProjectMemberMapper.class, MessageMapper.class, McpMapper.class);
+            ProjectMemberMapper.class, McpMapper.class);
         var projects = session.getMapper(ProjectMapper.class);
         var agents = session.getMapper(AgentMapper.class);
         var access = new ProjectAccessService(projects, session.getMapper(ProjectMemberMapper.class));
-        var applications = transactional(new AgentApplicationService(agents, access, projects,
-            session.getMapper(MessageMapper.class), 10));
+        var applications = transactional(new AgentApplicationService(agents, access, projects, 10));
         var connections = transactional(new McpConnections(session.getMapper(McpMapper.class), access,
             new AgentService(agents), mock(McpCredentials.class), new McpCatalogCache(Duration.ofMinutes(3), 256)));
         mvc = MockMvcBuilders.standaloneSetup(new AgentController(applications),

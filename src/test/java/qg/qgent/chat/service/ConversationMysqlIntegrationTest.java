@@ -98,7 +98,7 @@ class ConversationMysqlIntegrationTest {
         var agentRows = session.getMapper(AgentMapper.class);
         var access = new ProjectAccessService(projectRows, memberRows);
         var agentService = mock(AgentService.class);
-        applications = new AgentApplicationService(agentRows, access, projectRows, messageRows, 10);
+        applications = new AgentApplicationService(agentRows, access, projectRows, 10);
         var json = new ObjectMapper().findAndRegisterModules();
         hub = new RealtimeHub(json);
         var events = new EventService(memberRows, topicRows, hub);
@@ -177,29 +177,26 @@ class ConversationMysqlIntegrationTest {
     }
 
     @Test
-    void onlyTheAdminsOwnDefaultTopicMessageConfirmsAnApplicationDecision() {
-        var command = new MessageSendRequest("TEXT",
-            Map.of("text", "@Qgent /agent-application approve " + APPLICATION),
-            List.of(new Mention("AGENT", AGENT)), null, null);
-        var otherUser = inTransaction(() -> messages.send(INVITED, PROJECT, DEFAULT_TOPIC, command));
-        var restricted = inTransaction(() -> messages.send(ADMIN, PROJECT, TOPIC, command));
-        var fromAgent = inTransaction(() -> messages.sendAsAgent(AGENT, DEFAULT_TOPIC, ADMIN, command));
-        for (var message : List.of(otherUser, restricted, fromAgent)) {
-            assertThatThrownBy(() -> inTransaction(() ->
-                applications.approve(ADMIN, PROJECT, APPLICATION, Long.valueOf(message.id()))))
-                .isInstanceOf(ApiException.class).extracting("code")
-                .isEqualTo("AGENT_APPLICATION_CONFIRMATION_REQUIRED");
-        }
+    void adminApprovesAnApplicationByIdWithoutAConfirmationMessageLookup() {
+        assertThatThrownBy(() -> inTransaction(() -> applications.approve(INVITED, PROJECT, APPLICATION)))
+            .isInstanceOf(ApiException.class).extracting("code").isEqualTo("PROJECT_ADMIN_REQUIRED");
 
-        var confirmation = inTransaction(() -> messages.send(ADMIN, PROJECT, DEFAULT_TOPIC, command));
-        long confirmationId = Long.parseLong(confirmation.id());
-        assertThatThrownBy(() -> inTransaction(() ->
-            applications.reject(ADMIN, PROJECT, APPLICATION, confirmationId)))
-            .isInstanceOf(ApiException.class).extracting("code")
-            .isEqualTo("AGENT_APPLICATION_CONFIRMATION_REQUIRED");
-        var approved = inTransaction(() -> applications.approve(ADMIN, PROJECT, APPLICATION, confirmationId));
+        var approved = inTransaction(() -> applications.approve(ADMIN, PROJECT, APPLICATION));
         assertThat(approved.getStatus()).isEqualTo("ACTIVE");
         assertThat(approved.getApprovedBy()).isEqualTo(ADMIN);
+        assertThatThrownBy(() -> inTransaction(() -> applications.approve(ADMIN, PROJECT, APPLICATION)))
+            .isInstanceOf(ApiException.class).extracting("code").isEqualTo("AGENT_APPLICATION_NOT_PENDING");
+    }
+
+    @Test
+    void adminRejectsAnApplicationByIdWithoutAConfirmationMessageLookup() {
+        assertThatThrownBy(() -> inTransaction(() -> applications.reject(INVITED, PROJECT, APPLICATION)))
+            .isInstanceOf(ApiException.class).extracting("code").isEqualTo("PROJECT_ADMIN_REQUIRED");
+
+        var rejected = inTransaction(() -> applications.reject(ADMIN, PROJECT, APPLICATION));
+        assertThat(rejected.getStatus()).isEqualTo("REJECTED");
+        assertThatThrownBy(() -> inTransaction(() -> applications.approve(ADMIN, PROJECT, APPLICATION)))
+            .isInstanceOf(ApiException.class).extracting("code").isEqualTo("AGENT_APPLICATION_NOT_PENDING");
     }
 
     @Test

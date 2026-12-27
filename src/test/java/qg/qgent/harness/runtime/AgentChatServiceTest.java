@@ -475,7 +475,11 @@ class AgentChatServiceTest extends AgentChatTestSupport {
                 .doesNotContain("current requester is a project admin");
 
         ModelClient adminModel = model();
-        when(adminModel.streamAttempt(any(), any(), any())).thenReturn(reply("已审批"));
+        Long applicationId = TestIds.next();
+        when(adminModel.streamAttempt(any(), any(), any())).thenReturn(
+                toolCalls(new ModelMessage.ToolCall("approve", "approve_agent_application",
+                        "{\"applicationId\":\"" + applicationId + "\"}")),
+                reply("已审批"));
         Long adminActor = TestIds.next(),
                 adminProject = TestIds.next(),
                 adminTopic = TestIds.next(),
@@ -489,12 +493,16 @@ class AgentChatServiceTest extends AgentChatTestSupport {
                         adminMessage,
                         childExecutor);
         when(admin.access().isProjectAdmin(adminProject, adminActor)).thenReturn(true);
+        var activated = new AgentEntity();
+        activated.setId(applicationId);
+        activated.setStatus(AgentEntity.STATUS_ACTIVE);
+        when(admin.agentApplications().approve(adminActor, adminProject, applicationId)).thenReturn(activated);
 
-        admin.service().replyToMention(admin.event(), admin.agentId(), "审批一下");
+        admin.service().replyToMention(admin.event(), admin.agentId(), "同意通过申请 " + applicationId);
 
         org.mockito.ArgumentCaptor<ModelClient.Request> adminPrompts =
                 org.mockito.ArgumentCaptor.forClass(ModelClient.Request.class);
-        verify(adminModel).streamAttempt(adminPrompts.capture(), any(), any());
+        verify(adminModel, times(2)).streamAttempt(adminPrompts.capture(), any(), any());
         assertThat(adminPrompts.getValue().tools())
                 .extracting(ModelClient.ToolDefinition::name)
                 .contains(
@@ -503,6 +511,13 @@ class AgentChatServiceTest extends AgentChatTestSupport {
                         "reject_agent_application");
         assertThat(text(adminPrompts.getValue().messages().getFirst()))
                 .contains("current requester is a project admin");
+        assertThat(adminPrompts.getValue().messages())
+                .filteredOn(ModelMessage.ToolResponseMessage.class::isInstance)
+                .map(ModelMessage.ToolResponseMessage.class::cast)
+                .flatExtracting(ModelMessage.ToolResponseMessage::responses)
+                .extracting(ModelMessage.ToolResponse::responseData)
+                .anySatisfy(result -> assertThat(result).contains("applicationId=" + applicationId, "status=ACTIVE"));
+        assertThat(admin.root().getStatus()).isEqualTo(RunStatus.SUCCEEDED);
     }
 
     @Test

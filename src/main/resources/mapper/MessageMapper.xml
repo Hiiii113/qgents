@@ -6,15 +6,6 @@
         SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM messages WHERE topic_id = #{topicId}
     </select>
 
-    <select id="selectDefaultTopicUserText" resultType="string">
-        SELECT JSON_UNQUOTE(JSON_EXTRACT(m.content, '$.text'))
-        FROM messages m
-        JOIN topics t ON t.id = m.topic_id
-        WHERE m.id = #{messageId}
-          AND t.project_id = #{projectId} AND t.default_topic = 1 AND t.kind = 'TOPIC'
-          AND m.sender_type = 'USER' AND m.author_user_id = #{userId} AND m.message_type = 'TEXT'
-    </select>
-
     <select id="selectByClientMessageId" resultType="qg.qgent.chat.entity.MessageEntity">
         SELECT id, topic_id, sequence_no, author_user_id, sender_type, sender_agent_id,
                client_message_id, message_type, content, mentions, reply_to_message_id, created_at

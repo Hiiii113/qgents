@@ -253,7 +253,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
     }
 
     @Test
-    void reviewConfirmationAndDifferentSendersStartSeparateRoots() throws Exception {
+    void adminApprovalIsBatchedWhileDifferentSendersStartSeparateRoots() throws Exception {
         Long admin = TestIds.next(), member = TestIds.next(), project = TestIds.next(), topic = TestIds.next();
         Long sendingAgent = TestIds.next();
         var model = model();
@@ -280,7 +280,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         var agentMention = new MessageSentEvent(admin, project, topic, TestIds.next(), 11L,
             "AGENT", sendingAgent, List.of());
         var confirmation = new MessageSentEvent(admin, project, topic, TestIds.next(), 10L, List.of());
-        String command = "@Qgent /agent-application approve " + pending.getId();
+        String approval = "同意通过申请 " + pending.getId();
 
         var root = rootExecutor.submit(() ->
             fixture.service().replyToMention(fixture.event(), fixture.agentId(), "管理员任务"));
@@ -288,7 +288,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
             fixture.service().replyToMention(memberMention, fixture.agentId(), "成员任务");
             fixture.service().replyToMention(agentMention, fixture.agentId(), "Agent 任务");
-            fixture.service().replyToMention(confirmation, fixture.agentId(), command);
+            fixture.service().replyToMention(confirmation, fixture.agentId(), approval);
         } finally {
             release.countDown();
         }
@@ -297,10 +297,15 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
         assertThat(requests).hasSize(4);
         assertThat(requests).extracting(request -> text(request.messages().get(1)))
             .satisfiesExactly(
-                text -> assertThat(text).contains("管理员任务").doesNotContain("成员任务", "Agent 任务", command),
-                text -> assertThat(text).contains(command),
+                text -> assertThat(text).contains("管理员任务").doesNotContain("成员任务", "Agent 任务", approval),
+                text -> assertThat(text).contains("管理员任务"),
                 text -> assertThat(text).contains("Agent 任务"),
                 text -> assertThat(text).contains("成员任务"));
+        assertThat(requests.get(1).messages().stream()
+            .filter(ModelMessage.UserMessage.class::isInstance)
+            .map(AgentChatServiceTest::text).toList())
+            .anySatisfy(text -> assertThat(text).contains("<appended_mentions", approval));
+        verify(fixture.runs(), times(3)).startRoot(any(), any(), any(), any(), any(), any(), any());
         assertThat(requests.getFirst().tools()).extracting(ModelClient.ToolDefinition::name)
             .contains("list_pending_agent_applications");
         for (var request : requests.subList(2, 4)) {
@@ -308,7 +313,7 @@ class AgentChatMentionQueueFlowTest extends AgentChatTestSupport {
                 .doesNotContain("list_pending_agent_applications", "approve_agent_application", "reject_agent_application");
         }
         assertThat(pending.getStatus()).isEqualTo(AgentEntity.STATUS_PENDING);
-        verify(fixture.agentApplications(), never()).approve(any(), any(), any(), any());
+        verify(fixture.agentApplications(), never()).approve(any(), any(), any());
     }
 
     @Test

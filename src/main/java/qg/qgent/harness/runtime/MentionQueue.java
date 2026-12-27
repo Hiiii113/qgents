@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import qg.qgent.agent.service.AgentApplicationService;
 import qg.qgent.chat.event.MessageSentEvent;
 import qg.qgent.harness.model.ModelMessage;
 
@@ -29,7 +28,7 @@ final class MentionQueue {
     }
 
     record PendingMention(
-        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder, boolean reviewCommand) {
+        MessageSentEvent event, Long agentId, String instruction, long arrivalOrder) {
         private static final Comparator<PendingMention> ORDER =
             Comparator.comparing(
                     (PendingMention m) -> m.event().sequenceNo(),
@@ -56,8 +55,7 @@ final class MentionQueue {
         BiConsumer<PendingMention, TopicAgent> reply) {
         TopicAgent key = new TopicAgent(event.topicId(), agentId);
         PendingMention incoming =
-            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet(),
-                !event.isAgentSender() && AgentApplicationService.isReviewCommand(instruction));
+            new PendingMention(event, agentId, instruction, mentionArrivalSeq.incrementAndGet());
         if (!claimOrEnqueue(key, incoming)) {
             return null;
         }
@@ -245,9 +243,7 @@ final class MentionQueue {
     }
 
     private static boolean canBatch(PendingMention first, PendingMention next) {
-        // 审批确认必须作为独立触发消息，不能出现在模型收到的追加上下文里。
-        return !first.reviewCommand() && !next.reviewCommand()
-            && Objects.equals(first.event().actor(), next.event().actor())
+        return Objects.equals(first.event().actor(), next.event().actor())
             && Objects.equals(first.event().senderType(), next.event().senderType())
             && Objects.equals(first.event().senderId(), next.event().senderId());
     }

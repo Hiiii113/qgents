@@ -17,7 +17,7 @@ import java.util.function.Supplier;
 /**
  * 自定义 Agent 的申请与审批工具，只装配给主 Agent。
  * <p>
- * 申请由当前项目与操作者绑定；审批还绑定触发运行的管理员确认消息。
+ * 申请与审批绑定当前项目与操作者。
  */
 public class AgentApplicationTools {
 
@@ -26,14 +26,12 @@ public class AgentApplicationTools {
     private final AgentApplicationService applications;
     private final Long actor;
     private final Long projectId;
-    private final Long triggerMessageId;
 
     public AgentApplicationTools(
-        AgentApplicationService applications, Long actor, Long projectId, Long triggerMessageId) {
+        AgentApplicationService applications, Long actor, Long projectId) {
         this.applications = applications;
         this.actor = actor;
         this.projectId = projectId;
-        this.triggerMessageId = triggerMessageId;
     }
 
     /**
@@ -76,8 +74,7 @@ public class AgentApplicationTools {
         name = "list_pending_agent_applications",
         description =
             "List all pending custom Agent applications in this project (applicationId, name, description, and systemPrompt excerpt truncated at 400 chars). "
-                + "Ask the admin to send exactly @Qgent /agent-application approve <applicationId> or "
-                + "@Qgent /agent-application reject <applicationId> in the default Topic.")
+                + "Summarize the applications and ask the project admin which application IDs to approve or reject.")
     public ToolOutput listPendingAgentApplications() {
         return call(() -> {
             List<AgentEntity> pending = applications.pendingApplications(actor, projectId);
@@ -114,13 +111,12 @@ public class AgentApplicationTools {
     @Tool(
         name = "approve_agent_application",
         description =
-            "Approve a pending custom Agent application when the project admin's triggering message in the "
-                + "default Topic is @Qgent /agent-application approve <applicationId>.")
+            "Approve a pending custom Agent application after the project admin explicitly agrees to approve that application.")
     public ToolOutput approveAgentApplication(
         @ToolParam(description = "Pending applicationId from list_pending_agent_applications")
         String applicationId) {
         return call(() -> {
-            AgentEntity agent = applications.approve(actor, projectId, parseId(applicationId), triggerMessageId);
+            AgentEntity agent = applications.approve(actor, projectId, parseId(applicationId));
             return ToolOutput.ok(
                 "Approved agent application (applicationId="
                     + agent.getId()
@@ -136,13 +132,12 @@ public class AgentApplicationTools {
     @Tool(
         name = "reject_agent_application",
         description =
-            "Reject a pending custom Agent application when the project admin's triggering message in the "
-                + "default Topic is @Qgent /agent-application reject <applicationId>.")
+            "Reject a pending custom Agent application after the project admin explicitly asks to reject that application.")
     public ToolOutput rejectAgentApplication(
         @ToolParam(description = "Pending applicationId from list_pending_agent_applications")
         String applicationId) {
         return call(() -> {
-            AgentEntity agent = applications.reject(actor, projectId, parseId(applicationId), triggerMessageId);
+            AgentEntity agent = applications.reject(actor, projectId, parseId(applicationId));
             return ToolOutput.ok(
                 "Rejected agent application (applicationId="
                     + agent.getId()
