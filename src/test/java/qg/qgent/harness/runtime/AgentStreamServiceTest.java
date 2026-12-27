@@ -451,6 +451,43 @@ class AgentStreamServiceTest {
         return service.recentRuns(run.getProjectId(), run.getTopicId(), userId, 20).getFirst();
     }
 
+    @Test
+    void streamsLivePromptTokensAndCacheHitRateAcrossRootAndChildRounds() {
+        AgentRunEntity root = run();
+        AgentRunEntity child = childOf(root);
+        when(runs.selectRecentRoots(root.getProjectId(), root.getTopicId(), false, 20))
+            .thenReturn(List.of(root));
+
+        RunStreamSink rootSink = service.sink(root);
+        RunStreamSink childSink = service.sink(child);
+
+        rootSink.usageRecorded(1000L, 600L);
+        AgentRunSnapshot afterFirst = recent(root, root.getCreatedBy());
+        assertThat(afterFirst.promptTokens()).isEqualTo(1000L);
+        assertThat(afterFirst.cachedTokens()).isEqualTo(600L);
+        assertThat(afterFirst.cacheHitRate()).isEqualTo(0.6);
+
+        childSink.usageRecorded(500L, 150L);
+        AgentRunSnapshot afterChild = recent(root, root.getCreatedBy());
+        assertThat(afterChild.promptTokens()).isEqualTo(1500L);
+        assertThat(afterChild.cachedTokens()).isEqualTo(750L);
+        assertThat(afterChild.cacheHitRate()).isEqualTo(0.5);
+
+        Map<String, Object> latestFrame = updatesOf(root).getLast();
+        assertThat(latestFrame.get("promptTokens")).isEqualTo(1500L);
+        assertThat(latestFrame.get("cachedTokens")).isEqualTo(750L);
+        assertThat(latestFrame.get("cacheHitRate")).isEqualTo(0.5);
+
+        root.setStatus(RunStatus.SUCCEEDED);
+        root.setPromptTokens(1500L);
+        root.setCachedTokens(750L);
+        rootSink.finished();
+
+        // 终态后忽略迟到的用量上报
+        rootSink.usageRecorded(999L, 999L);
+        assertThat(recent(root, root.getCreatedBy()).promptTokens()).isEqualTo(1500L);
+    }
+
     private List<RealtimeFrame> frames() {
         ArgumentCaptor<RealtimeFrame> sent = ArgumentCaptor.forClass(RealtimeFrame.class);
         verify(realtime, org.mockito.Mockito.atLeastOnce()).broadcastToUsers(any(), sent.capture());

@@ -33,6 +33,8 @@ final class AgentRunStreamState {
     private RunStatus status;
     private RunWorkspace workspace;
     private PlanAdoption planAdoption = PlanAdoption.NONE;
+    private long livePromptTokens;
+    private long liveCachedTokens;
     private volatile int round;
     private volatile boolean closed;
 
@@ -43,6 +45,8 @@ final class AgentRunStreamState {
         this.agentAvatarUrl = agentAvatarUrl;
         this.status = run.getStatus();
         this.workspace = workspace;
+        this.livePromptTokens = orZero(run.getPromptTokens());
+        this.liveCachedTokens = orZero(run.getCachedTokens());
     }
 
     AgentRunEntity run() {
@@ -103,8 +107,26 @@ final class AgentRunStreamState {
         return true;
     }
 
+    synchronized boolean addUsage(long promptTokens, long cachedTokens) {
+        if (closed || (promptTokens <= 0 && cachedTokens <= 0)) {
+            return false;
+        }
+        livePromptTokens += Math.max(0L, promptTokens);
+        liveCachedTokens += Math.max(0L, cachedTokens);
+        enqueueUpdate(status);
+        return true;
+    }
+
     synchronized LiveSnapshot snapshot() {
-        return new LiveSnapshot(status, round, revision, planAdoption, workspace, snapshotSteps());
+        return new LiveSnapshot(
+            status,
+            round,
+            revision,
+            planAdoption,
+            workspace,
+            snapshotSteps(),
+            livePromptTokens,
+            liveCachedTokens);
     }
 
     boolean startStep(
@@ -220,11 +242,14 @@ final class AgentRunStreamState {
         payload.put(
             "failureCode",
             run.getFailureCode() == null ? null : run.getFailureCode().name());
+        long promptTokens = active ? livePromptTokens : orZero(run.getPromptTokens());
+        long cachedTokens = active ? liveCachedTokens : orZero(run.getCachedTokens());
+        double hitRate = promptTokens > 0 ? (double) cachedTokens / promptTokens : 0.0;
         payload.put("round", round);
         payload.put("rounds", rounds(run));
-        payload.put("promptTokens", orZero(run.getPromptTokens()));
-        payload.put("cachedTokens", orZero(run.getCachedTokens()));
-        payload.put("cacheHitRate", cacheHitRate(run));
+        payload.put("promptTokens", promptTokens);
+        payload.put("cachedTokens", cachedTokens);
+        payload.put("cacheHitRate", hitRate);
         payload.put("revision", revision);
         payload.put("activity", activity(status, steps));
         payload.put("planAdopted", adoption.adopted());

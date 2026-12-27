@@ -228,6 +228,16 @@ public class AgentStreamService {
         public void delta(String text) {}
 
         @Override
+        public void usageRecorded(long promptTokens, long cachedTokens) {
+            if (state.isClosed()) {
+                return;
+            }
+            if (state.addUsage(promptTokens, cachedTokens)) {
+                state.drainUpdates(AgentStreamService.this::broadcast);
+            }
+        }
+
+        @Override
         public void toolStarted(String toolCallId, String toolName, String input) {
             if (state.isClosed()) {
                 return;
@@ -280,6 +290,14 @@ public class AgentStreamService {
 
         @Override
         public void delta(String text) {}
+
+        @Override
+        public void usageRecorded(long promptTokens, long cachedTokens) {
+            AgentRunStreamState root = live.get(child.getParentRunId());
+            if (root != null && root.addUsage(promptTokens, cachedTokens)) {
+                root.drainUpdates(AgentStreamService.this::broadcast);
+            }
+        }
 
         @Override
         public void toolStarted(String toolCallId, String toolName, String input) {

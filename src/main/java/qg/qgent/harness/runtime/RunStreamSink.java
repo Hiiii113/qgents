@@ -30,6 +30,11 @@ public interface RunStreamSink {
         String toolCallId, String toolName, String state, String errorCode, String output);
 
     /**
+     * 单次模型调用返回用量后增量上报，供运行中实时展示累计 token 与缓存命中率。
+     */
+    default void usageRecorded(long promptTokens, long cachedTokens) {}
+
+    /**
      * 运行终态；由收尾流程在数据库状态写好之后调用，终态取自运行记录。
      */
     void finished();

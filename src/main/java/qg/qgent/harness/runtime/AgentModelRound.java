@@ -95,6 +95,7 @@ final class AgentModelRound {
         }
         if (reply != null) {
             runMetrics.addUsage(reply.usage());
+            reportUsage(reply.usage());
             budget.recordModelReply(conversation.systemPrompt(), mainCall.sentHistory(), toolDefinitions, reply);
         }
         if (stopped(cancelled)) {
@@ -216,6 +217,7 @@ final class AgentModelRound {
         ModelClient.Reply reply = call.reply();
         if (reply != null) {
             runMetrics.addUsage(reply.usage());
+            reportUsage(reply.usage());
         }
         if (stopped(cancelled)) {
             metrics.recordLlmCall(
@@ -385,6 +387,15 @@ final class AgentModelRound {
             return new ModelCall(null, null, false, emitted.get());
         } catch (ModelFailureException failure) {
             return new ModelCall(null, failure.code(), failure.isContextLengthExceeded(), emitted.get());
+        }
+    }
+
+    private void reportUsage(ModelClient.Usage usage) {
+        if (usage == null) {
+            return;
+        }
+        if (usage.promptTokens() > 0 || usage.cachedTokens() > 0) {
+            sink.usageRecorded(usage.promptTokens(), usage.cachedTokens());
         }
     }
 

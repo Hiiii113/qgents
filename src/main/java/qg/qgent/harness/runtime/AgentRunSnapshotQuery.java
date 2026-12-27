@@ -90,6 +90,8 @@ final class AgentRunSnapshotQuery {
         PlanAdoption adoption = PlanAdoption.NONE;
         RunWorkspace workspace = null;
         List<ExecutionStep> steps = List.of();
+        long promptTokens = orZero(run.getPromptTokens());
+        long cachedTokens = orZero(run.getCachedTokens());
 
         if (state != null) {
             round = state.round();
@@ -101,6 +103,8 @@ final class AgentRunSnapshotQuery {
                 adoption = state.planAdoption();
                 workspace = state.workspace();
                 steps = state.steps();
+                promptTokens = state.promptTokens();
+                cachedTokens = state.cachedTokens();
             }
         } else if (isActive(status)) {
             steps = dbContext.stepsFor(run);
@@ -108,6 +112,7 @@ final class AgentRunSnapshotQuery {
             adoption = dbContext.planAdoptionFor(run, plans);
         }
 
+        double hitRate = promptTokens > 0 ? (double) cachedTokens / promptTokens : 0.0;
         boolean canCancel = AgentRunService.canCancel(run, userId, isAdmin);
         return new AgentRunSnapshot(
             run.getId().toString(),
@@ -125,9 +130,9 @@ final class AgentRunSnapshotQuery {
             run.getFailureCode() == null ? null : run.getFailureCode().name(),
             round,
             rounds(run),
-            orZero(run.getPromptTokens()),
-            orZero(run.getCachedTokens()),
-            cacheHitRate(run),
+            promptTokens,
+            cachedTokens,
+            hitRate,
             revision,
             activity(status, steps),
             adoption.adopted(),
@@ -259,8 +264,14 @@ final class AgentRunSnapshotQuery {
     }
 
     record LiveSnapshot(
-        RunStatus status, int round, long revision, PlanAdoption planAdoption,
-        RunWorkspace workspace, List<ExecutionStep> steps) {}
+        RunStatus status,
+        int round,
+        long revision,
+        PlanAdoption planAdoption,
+        RunWorkspace workspace,
+        List<ExecutionStep> steps,
+        long promptTokens,
+        long cachedTokens) {}
 
     record PlanAdoption(
         boolean adopted, String currentStep, int completedCount, int totalCount) {
