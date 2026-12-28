@@ -149,7 +149,8 @@ public class SandboxSessionManager {
         SandboxAllocation warm = null;
         for (SandboxAllocation candidate : sandboxes.forWorkspace(storageKey)) {
             if (sandboxes.isExpired(candidate, false)
-                || !properties.getImageProfile().equals(candidate.getImageProfile())) {
+                || !properties.getImageProfile().equals(candidate.getImageProfile())
+                || !sandboxes.isRunning(candidate)) {
                 executions.destroySandbox(candidate.getId());
             } else if (warm == null) {
                 warm = candidate;

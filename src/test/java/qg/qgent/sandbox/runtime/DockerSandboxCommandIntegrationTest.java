@@ -351,6 +351,26 @@ class DockerSandboxCommandIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nextRunReplacesAStoppedOrRemovedWarmContainer(boolean removed) throws Exception {
+        Harness harness = startHarness(null);
+        var original = harness.sessions().require(harness.workspaceId());
+        String handle = harness.runtime().find(original.sandboxId()).orElseThrow().getRuntimeHandle();
+        harness.sessions().release(harness.workspaceId(), harness.runId().getAndIncrement());
+        if (removed) {
+            docker.removeContainerCmd(handle).withForce(true).exec();
+        } else {
+            docker.stopContainerCmd(handle).withTimeout(1).exec();
+        }
+
+        var next = harness.sessions().acquire(harness.runId().get(), harness.projectId(), harness.workspaceId());
+        assertThat(next.sandboxId()).isNotEqualTo(original.sandboxId());
+        assertThat(harness.tools().runCommand("echo replacement", null, 5).text())
+            .contains("Exit code: 0", "replacement");
+        assertThatThrownBy(() -> docker.inspectContainerCmd(handle).exec()).isInstanceOf(NotFoundException.class);
+    }
+
     @Test
     void backendRestartRecoversTheSameWarmContainerWithItsRecordedDeadlines() throws Exception {
         Harness harness = startHarness(null);
@@ -369,6 +389,26 @@ class DockerSandboxCommandIntegrationTest {
         assertThat(restored.getExpiresAt()).isEqualTo(expires);
         assertThat(restored.getMaxExpiresAt()).isEqualTo(allocation.getMaxExpiresAt());
         assertThat(docker.inspectContainerCmd(restored.getRuntimeHandle()).exec().getState().getRunning()).isTrue();
+    }
+
+    @Test
+    void backendRestartDrainsLeftoverProcessesBeforeANewRunReusesTheSandbox() throws Exception {
+        Harness original = startHarness(null);
+        var originalSession = original.sessions().require(original.workspaceId());
+        ToolOutput truncated = original.tools().runCommand(
+            "echo BEFORE_RESTART; seq 1 30000; (setsid sleep 60 </dev/null >/dev/null 2>&1 & echo $! > /tmp/old-job)",
+            null, 10);
+        Matcher log = FULL_LOG_PATH.matcher(truncated.text());
+        assertThat(log.find()).isTrue();
+        assertThat(original.tools().runCommand("kill -0 $(cat /tmp/old-job)", null, 5).text())
+            .contains("Exit code: 0");
+
+        var resumed = connectHarness(original.projectId(), original.workspaceId(), original.localWorkspace(),
+            original.properties(), restartedRuntime(original), Clock.systemUTC(), original.runId().get() + 1);
+        assertThat(resumed.sessions().require(resumed.workspaceId()).sandboxId()).isEqualTo(originalSession.sandboxId());
+        assertThat(resumed.tools().runCommand(
+            "! kill -0 $(cat /tmp/old-job) 2>/dev/null && rg BEFORE_RESTART " + log.group(1), null, 5).text())
+            .contains("Exit code: 0", "BEFORE_RESTART");
     }
 
     @ParameterizedTest
@@ -392,6 +432,7 @@ class DockerSandboxCommandIntegrationTest {
         var paths = new WorkspacePathResolver(directories);
         var restarted = new DockerContainerRuntime(
             docker, harness.properties(), paths, new SandboxBindFactory(paths, harness.properties()), directories);
+        cleanups.add(() -> restarted.findAll().forEach(allocation -> restarted.destroy(allocation.getId())));
         restarted.recoverManagedContainers();
         return restarted;
     }
@@ -447,6 +488,13 @@ class DockerSandboxCommandIntegrationTest {
                 };
 
         cleanups.add(() -> runtime.findAll().forEach(allocation -> runtime.destroy(allocation.getId())));
+        return connectHarness(projectId, workspaceId, localWorkspace, properties, runtime, clock, 1L);
+    }
+
+    private Harness connectHarness(Long projectId, Long workspaceId, Path localWorkspace, SandboxProperties properties,
+                                   DockerContainerRuntime runtime, Clock clock, long firstRunId) {
+        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+        var paths = new WorkspacePathResolver(directories);
         var executor = new DockerCommandExecutor(docker, properties);
         var sandboxes = new SandboxService(runtime, properties, clock,
             new WorkspaceOperationLock(properties));
@@ -470,7 +518,7 @@ class DockerSandboxCommandIntegrationTest {
         SandboxSessionManager sessions =
             new SandboxSessionManager(sandboxes, directories, executionService, properties, workspaceMapper);
         SandboxCommands commands = new SandboxCommands(sessions, executionService);
-        var runId = new AtomicLong(1L);
+        var runId = new AtomicLong(firstRunId);
         WorkSession session =
             new WorkSession() {
                 @Override

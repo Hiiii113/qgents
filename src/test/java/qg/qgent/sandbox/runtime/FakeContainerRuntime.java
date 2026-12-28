@@ -44,6 +44,11 @@ public class FakeContainerRuntime implements ContainerRuntime {
     }
 
     @Override
+    public boolean isRunning(SandboxAllocation allocation) {
+        return allocations.containsKey(allocation.getId());
+    }
+
+    @Override
     public void stopProcesses(SandboxAllocation allocation) {}
 
     @Override

@@ -118,6 +118,7 @@ class SandboxSessionManagerTest {
         verify(executions, never()).destroySandbox(any());
         Long otherRunId = TestIds.next();
         when(sandboxes.forWorkspace(first.storageKey())).thenReturn(java.util.List.of(sandbox));
+        when(sandboxes.isRunning(sandbox)).thenReturn(true);
         assertThat(sessions.acquire(otherRunId, projectId, workspaceId).sandboxId()).isEqualTo(first.sandboxId());
         verify(sandboxes, times(1)).create(any(), any(), anyString(), anyString());
     }

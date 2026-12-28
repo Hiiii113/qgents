@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.verify;
@@ -76,7 +77,7 @@ class DockerContainerRuntimeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"labels", "renewed", "idle-expired", "lifetime-expired", "invalid", "invalid-workspace"})
+    @ValueSource(strings = {"labels", "renewed", "idle-expired", "lifetime-expired", "invalid", "invalid-workspace", "cleanup-failed"})
     void recoveryUsesRecordedDeadlines(String state) {
         var properties = new SandboxProperties();
         properties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
@@ -115,15 +116,28 @@ class DockerContainerRuntimeTest {
 
         Instant expectedActivity = createdAt;
         Instant expectedExpiry = initialExpiry;
-        if ("renewed".equals(state)) {
+        if (List.of("renewed", "cleanup-failed").contains(state)) {
             expectedActivity = now.minusSeconds(20);
             expectedExpiry = now.plusSeconds(1750);
             original.recordActivity(allocation, expectedActivity, expectedExpiry);
         }
+        if ("cleanup-failed".equals(state)) {
+            when(docker.inspectExecCmd("cleanup").exec().getExitCodeLong()).thenReturn(1L);
+            var removal = docker.removeContainerCmd("container-1").withForce(true).withRemoveVolumes(true);
+            doThrow(new IllegalStateException("Docker unavailable")).doNothing().when(removal).exec();
+        }
         var recovered = new DockerContainerRuntime(docker, properties, paths, bindFactory, directories);
         recovered.recoverManagedContainers();
 
-        if ("labels".equals(state) || "renewed".equals(state)) {
+        if ("cleanup-failed".equals(state)) {
+            var sandbox = recovered.find(allocation.getId()).orElseThrow();
+            var activity = root.resolve("metadata/sandbox-activity").resolve(allocation.getId().toString());
+            assertThat(sandbox.getStatus()).isEqualTo(SandboxAllocation.DRAIN_FAILED);
+            assertThat(activity).exists();
+            recovered.destroy(sandbox.getId());
+            assertThat(recovered.find(sandbox.getId())).isEmpty();
+            assertThat(activity).doesNotExist();
+        } else if ("labels".equals(state) || "renewed".equals(state)) {
             var sandbox = recovered.find(allocation.getId()).orElseThrow();
             assertThat(sandbox.getCreatedAt()).isEqualTo(createdAt);
             assertThat(sandbox.getLastActiveAt()).isEqualTo(expectedActivity);

@@ -115,6 +115,7 @@ class WorkspaceLeaseReadFlowTest {
         sessions.release(WORKSPACE_ID, WRITER_RUN_ID);
         verify(sandboxes, never()).destroy(writerSandbox.sandboxId());
         when(sandboxes.forWorkspace(writerSandbox.storageKey())).thenReturn(java.util.List.of(sandbox));
+        when(sandboxes.isRunning(sandbox)).thenReturn(true);
         assertThat(reader.writeFile("after.txt", "ok").isOk()).isTrue();
         assertThat(workspaceDirectory.resolve("after.txt")).hasContent("ok");
         assertThat(sessions.acquire(READER_RUN_ID, PROJECT_ID, WORKSPACE_ID).sandboxId())

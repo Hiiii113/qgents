@@ -35,6 +35,8 @@ public interface ContainerRuntime {
      */
     boolean isWorkspaceInUse(String workspaceStorageKey);
 
+    boolean isRunning(SandboxAllocation allocation);
+
     void stopProcesses(SandboxAllocation allocation);
 
     void recordActivity(SandboxAllocation allocation, Instant lastActiveAt, Instant expiresAt);

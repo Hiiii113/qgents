@@ -24,6 +24,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -226,6 +227,16 @@ public class DockerContainerRuntime implements ContainerRuntime {
     }
 
     @Override
+    public boolean isRunning(SandboxAllocation allocation) {
+        try {
+            return Boolean.TRUE.equals(docker.inspectContainerCmd(allocation.getRuntimeHandle())
+                .exec().getState().getRunning());
+        } catch (NotFoundException alreadyRemoved) {
+            return false;
+        }
+    }
+
+    @Override
     public void stopProcesses(SandboxAllocation allocation) {
         DockerExecutionProcesses.stop(docker, allocation.getRuntimeHandle(), null);
     }
@@ -271,18 +282,13 @@ public class DockerContainerRuntime implements ContainerRuntime {
             return;
         }
         try {
-            docker.removeContainerCmd(allocation.getRuntimeHandle())
-                .withForce(true)
-                .withRemoveVolumes(true)
-                .exec();
+            removeContainer(allocation.getRuntimeHandle());
             removeActivity(sandboxId);
             log.info(
                 "sandbox container removed sandboxId={} agentRunId={} containerId={}",
                 sandboxId,
                 allocation.getAgentRunId(),
                 allocation.getRuntimeHandle());
-        } catch (NotFoundException alreadyRemoved) {
-            removeActivity(sandboxId);
         } catch (RuntimeException exception) {
             allocations.putIfAbsent(sandboxId, allocation);
             throw new SandboxException(
@@ -316,28 +322,37 @@ public class DockerContainerRuntime implements ContainerRuntime {
 
         Instant now = Instant.now();
         for (Container container : containers) {
-            SandboxAllocation allocation = null;
-            try {
-                allocation = allocationFrom(container);
-                Boolean running =
-                    docker.inspectContainerCmd(container.getId())
-                        .exec()
-                        .getState()
-                        .getRunning();
-                if (!Boolean.TRUE.equals(running)
-                    || !now.isBefore(allocation.getExpiresAt())
-                    || !now.isBefore(allocation.getMaxExpiresAt())) {
-                    removeContainerQuietly(container.getId());
-                    removeActivity(allocation.getId());
-                    continue;
-                }
+            recoverContainer(container, now);
+        }
+    }
+
+    private void recoverContainer(Container container, Instant now) {
+        SandboxAllocation allocation;
+        try {
+            allocation = allocationFrom(container);
+        } catch (IllegalArgumentException | DateTimeParseException | SandboxException | IOException exception) {
+            log.warn("清理恢复信息无效的受管容器，containerId={}", container.getId());
+            removeContainer(container.getId());
+            return;
+        }
+
+        allocations.put(allocation.getId(), allocation);
+        try {
+            if (now.isBefore(allocation.getExpiresAt())
+                && now.isBefore(allocation.getMaxExpiresAt()) && isRunning(allocation)) {
                 stopProcesses(allocation);
-                allocations.put(allocation.getId(), allocation);
-            } catch (RuntimeException | IOException exception) {
-                log.warn("清理无法恢复的受管容器，containerId={}", container.getId());
-                removeContainerQuietly(container.getId());
-                if (allocation != null) removeActivity(allocation.getId());
+                return;
             }
+        } catch (RuntimeException exception) {
+            log.warn("无法恢复受管容器，containerId={}", container.getId(), exception);
+        }
+
+        // Retain the allocation and activity record if Docker cannot remove the container yet.
+        allocation.setStatus(SandboxAllocation.DRAIN_FAILED);
+        try {
+            destroy(allocation.getId());
+        } catch (SandboxException exception) {
+            log.warn("受管容器清理失败，将重试，containerId={}", container.getId(), exception);
         }
     }
 
@@ -431,9 +446,17 @@ public class DockerContainerRuntime implements ContainerRuntime {
             return;
         }
         try {
-            docker.removeContainerCmd(containerId).withForce(true).withRemoveVolumes(true).exec();
+            removeContainer(containerId);
         } catch (RuntimeException exception) {
             log.warn("清理 Docker 容器失败，containerId={}", containerId);
+        }
+    }
+
+    private void removeContainer(String containerId) {
+        try {
+            docker.removeContainerCmd(containerId).withForce(true).withRemoveVolumes(true).exec();
+        } catch (NotFoundException alreadyRemoved) {
+            // An externally removed container needs no further cleanup.
         }
     }
 

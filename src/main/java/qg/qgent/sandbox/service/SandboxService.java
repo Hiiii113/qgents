@@ -180,6 +180,10 @@ public class SandboxService {
             .toList();
     }
 
+    public boolean isRunning(SandboxAllocation allocation) {
+        return runtime.isRunning(allocation);
+    }
+
     public void stopProcesses(SandboxAllocation allocation) {
         runtime.stopProcesses(allocation);
     }
