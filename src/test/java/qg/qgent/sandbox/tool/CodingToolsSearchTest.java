@@ -24,6 +24,7 @@ import qg.qgent.sandbox.execution.handler.FileWriteTool;
 import qg.qgent.sandbox.execution.handler.RepositoryFileResolver;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
 import qg.qgent.sandbox.service.SandboxFiles;
+import qg.qgent.skill.service.ProjectSkillLock;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkSession;
@@ -36,31 +37,51 @@ class CodingToolsSearchTest {
     @TempDir Path root;
     private Path workspace;
     private CodingTools tools;
+    private SandboxFiles files;
 
     @BeforeEach
     void setUp() {
-        WorkspacePathResolver paths =
-            new WorkspacePathResolver(new ProjectDirectoryService(root.toString(), root.toString()));
+        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+        WorkspacePathResolver paths = new WorkspacePathResolver(directories);
         RepositoryFileResolver resolver = new RepositoryFileResolver();
         WorkspaceMapper mapper = mock(WorkspaceMapper.class);
         WorkspaceEntity entity = new WorkspaceEntity();
         entity.setId(WORKSPACE_ID);
         entity.setProjectId(PROJECT_ID);
         when(mapper.selectById(WORKSPACE_ID)).thenReturn(entity);
-        SandboxFiles files =
+        files =
             new SandboxFiles(
                 paths,
                 mapper,
                 new FileReadTool(resolver),
                 new FileWriteTool(resolver),
                 new FileEditTool(resolver),
-                new FileSearchTool(resolver));
+                new FileSearchTool(resolver),
+                directories,
+                new ProjectSkillLock());
         workspace = paths.resolveLocal(PROJECT_ID + "/workspaces/" + WORKSPACE_ID);
         WorkSession session = mock(WorkSession.class);
         when(session.workspaceId()).thenReturn(WORKSPACE_ID);
         when(session.readableWorkspaceId()).thenReturn(WORKSPACE_ID);
         when(session.ensureLease()).thenReturn(WORKSPACE_ID);
-        tools = new CodingTools(session, files);
+        tools = new CodingTools(PROJECT_ID, session, files);
+    }
+
+    @Test
+    void findsAndGrepsSkillsWithReusablePathsEvenWithoutAWorkspace() throws Exception {
+        Path skill = Files.createDirectories(root.resolve("7/skills/review/references"));
+        Files.writeString(skill.resolve("checklist.md"), "needle\n");
+        var withoutWorkspace = new CodingTools(PROJECT_ID, mock(WorkSession.class), files);
+
+        assertThat(withoutWorkspace.findFiles("**/*.md", "/qgents/skills", null).text())
+            .isEqualTo("/qgents/skills/review/references/checklist.md");
+        assertThat(withoutWorkspace.grepSearch("needle", true, "/qgents/skills/review", "*.md", false,
+            null, null, List.of("/qgents/skills/review/references/checklist.md")).text())
+            .isEqualTo("/qgents/skills/review/references/checklist.md:1:needle");
+
+        write("README.md", "needle\n");
+        assertThat(tools.grepSearch("needle", true, "/qgents/skills", null, false, "files",
+            null, List.of("README.md")).text()).isEqualTo("/qgents/skills/review/references/checklist.md\nREADME.md");
     }
 
     @Test

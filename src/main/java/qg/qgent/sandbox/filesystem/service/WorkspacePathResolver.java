@@ -65,6 +65,10 @@ public class WorkspacePathResolver {
         return projects.dockerHostProjectRoot(parse(storageKey).projectId()).resolve(".git");
     }
 
+    public Path resolveDockerHostSkills(String storageKey) {
+        return projects.dockerHostSkillsRoot(projectId(storageKey));
+    }
+
     /**
      * 容器内 Workspace 目录的相对位置，例如 {@code workspaces/11}。
      */
@@ -74,6 +78,10 @@ public class WorkspacePathResolver {
 
     public static Long workspaceId(String storageKey) {
         return Long.valueOf(parse(storageKey).directory());
+    }
+
+    public static Long projectId(String storageKey) {
+        return parse(storageKey).projectId();
     }
 
     private static Match parse(String storageKey) {

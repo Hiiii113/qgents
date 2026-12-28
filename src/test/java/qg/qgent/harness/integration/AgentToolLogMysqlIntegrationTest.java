@@ -116,6 +116,7 @@ import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.service.SkillService;
+import qg.qgent.skill.service.ProjectSkillLock;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
@@ -330,7 +331,9 @@ class AgentToolLogMysqlIntegrationTest {
                         new FileReadTool(fileResolver),
                         new FileWriteTool(fileResolver),
                         new FileEditTool(fileResolver),
-                        new FileSearchTool(fileResolver));
+                        new FileSearchTool(fileResolver),
+                        directories,
+                        new ProjectSkillLock());
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
         when(workspaces.findByTopic(projectId, topicId)).thenReturn(java.util.Optional.of(ws));

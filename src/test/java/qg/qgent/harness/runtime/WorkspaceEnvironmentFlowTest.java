@@ -572,10 +572,12 @@ class WorkspaceEnvironmentFlowTest {
                             return ToolOutput.ok("src/App.java");
                         });
         when(fx.codeAccess.grepSearch(
+                        eq(fx.projectId),
                         anyLong(),
                         anyString(),
                         anyBoolean(),
                         eq(List.of("src", "README.md")),
+                        eq(List.of()),
                         any(),
                         anyBoolean(),
                         any(FileSearchTool.GrepMode.class),

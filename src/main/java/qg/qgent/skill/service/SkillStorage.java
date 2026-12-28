@@ -72,8 +72,11 @@ class SkillStorage {
     }
 
     List<SkillFileEntry> files(SkillEntity skill) {
+        return files(requireSkillDirectory(skill.getProjectId(), skill.getDirectoryName()));
+    }
+
+    List<SkillFileEntry> files(Path directory) {
         try {
-            Path directory = directory(skill);
             List<SkillFileEntry> files = new ArrayList<>();
             Files.walkFileTree(directory, new SimpleFileVisitor<>() {
                 @Override
@@ -103,7 +106,11 @@ class SkillStorage {
     }
 
     String document(SkillEntity skill) {
-        String content = read(skill, ENTRYPOINT).content();
+        return document(requireSkillDirectory(skill.getProjectId(), skill.getDirectoryName()));
+    }
+
+    String document(Path directory) {
+        String content = read(directory, ENTRYPOINT).content();
         if (content == null) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_SKILL_DOCUMENT",
                 "SKILL.md 必须为不超过 256 KiB 的 UTF-8 文本");
@@ -112,6 +119,10 @@ class SkillStorage {
     }
 
     SkillFileContentResponse read(SkillEntity skill, String relative) {
+        return read(requireSkillDirectory(skill.getProjectId(), skill.getDirectoryName()), relative);
+    }
+
+    private SkillFileContentResponse read(Path directory, String relative) {
         String[] parts = relative.split("/", -1);
         for (String part : parts) {
             if (!SkillDirectoryNames.isSafeSegment(part)) {
@@ -119,7 +130,7 @@ class SkillStorage {
             }
         }
         try {
-            Path current = directory(skill);
+            Path current = directory;
             for (int i = 0; i < parts.length - 1; i++) {
                 Path parent = current.resolve(parts[i]);
                 current = requireDirectory(parent, parent);
@@ -162,7 +173,7 @@ class SkillStorage {
     Removal stageRemoval(SkillEntity skill) throws IOException {
         Path directory;
         try {
-            directory = directory(skill);
+            directory = directory(skill.getProjectId(), skill.getDirectoryName());
         } catch (NoSuchFileException missing) {
             return null;
         }
@@ -177,16 +188,25 @@ class SkillStorage {
         return new Removal(directory, staged);
     }
 
-    private Path directory(SkillEntity skill) throws IOException {
-        if (!SkillDirectoryNames.isSafeSegment(skill.getDirectoryName())) {
+    Path requireSkillDirectory(Long projectId, String name) {
+        try {
+            return directory(projectId, name);
+        } catch (NoSuchFileException error) {
+            throw fileNotFound();
+        } catch (IOException error) {
+            throw new UncheckedIOException("读取 Skill 目录失败", error);
+        }
+    }
+
+    private Path directory(Long projectId, String name) throws IOException {
+        if (name == null || !SkillDirectoryNames.isSafeSegment(name)) {
             throw invalidPath();
         }
-        Path project = directories.projectRootPath(skill.getProjectId());
+        Path project = directories.projectRootPath(projectId);
         Path projectReal = requireDirectory(project, project.getParent().toRealPath().resolve(project.getFileName()));
-        Path root = directories.skillsRootPath(skill.getProjectId());
+        Path root = directories.skillsRootPath(projectId);
         Path rootReal = requireDirectory(root, projectReal.resolve(root.getFileName()));
-        return requireDirectory(directories.skillDirectory(skill.getProjectId(), skill.getDirectoryName()),
-            rootReal.resolve(skill.getDirectoryName()));
+        return requireDirectory(directories.skillDirectory(projectId, name), rootReal.resolve(name));
     }
 
     private Path requireDirectory(Path path, Path expected) throws IOException {

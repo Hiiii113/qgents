@@ -32,7 +32,7 @@ public final class SkillDirectoryNames {
         return RESERVED.matcher(candidate).matches() ? "_" + candidate : candidate;
     }
 
-    static boolean isSafeSegment(String name) {
+    public static boolean isSafeSegment(String name) {
         return !name.isEmpty() && !ILLEGAL.matcher(name).find()
             && !RESERVED.matcher(name).matches() && name.equals(trimEnd(name))
             && name.getBytes(StandardCharsets.UTF_8).length <= MAX_NAME_BYTES;

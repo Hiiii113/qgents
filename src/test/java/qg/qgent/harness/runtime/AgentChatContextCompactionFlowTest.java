@@ -231,6 +231,36 @@ class AgentChatContextCompactionFlowTest extends AgentChatTestSupport {
     }
 
     @Test
+    void savingSkillInDirectChatRefreshesOnlyTheNextRunsCatalog() {
+        Long actor = TestIds.next(), project = TestIds.next(), topic = TestIds.next(), skillId = TestIds.next();
+        ModelClient model = model();
+        var fixture = fixture(model, actor, project, topic, null, childExecutor);
+        var catalog = new AtomicReference<List<ContextSkill>>(List.of());
+        when(fixture.skills().publishedCatalog(actor, project)).thenAnswer(invocation -> catalog.get());
+        when(fixture.skills().saveSkill(actor, project, "review")).thenAnswer(invocation -> {
+            catalog.set(List.of(new ContextSkill(skillId, "Patch Review", "Review a patch")));
+            return new SkillService.SavedSkill(skillId, "review", "Patch Review", true);
+        });
+
+        var requests = new CopyOnWriteArrayList<ModelClient.Request>();
+        when(model.streamAttempt(any(), any(), any())).thenAnswer(invocation -> {
+            requests.add(invocation.getArgument(0));
+            return requests.size() == 1 ? toolCall("save_skill", "{\"directory\":\"review\"}") : reply("Done.");
+        });
+        var task = AgentChatService.TaskRun.forTask(fixture.agentId(), project, topic, actor, true);
+        assertThat(fixture.service().runTask(task, "Register the Skill").status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(fixture.service().runTask(task, "Use the Skill").status()).isEqualTo(RunStatus.SUCCEEDED);
+
+        assertThat(requests).hasSize(3);
+        assertThat(requests.getFirst().tools()).extracting(ModelClient.ToolDefinition::name)
+            .contains("activate_skill", "save_skill", "read_file");
+        String original = text(requests.getFirst().messages().getFirst());
+        assertThat(original).doesNotContain("<skills>");
+        assertThat(text(requests.get(1).messages().getFirst())).isEqualTo(original);
+        assertThat(text(requests.getLast().messages().getFirst())).contains("<skills>", "Patch Review");
+    }
+
+    @Test
     void foldsEarlierSkillResultAt80PercentAndReReadingSkillReturnsUpdatedBody() {
         Long actor = TestIds.next(),
                 project = TestIds.next(),
@@ -298,7 +328,7 @@ class AgentChatContextCompactionFlowTest extends AgentChatTestSupport {
 
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
         when(fixture.skills().activateSkill(actor, project, skillId))
-                .thenAnswer(invocation -> currentSkillBody.get());
+                .thenAnswer(invocation -> new SkillService.ActivatedSkill("release-guide", currentSkillBody.get(), List.of()));
 
         AgentChatService.Outcome outcome =
                 fixture.service()
@@ -331,7 +361,7 @@ class AgentChatContextCompactionFlowTest extends AgentChatTestSupport {
         ModelMessage.ToolResponseMessage latestResponses =
                 (ModelMessage.ToolResponseMessage) requests.get(8).messages().getLast();
         assertThat(latestResponses.responses().getFirst().id()).isEqualTo("call-skill-2");
-        assertThat(latestResponses.responses().getFirst().responseData()).isEqualTo(skillV2);
+        assertThat(latestResponses.responses().getFirst().responseData()).endsWith("\nSKILL.md:\n" + skillV2);
     }
 
     @Test

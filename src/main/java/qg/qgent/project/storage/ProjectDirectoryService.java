@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 @Component
 public class ProjectDirectoryService {
     public static final String CACHE_DIRECTORY = "caches";
+    public static final String CONTAINER_SKILLS_ROOT = "/qgents/skills";
 
     private final Path root;
     private final Path dockerHostRoot;
@@ -49,7 +50,19 @@ public class ProjectDirectoryService {
     }
 
     public Path skillsRoot(Long projectId) {
-        return create(skillsRootPath(projectId));
+        Path project = projectRootPath(projectId);
+        Path skills = skillsRootPath(projectId);
+        try {
+            if (!checkedDirectory(project, skills)) {
+                Files.createDirectories(skills);
+                if (!checkedDirectory(project, skills)) {
+                    throw new NoSuchFileException(skills.toString());
+                }
+            }
+            return skills.toRealPath();
+        } catch (IOException error) {
+            throw new UncheckedIOException("Unable to open project skills directory", error);
+        }
     }
 
     public Path skillsRootPath(Long projectId) {

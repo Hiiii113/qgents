@@ -89,6 +89,7 @@ final class ToolStepSummary {
             case "read_chat_message" -> "读取聊天消息";
             case "read_attachment" -> "读取附件";
             case "activate_skill" -> "加载 Skill";
+            case "save_skill" -> "保存 Skill";
             case "send_topic_message" -> "发送 Topic 消息";
             case "send_direct_message" -> "发送私聊消息";
             case "update_plan" -> "更新计划";

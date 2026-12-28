@@ -69,7 +69,23 @@ class ActivateSkillToolTest {
         ToolOutput output = callback.execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(output.isOk()).isTrue();
         assertThat(output.errorCode()).isNull();
-        assertThat(output.text()).isEqualTo(rawBody);
+        assertThat(output.text()).endsWith("\nSKILL.md:\n" + rawBody);
+    }
+
+    @Test
+    void returnsCanonicalDirectoryAndSortedSupplementaryPaths() throws IOException {
+        Long skillId = TestIds.next();
+        SkillEntity skill = skill(skillId, "review-2", "Review the patch.");
+        skill.setName("Project Review");
+        when(mapper.findActiveById(projectId, skillId)).thenReturn(skill);
+        Path directory = directories.skillDirectory(projectId, "review-2");
+        Files.writeString(Files.createDirectories(directory.resolve("scripts")).resolve("check.sh"), "echo done");
+        Files.writeString(Files.createDirectories(directory.resolve("references")).resolve("review.md"), "Checklist");
+
+        ToolOutput output = activateSkillCallback().execute("{\"skillId\":\"" + skillId + "\"}");
+        assertThat(output.isOk()).isTrue();
+        assertThat(output.text()).isEqualTo("Skill directory: /qgents/skills/review-2\n"
+            + "Supplementary files:\n- references/review.md\n- scripts/check.sh\n\nSKILL.md:\nReview the patch.");
     }
 
     @Test
@@ -83,7 +99,7 @@ class ActivateSkillToolTest {
 
             ToolOutput output = callback.execute("{\"skillId\":\"" + skillId + "\"}");
             assertThat(output.isOk()).isTrue();
-            assertThat(output.text()).isEqualTo(body);
+            assertThat(output.text()).endsWith("\nSKILL.md:\n" + body);
         }
     }
 
@@ -100,10 +116,10 @@ class ActivateSkillToolTest {
         ToolOutput second = callback.execute("{\"skillId\":\"" + skillId + "\"}");
 
         assertThat(first.isOk()).isTrue();
-        assertThat(first.text()).isEqualTo("v1 原始规范");
+        assertThat(first.text()).endsWith("\nSKILL.md:\n" + "v1 原始规范");
         assertThat(second.isOk()).isTrue();
         assertThat(second.text())
-                .isEqualTo("v2 更新后的完整规范")
+                .endsWith("\nSKILL.md:\n" + "v2 更新后的完整规范")
                 .doesNotContain("alreadyActivated", "budget", "\"ok\"");
     }
 
@@ -117,7 +133,7 @@ class ActivateSkillToolTest {
         ToolCallback callback = activateSkillCallback();
         ToolOutput first = callback.execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(first.isOk()).isTrue();
-        assertThat(first.text()).isEqualTo("旧版发布内容");
+        assertThat(first.text()).endsWith("\nSKILL.md:\n" + "旧版发布内容");
 
         ToolOutput afterDisable = callback.execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(afterDisable.isFailed()).isTrue();
@@ -155,7 +171,7 @@ class ActivateSkillToolTest {
         ToolCallback callback = activateSkillCallback();
         ToolOutput allowed = callback.execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(allowed.isOk()).isTrue();
-        assertThat(allowed.text()).isEqualTo("受限项目规范");
+        assertThat(allowed.text()).endsWith("\nSKILL.md:\n" + "受限项目规范");
 
         ToolOutput revoked = callback.execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(revoked.isFailed()).isTrue();

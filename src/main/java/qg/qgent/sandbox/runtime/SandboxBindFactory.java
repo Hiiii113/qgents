@@ -13,8 +13,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import static qg.qgent.project.storage.ProjectDirectoryService.CONTAINER_SKILLS_ROOT;
+
 /**
- * 挂载项目共享 Git 数据、当前 Workspace 和可选的 Git 默认身份配置。
+ * 挂载项目共享 Git 数据、Skill 目录、当前 Workspace 和可选的 Git 默认身份配置。
  * <p>
  * 其他 Workspace 的普通工作文件不挂载；共享 Git 数据是同一项目各 worktree 的既定共同存储，
  * 不能据此宣称 Workspace 之间是互相独立的 Git 仓库或严格安全隔离。
@@ -47,6 +49,10 @@ public class SandboxBindFactory {
         binds.add(new Bind(
             paths.resolveDockerHost(key).toString(),
             new Volume("/workspace"),
+            AccessMode.rw));
+        binds.add(new Bind(
+            paths.resolveDockerHostSkills(key).toString(),
+            new Volume(CONTAINER_SKILLS_ROOT),
             AccessMode.rw));
         if (properties.hasGitIdentity()) {
             // 只读挂载，避免沙箱内命令改写下一次容器使用的默认身份。

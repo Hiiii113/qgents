@@ -124,6 +124,18 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     @Test
+    void runsSkillScriptsAndWritesBackToTheProjectSkillDirectory() throws Exception {
+        Harness harness = startHarness(null);
+        Path skill = Files.createDirectories(root.resolve(harness.projectId() + "/skills/review"));
+        Files.writeString(skill.resolve("check.sh"), "echo skill-executed > /qgents/skills/review/result.txt\n");
+
+        ToolOutput result = harness.tools().runCommand("sh /qgents/skills/review/check.sh", null, 30);
+
+        assertThat(result.text()).contains("Exit code: 0");
+        assertThat(Files.readString(skill.resolve("result.txt"))).isEqualTo("skill-executed\n");
+    }
+
+    @Test
     void dualStreamsMultibyteAndNonZeroExitWorkInRealSandbox() throws Exception {
         Harness harness = startHarness(null);
 

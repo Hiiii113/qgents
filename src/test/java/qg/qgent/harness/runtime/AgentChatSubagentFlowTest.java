@@ -132,7 +132,10 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
                                     .contains(
                                             "read_attachment",
                                             "read_memory",
-                                            "write_memory");
+                                            "write_memory",
+                                            "activate_skill",
+                                            "save_skill",
+                                            "read_file");
                             yield toolCall("start_subagent", "{\"instruction\":\"独立分析接口\"}");
                         }
                         case 2 -> {
@@ -181,7 +184,7 @@ class AgentChatSubagentFlowTest extends AgentChatTestSupport {
                         "continue_subagent",
                         "stop_subagent",
                         "cancel_agent")
-                .contains("read_attachment");
+                .contains("read_attachment", "activate_skill", "save_skill", "read_file");
         verify(fixture.messages())
                 .sendAsAgent(
                         eq(fixture.agentId()),

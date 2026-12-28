@@ -17,18 +17,32 @@ public interface SkillMapper extends BaseMapper<SkillEntity> {
 
     int transition(@Param("skill") SkillEntity skill, @Param("target") String target);
 
+    int refreshMetadata(@Param("skill") SkillEntity skill, @Param("name") String name,
+                        @Param("description") String description);
+
     List<SkillEntity> listSkills(
         @Param("projectId") Long projectId,
         @Param("status") String status);
 
     default boolean nameExists(Long projectId, String name) {
+        return nameExists(projectId, name, null);
+    }
+
+    default boolean nameExists(Long projectId, String name, Long excludingId) {
         return exists(Wrappers.<SkillEntity>lambdaQuery()
             .eq(SkillEntity::getProjectId, projectId)
-            .eq(SkillEntity::getName, name));
+            .eq(SkillEntity::getName, name)
+            .ne(excludingId != null, SkillEntity::getId, excludingId));
     }
 
     default boolean directoryExists(Long projectId, String directoryName) {
         return exists(Wrappers.<SkillEntity>lambdaQuery()
+            .eq(SkillEntity::getProjectId, projectId)
+            .eq(SkillEntity::getDirectoryName, directoryName));
+    }
+
+    default SkillEntity findByDirectoryName(Long projectId, String directoryName) {
+        return selectOne(Wrappers.<SkillEntity>lambdaQuery()
             .eq(SkillEntity::getProjectId, projectId)
             .eq(SkillEntity::getDirectoryName, directoryName));
     }

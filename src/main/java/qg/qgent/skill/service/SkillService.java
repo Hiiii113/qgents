@@ -114,13 +114,7 @@ public class SkillService {
         }
         var directory = storage.create(projectId, document.name(), candidate.files(),
             name -> skillMapper.directoryExists(projectId, name));
-        SkillEntity skill = new SkillEntity();
-        skill.setProjectId(projectId);
-        skill.setCreatedBy(actor);
-        skill.setDirectoryName(directory.getFileName().toString());
-        skill.setName(document.name());
-        skill.setDescription(document.description());
-        skill.setStatus("ACTIVE");
+        SkillEntity skill = newSkill(actor, projectId, directory.getFileName().toString(), document);
         try {
             return transactions.execute(status -> {
                 skillMapper.insert(skill);
@@ -132,6 +126,59 @@ public class SkillService {
                 throw nameConflict();
             }
             throw error;
+        }
+    }
+
+    private SkillEntity newSkill(Long actor, Long projectId, String directoryName, SkillDocument document) {
+        SkillEntity skill = new SkillEntity();
+        skill.setProjectId(projectId);
+        skill.setCreatedBy(actor);
+        skill.setDirectoryName(directoryName);
+        skill.setName(document.name());
+        skill.setDescription(document.description());
+        skill.setStatus("ACTIVE");
+        return skill;
+    }
+
+    public record SavedSkill(Long id, String directoryName, String name, boolean created) {}
+
+    public SavedSkill saveSkill(Long actor, Long projectId, String directoryName) {
+        access.requireProjectMember(projectId, actor);
+        return lock.withLock(projectId, () -> {
+            var directory = storage.requireSkillDirectory(projectId, directoryName);
+            String canonicalName = directory.getFileName().toString();
+            SkillDocument document = SkillDocument.parse(storage.document(directory));
+            SavedSkill saved = registerDirectory(actor, projectId, canonicalName, document);
+            publish(saved.created() ? "skill.created" : "skill.updated", projectId, saved.id());
+            return saved;
+        });
+    }
+
+    private SavedSkill registerDirectory(Long actor, Long projectId, String directoryName, SkillDocument document) {
+        try {
+            return transactions.execute(status -> {
+                SkillEntity existing = skillMapper.findByDirectoryName(projectId, directoryName);
+                if (existing != null && !existing.getDirectoryName().equals(directoryName)) {
+                    throw directoryConflict();
+                }
+                Long id = existing == null ? null : existing.getId();
+                if (skillMapper.nameExists(projectId, document.name(), id)) {
+                    throw nameConflict();
+                }
+                if (existing != null) {
+                    requireChanged(skillMapper.refreshMetadata(existing, document.name(), document.description()));
+                    return new SavedSkill(id, directoryName, document.name(), false);
+                }
+                SkillEntity created = newSkill(actor, projectId, directoryName, document);
+                skillMapper.insert(created);
+                return new SavedSkill(created.getId(), directoryName, document.name(), true);
+            });
+        } catch (DuplicateKeyException error) {
+            SkillEntity existing = skillMapper.findByDirectoryName(projectId, directoryName);
+            if (skillMapper.nameExists(projectId, document.name(), existing == null ? null : existing.getId())) {
+                throw nameConflict();
+            }
+            throw directoryConflict();
         }
     }
 
@@ -249,12 +296,18 @@ public class SkillService {
         return new ApiException(HttpStatus.CONFLICT, "SKILL_NAME_CONFLICT", "项目内已存在同名 Skill");
     }
 
+    private ApiException directoryConflict() {
+        return new ApiException(HttpStatus.CONFLICT, "SKILL_DIRECTORY_CONFLICT", "Skill 目录名与已注册的目录冲突");
+    }
+
     public List<ContextSkill> publishedCatalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
         return skillMapper.listActiveCatalog(projectId);
     }
 
-    public String activateSkill(Long actor, Long projectId, Long skillId) {
+    public record ActivatedSkill(String directoryName, String content, List<String> supplementaryFiles) {}
+
+    public ActivatedSkill activateSkill(Long actor, Long projectId, Long skillId) {
         access.requireProjectMember(projectId, actor);
         return lock.withLock(projectId, () -> {
             SkillEntity skill = skillMapper.findActiveById(projectId, skillId);
@@ -262,7 +315,11 @@ public class SkillService {
                 throw new ApiException(
                     HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、已停用或无权访问");
             }
-            return storage.document(skill);
+            var directory = storage.requireSkillDirectory(projectId, skill.getDirectoryName());
+            String content = storage.document(directory);
+            var supplementaryFiles = storage.files(directory).stream().map(SkillFileEntry::path)
+                .filter(path -> !path.equals(SkillImportArchive.ENTRYPOINT)).toList();
+            return new ActivatedSkill(directory.getFileName().toString(), content, supplementaryFiles);
         });
     }
 }

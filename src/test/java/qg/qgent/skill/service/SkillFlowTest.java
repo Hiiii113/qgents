@@ -222,7 +222,7 @@ class SkillFlowTest {
         String id = create("example");
         authenticate(2L);
         var tool = new ActivateSkillTool(service, 2L, 1L);
-        assertThat(tool.activateSkill(id).text()).isEqualTo(ORIGINAL);
+        assertThat(tool.activateSkill(id).text()).endsWith("\nSKILL.md:\n" + ORIGINAL);
         mvc.perform(post(ROOT + "/" + id + "/enable")).andExpect(status().isConflict())
             .andExpect(jsonPath("$.error.code").value("SKILL_STATE_CONFLICT"));
         action(id, "disable").andExpect(jsonPath("$.data.status").value("DISABLED"));
@@ -234,7 +234,7 @@ class SkillFlowTest {
         assertThat(tool.activateSkill(id).errorCode()).isEqualTo("SKILL_NOT_AVAILABLE");
         action(id, "enable").andExpect(jsonPath("$.data.status").value("ACTIVE"));
         verify(events).publish(eq(1L), isNull(), eq("skill.enabled"), eq(id), any());
-        assertThat(tool.activateSkill(id).text()).isEqualTo(ORIGINAL);
+        assertThat(tool.activateSkill(id).text()).endsWith("\nSKILL.md:\n" + ORIGINAL);
     }
 
     @Test
