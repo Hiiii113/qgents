@@ -2,6 +2,8 @@ package qg.qgent.sandbox.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -392,7 +394,7 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     @Test
-    void backendRestartDrainsLeftoverProcessesBeforeANewRunReusesTheSandbox() throws Exception {
+    void backendRestartRetriesDockerDiscoveryBeforeANewRunReusesTheSandbox() throws Exception {
         Harness original = startHarness(null);
         var originalSession = original.sessions().require(original.workspaceId());
         ToolOutput truncated = original.tools().runCommand(
@@ -403,8 +405,19 @@ class DockerSandboxCommandIntegrationTest {
         assertThat(original.tools().runCommand("kill -0 $(cat /tmp/old-job)", null, 5).text())
             .contains("Exit code: 0");
 
+        DockerClient reconnecting = mock(DockerClient.class, delegatesTo(docker));
+        doThrow(new IllegalStateException("Docker is temporarily unavailable"))
+            .doThrow(new IllegalStateException("Docker is still unavailable"))
+            .doAnswer(invocation -> docker.listContainersCmd()).when(reconnecting).listContainersCmd();
+        var restarted = restartedRuntime(original, reconnecting);
+        long nextRunId = original.runId().get() + 1;
+        assertThatThrownBy(() -> connectHarness(original.projectId(), original.workspaceId(), original.localWorkspace(),
+            original.properties(), restarted, Clock.systemUTC(), nextRunId))
+            .isInstanceOfSatisfying(ApiException.class,
+                failure -> assertThat(failure.code()).isEqualTo("DOCKER_RECOVERY_PENDING"));
+
         var resumed = connectHarness(original.projectId(), original.workspaceId(), original.localWorkspace(),
-            original.properties(), restartedRuntime(original), Clock.systemUTC(), original.runId().get() + 1);
+            original.properties(), restarted, Clock.systemUTC(), nextRunId);
         assertThat(resumed.sessions().require(resumed.workspaceId()).sandboxId()).isEqualTo(originalSession.sandboxId());
         assertThat(resumed.tools().runCommand(
             "! kill -0 $(cat /tmp/old-job) 2>/dev/null && rg BEFORE_RESTART " + log.group(1), null, 5).text())
@@ -428,10 +441,14 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     private DockerContainerRuntime restartedRuntime(Harness harness) {
+        return restartedRuntime(harness, docker);
+    }
+
+    private DockerContainerRuntime restartedRuntime(Harness harness, DockerClient recoveryClient) {
         var directories = new ProjectDirectoryService(root.toString(), root.toString());
         var paths = new WorkspacePathResolver(directories);
         var restarted = new DockerContainerRuntime(
-            docker, harness.properties(), paths, new SandboxBindFactory(paths, harness.properties()), directories);
+            recoveryClient, harness.properties(), paths, new SandboxBindFactory(paths, harness.properties()), directories);
         cleanups.add(() -> restarted.findAll().forEach(allocation -> restarted.destroy(allocation.getId())));
         restarted.recoverManagedContainers();
         return restarted;

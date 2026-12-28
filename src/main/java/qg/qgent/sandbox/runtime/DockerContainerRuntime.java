@@ -63,6 +63,8 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private final ProjectDirectoryService projects;
     private final ConcurrentMap<UUID, SandboxAllocation> allocations = new ConcurrentHashMap<>();
     private final ConcurrentMap<Path, Object> gitConfigLocks = new ConcurrentHashMap<>();
+    private final Object recoveryLock = new Object();
+    private volatile boolean recoveryPending;
 
     /**
      * 创建一个非特权沙箱容器，并挂载 Workspace。
@@ -207,6 +209,15 @@ public class DockerContainerRuntime implements ContainerRuntime {
 
     @Override
     public List<SandboxAllocation> findAll() {
+        // Both workspace acquisition and scheduled reclamation enumerate allocations here.
+        if (recoveryPending) {
+            synchronized (recoveryLock) {
+                if (recoveryPending) recoverManagedContainers();
+                if (recoveryPending) {
+                    throw new SandboxException(BAD_GATEWAY, "DOCKER_RECOVERY_PENDING", "暂时无法恢复 Docker 沙箱");
+                }
+            }
+        }
         return List.copyOf(allocations.values());
     }
 
@@ -315,7 +326,8 @@ public class DockerContainerRuntime implements ContainerRuntime {
                             properties.getInstanceId()))
                     .exec();
         } catch (RuntimeException exception) {
-            // Docker 暂不可用不阻断聊天启动；实际代码工具调用仍会返回容器操作失败。
+            // Keep chat available, but rescan before handing any workspace to a new writer.
+            recoveryPending = true;
             log.warn("暂时无法扫描 Docker 受管容器", exception);
             return;
         }
@@ -324,6 +336,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
         for (Container container : containers) {
             recoverContainer(container, now);
         }
+        recoveryPending = false;
     }
 
     private void recoverContainer(Container container, Instant now) {
