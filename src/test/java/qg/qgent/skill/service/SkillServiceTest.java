@@ -40,7 +40,7 @@ class SkillServiceTest {
         var transactions = mock(PlatformTransactionManager.class);
         when(transactions.getTransaction(any())).thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
         service = new SkillService(mapper, access, new SkillViews(mock(UserMapper.class), storage), events,
-            storage, new ProjectSkillLock(), transactions);
+            storage, new ProjectSkillLock(), transactions, new SkillImportProperties());
     }
 
     @ParameterizedTest

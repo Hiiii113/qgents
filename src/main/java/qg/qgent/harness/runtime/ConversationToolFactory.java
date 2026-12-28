@@ -160,7 +160,7 @@ final class ConversationToolFactory {
                     repositories,
                     workspaceCommands,
                     session);
-            CodingTools codingTools = new CodingTools(work.projectId, session, files);
+            CodingTools codingTools = new CodingTools(work.actorId, work.projectId, session, files);
             ToolRegistry registry = new ToolRegistry(json);
             if (canDelegate) {
                 registry.register(

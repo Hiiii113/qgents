@@ -2,6 +2,7 @@ package qg.qgent.skill.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.skill.dto.SkillResponse;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.user.dto.UserSummary;
@@ -28,8 +29,19 @@ class SkillViews {
 
     List<SkillResponse> list(List<SkillEntity> skills) {
         var summaries = creators(skills);
-        return skills.stream().map(skill -> summary(skill, storage.files(skill).size(),
+        return skills.stream().map(skill -> summary(skill, fileCount(skill),
             summaries.get(skill.getCreatedBy()))).toList();
+    }
+
+    private int fileCount(SkillEntity skill) {
+        try {
+            return storage.files(skill).size();
+        } catch (ApiException error) {
+            if ("SKILL_FILE_NOT_FOUND".equals(error.code()) || "INVALID_SKILL_PATH".equals(error.code())) {
+                return 0;
+            }
+            throw error;
+        }
     }
 
     private Map<Long, UserSummary> creators(List<SkillEntity> skills) {

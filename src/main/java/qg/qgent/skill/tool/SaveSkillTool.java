@@ -20,11 +20,25 @@ public class SaveSkillTool {
     public ToolOutput saveSkill(
         @ToolParam(description = "Directory name or /qgents/skills/<directory_name>") String directory) {
         String prefix = CONTAINER_SKILLS_ROOT + "/";
-        String name = directory != null && directory.startsWith(prefix) ? directory.substring(prefix.length()) : directory;
+        String name = normalizeDirectory(directory, prefix);
         return ToolErrors.execute("SKILL_SAVE_FAILED", "Failed to save skill", () -> {
             var saved = skills.saveSkill(actor, projectId, name);
             return ToolOutput.ok((saved.created() ? "Registered" : "Updated") + " skill " + saved.name()
                 + " (ID " + saved.id() + ") at " + prefix + saved.directoryName() + ".");
         });
+    }
+
+    private static String normalizeDirectory(String directory, String prefix) {
+        if (directory == null) {
+            return null;
+        }
+        String normalized = directory.trim();
+        if (normalized.startsWith(prefix)) {
+            normalized = normalized.substring(prefix.length());
+        }
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
     }
 }

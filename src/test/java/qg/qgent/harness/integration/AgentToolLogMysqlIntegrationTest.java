@@ -324,6 +324,9 @@ class AgentToolLogMysqlIntegrationTest {
                 new SandboxSessionManager(sandboxes, directories, commandExecutions, sandboxProps, workspaceMapper);
         SandboxCommands sandboxCommands = new SandboxCommands(sessions, commandExecutions);
         RepositoryFileResolver fileResolver = new RepositoryFileResolver();
+        ProjectAccessService access = mock(ProjectAccessService.class);
+        when(access.isProjectAdmin(projectId, actorId)).thenReturn(true);
+
         SandboxFiles sandboxFiles =
                 new SandboxFiles(
                         paths,
@@ -333,7 +336,8 @@ class AgentToolLogMysqlIntegrationTest {
                         new FileEditTool(fileResolver),
                         new FileSearchTool(fileResolver),
                         directories,
-                        new ProjectSkillLock());
+                        new ProjectSkillLock(),
+                        access);
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
         when(workspaces.findByTopic(projectId, topicId)).thenReturn(java.util.Optional.of(ws));
@@ -347,9 +351,6 @@ class AgentToolLogMysqlIntegrationTest {
         agent.setName("研发 Agent");
         agent.setStatus(AgentEntity.STATUS_ACTIVE);
         when(agents.requireActiveProjectAgent(projectId, agentId)).thenReturn(agent);
-
-        ProjectAccessService access = mock(ProjectAccessService.class);
-        when(access.isProjectAdmin(projectId, actorId)).thenReturn(true);
 
         ChatHistoryService history = mock(ChatHistoryService.class);
         when(history.recentMessages(actorId, projectId, topicId, 30)).thenReturn(List.of());

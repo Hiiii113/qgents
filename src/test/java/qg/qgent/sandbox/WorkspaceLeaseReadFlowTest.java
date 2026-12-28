@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.common.web.ApiException;
+import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
@@ -83,9 +84,10 @@ class WorkspaceLeaseReadFlowTest {
                 new FileEditTool(resolver),
                 new FileSearchTool(resolver),
                 directories,
-                new ProjectSkillLock());
-        writer = new CodingTools(PROJECT_ID, session(WRITER_RUN_ID), files);
-        reader = new CodingTools(PROJECT_ID, session(READER_RUN_ID), files);
+                new ProjectSkillLock(),
+                mock(ProjectAccessService.class));
+        writer = new CodingTools(1L, PROJECT_ID, session(WRITER_RUN_ID), files);
+        reader = new CodingTools(1L, PROJECT_ID, session(READER_RUN_ID), files);
         workspaceDirectory = paths.resolveLocalPath(PROJECT_ID + "/workspaces/" + WORKSPACE_ID);
     }
 

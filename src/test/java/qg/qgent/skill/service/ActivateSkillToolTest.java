@@ -47,7 +47,8 @@ class ActivateSkillToolTest {
         directories = new ProjectDirectoryService(projectData.toString(), projectData.toString());
         var storage = new SkillStorage(directories);
         skills = new SkillService(mapper, access, new SkillViews(mock(UserMapper.class), storage),
-            mock(EventService.class), storage, new ProjectSkillLock(), mock(PlatformTransactionManager.class));
+            mock(EventService.class), storage, new ProjectSkillLock(), mock(PlatformTransactionManager.class),
+            new SkillImportProperties());
         tool = new ActivateSkillTool(skills, actor, projectId);
     }
 

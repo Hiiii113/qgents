@@ -855,7 +855,8 @@ class Spec64EvalBoundaryTest {
                     new FileEditTool(fileResolver),
                     new FileSearchTool(fileResolver),
                     mock(ProjectDirectoryService.class),
-                    new ProjectSkillLock());
+                    new ProjectSkillLock(),
+                    mock(ProjectAccessService.class));
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {

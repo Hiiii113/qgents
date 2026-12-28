@@ -18,9 +18,12 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.HttpStatus;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
+import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.execution.handler.*;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
@@ -34,11 +37,13 @@ import qg.qgent.workspace.service.WorkSession;
 class CodingToolsTest {
     private static final Pattern CONTINUE_PATTERN =
         Pattern.compile("Continue with startLine=(\\d+)(?:, byteOffset=(\\d+))?\\.");
+    private static final long ACTOR_ID = 99L;
     private static final long PROJECT_ID = 7L;
 
     @TempDir Path root;
     private final ObjectMapper json = new ObjectMapper();
     private final WorkspaceMapper workspaces = mock(WorkspaceMapper.class);
+    private final ProjectAccessService access = mock(ProjectAccessService.class);
     private WorkSession session;
     private SandboxFiles files;
     private WorkspacePathResolver paths;
@@ -58,7 +63,8 @@ class CodingToolsTest {
                 new FileEditTool(resolver),
                 new FileSearchTool(resolver),
                 directories,
-                new ProjectSkillLock());
+                new ProjectSkillLock(),
+                access);
         workspace = workspace(1L);
         session = session(1L);
     }
@@ -85,13 +91,13 @@ class CodingToolsTest {
     }
 
     private CodingTools tools() {
-        return new CodingTools(PROJECT_ID, session, files);
+        return new CodingTools(ACTOR_ID, PROJECT_ID, session, files);
     }
 
     @Test
     void skillFilesCanBeWrittenReadAndEditedWithoutAWorkspace() throws Exception {
         long skillProject = PROJECT_ID + 1;
-        CodingTools tools = new CodingTools(skillProject, mock(WorkSession.class), files);
+        CodingTools tools = new CodingTools(ACTOR_ID, skillProject, mock(WorkSession.class), files);
         String path = "/qgents/skills/review/references/checklist.md";
 
         assertThat(tools.writeFile(path, "Review the draft\n").isOk()).isTrue();
@@ -103,8 +109,44 @@ class CodingToolsTest {
     }
 
     @Test
+    void missingSkillsDirectoryIsNotCreatedByReadsEditsOrSearches() {
+        long emptyProject = PROJECT_ID + 2;
+        var tools = new CodingTools(ACTOR_ID, emptyProject, mock(WorkSession.class), files);
+
+        assertThat(tools.readFile("/qgents/skills/missing/SKILL.md", null, null, null).errorCode())
+            .isEqualTo("TOOL_PATH_INVALID");
+        assertThat(tools.editFile("/qgents/skills/missing/SKILL.md",
+            List.of(new CodingTools.EditSpec("a", "b"))).errorCode()).isEqualTo("TOOL_PATH_INVALID");
+        assertThat(tools.findFiles("**/*.md", "/qgents/skills", null).text()).isEqualTo("No files found.");
+        assertThat(tools.grepSearch("needle", true, "/qgents/skills", null, false, null, null, null).text())
+            .isEqualTo("No matches found.");
+        assertThat(root.resolve(emptyProject + "/skills")).doesNotExist();
+    }
+
+    @Test
+    void skillFileOperationsEnforceProjectMembership() {
+        long deniedProject = PROJECT_ID + 3;
+        when(access.requireProjectMember(deniedProject, ACTOR_ID))
+            .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或无权访问"));
+        var tools = new CodingTools(ACTOR_ID, deniedProject, mock(WorkSession.class), files);
+        String path = "/qgents/skills/review/SKILL.md";
+
+        for (ToolOutput output : List.of(
+            tools.readFile(path, null, null, null),
+            tools.writeFile(path, "blocked"),
+            tools.editFile(path, List.of(new CodingTools.EditSpec("a", "b"))),
+            tools.findFiles("**/*.md", "/qgents/skills", null),
+            tools.grepSearch("needle", true, "/qgents/skills", null, false, null, null, null))) {
+            assertThat(output.isFailed()).isTrue();
+            assertThat(output.errorCode()).isEqualTo("PROJECT_NOT_FOUND");
+            assertThat(output.text()).contains("Project does not exist").doesNotContain("项目不存在");
+        }
+        assertThat(root.resolve(deniedProject + "/skills")).doesNotExist();
+    }
+
+    @Test
     void skillFilePathsRejectTraversalAndLookalikePrefixes() {
-        CodingTools tools = new CodingTools(PROJECT_ID, mock(WorkSession.class), files);
+        CodingTools tools = new CodingTools(ACTOR_ID, PROJECT_ID, mock(WorkSession.class), files);
 
         assertThatThrownBy(() -> tools.writeFile("/qgents/skills/../outside.md", "no"))
             .isInstanceOf(IllegalArgumentException.class);
@@ -123,7 +165,7 @@ class CodingToolsTest {
         } catch (UnsupportedOperationException | IOException | SecurityException unavailable) {
             assumeTrue(false, "Symbolic links are unavailable");
         }
-        var tools = new CodingTools(PROJECT_ID, mock(WorkSession.class), files);
+        var tools = new CodingTools(ACTOR_ID, PROJECT_ID, mock(WorkSession.class), files);
         String path = "/qgents/skills/linked/secret.md";
 
         assertThat(tools.readFile(path, null, null, null).errorCode()).isEqualTo("TOOL_PATH_INVALID");
@@ -660,7 +702,7 @@ class CodingToolsTest {
         when(session.workspaceId()).thenAnswer(invocation -> selected.get());
         when(session.readableWorkspaceId()).thenAnswer(invocation -> selected.get());
         when(session.ensureLease()).thenAnswer(invocation -> selected.get());
-        var tools = new CodingTools(PROJECT_ID, session, files);
+        var tools = new CodingTools(ACTOR_ID, PROJECT_ID, session, files);
 
         assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("first");
         selected.set(3L);
@@ -703,7 +745,7 @@ class CodingToolsTest {
         registerWorkspace(missingId);
         Path missing = paths.resolveLocalPath(PROJECT_ID + "/workspaces/" + missingId);
         var missingSession = session(missingId);
-        var tools = new CodingTools(PROJECT_ID, missingSession, files);
+        var tools = new CodingTools(ACTOR_ID, PROJECT_ID, missingSession, files);
 
         for (ToolOutput output :
                 List.of(
@@ -726,7 +768,7 @@ class CodingToolsTest {
         long emptyId = 44L;
         registerWorkspace(emptyId);
         Path empty = paths.resolveLocal(PROJECT_ID + "/workspaces/" + emptyId);
-        var emptyTools = new CodingTools(PROJECT_ID, session(emptyId), files);
+        var emptyTools = new CodingTools(ACTOR_ID, PROJECT_ID, session(emptyId), files);
         for (ToolOutput output :
                 List.of(
                         emptyTools.readFile("README.md", null, null, null),
@@ -741,7 +783,7 @@ class CodingToolsTest {
 
         var noWorkspaceSession = mock(WorkSession.class);
         when(noWorkspaceSession.readableWorkspaceId()).thenReturn(null);
-        var noWorkspaceTools = new CodingTools(PROJECT_ID, noWorkspaceSession, files);
+        var noWorkspaceTools = new CodingTools(ACTOR_ID, PROJECT_ID, noWorkspaceSession, files);
         for (ToolOutput output :
                 List.of(
                         noWorkspaceTools.readFile("README.md", null, null, null),
@@ -775,7 +817,7 @@ class CodingToolsTest {
         registerWorkspace(missingId);
         Path missing = paths.resolveLocalPath(PROJECT_ID + "/workspaces/" + missingId);
         var writeSession = session(missingId);
-        var tools = new CodingTools(PROJECT_ID, writeSession, files);
+        var tools = new CodingTools(ACTOR_ID, PROJECT_ID, writeSession, files);
 
         assertThat(missing).doesNotExist();
         assertThat(tools.writeFile("src/notes.txt", "hello\n").isOk()).isTrue();

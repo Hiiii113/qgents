@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
+import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
@@ -31,6 +32,7 @@ import qg.qgent.workspace.service.WorkSession;
 
 /** 从 CodingTools 公共入口验证进程内文件查找与文本检索。 */
 class CodingToolsSearchTest {
+    private static final long ACTOR_ID = 99L;
     private static final long PROJECT_ID = 7L;
     private static final long WORKSPACE_ID = 11L;
 
@@ -58,20 +60,21 @@ class CodingToolsSearchTest {
                 new FileEditTool(resolver),
                 new FileSearchTool(resolver),
                 directories,
-                new ProjectSkillLock());
+                new ProjectSkillLock(),
+                mock(ProjectAccessService.class));
         workspace = paths.resolveLocal(PROJECT_ID + "/workspaces/" + WORKSPACE_ID);
         WorkSession session = mock(WorkSession.class);
         when(session.workspaceId()).thenReturn(WORKSPACE_ID);
         when(session.readableWorkspaceId()).thenReturn(WORKSPACE_ID);
         when(session.ensureLease()).thenReturn(WORKSPACE_ID);
-        tools = new CodingTools(PROJECT_ID, session, files);
+        tools = new CodingTools(ACTOR_ID, PROJECT_ID, session, files);
     }
 
     @Test
     void findsAndGrepsSkillsWithReusablePathsEvenWithoutAWorkspace() throws Exception {
         Path skill = Files.createDirectories(root.resolve("7/skills/review/references"));
         Files.writeString(skill.resolve("checklist.md"), "needle\n");
-        var withoutWorkspace = new CodingTools(PROJECT_ID, mock(WorkSession.class), files);
+        var withoutWorkspace = new CodingTools(ACTOR_ID, PROJECT_ID, mock(WorkSession.class), files);
 
         assertThat(withoutWorkspace.findFiles("**/*.md", "/qgents/skills", null).text())
             .isEqualTo("/qgents/skills/review/references/checklist.md");

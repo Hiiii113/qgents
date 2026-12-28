@@ -58,7 +58,7 @@ class SaveSkillToolTest {
             var disabled = service.list(1L, 1L, "DISABLED").getFirst();
             String revised = "---\nname: Patch Review\ndescription: Second pass\n---\nReview the patch.";
             Files.writeString(entry, revised);
-            var updated = tool.execute("{\"directory\":\"/qgents/skills/review\"}");
+            var updated = tool.execute("{\"directory\":\" /qgents/skills/review/ \"}");
             assertThat(updated.isOk()).isTrue();
             assertThat(updated.text()).contains("Updated", "/qgents/skills/review");
             assertThat(service.list(1L, 1L, null)).singleElement().satisfies(saved -> {
@@ -86,7 +86,7 @@ class SaveSkillToolTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../outside", "review/nested", "/qgents/skills", "/qgents/skills/../outside"})
+    @ValueSource(strings = {"../outside", "review/nested", "/qgents/skills", "/qgents/skills/", "/qgents/skills/../outside"})
     void rejectsPathsThatAreNotDirectSkillDirectories(String input) {
         assertThat(callback(validationService()).execute("{\"directory\":\"" + input + "\"}").errorCode())
             .isEqualTo("INVALID_SKILL_PATH");
@@ -127,6 +127,6 @@ class SaveSkillToolTest {
                                  EventService events, PlatformTransactionManager transactions) {
         var storage = new SkillStorage(new ProjectDirectoryService(projectData.toString(), projectData.toString()));
         return new SkillService(mapper, access, new SkillViews(users, storage), events, storage,
-            new ProjectSkillLock(), transactions);
+            new ProjectSkillLock(), transactions, new SkillImportProperties());
     }
 }

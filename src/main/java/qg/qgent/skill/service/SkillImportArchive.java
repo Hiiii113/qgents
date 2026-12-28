@@ -21,58 +21,73 @@ import java.util.zip.CRC32;
 
 final class SkillImportArchive {
     static final String ENTRYPOINT = "SKILL.md";
-    private static final int MAX_ZIP_BYTES = 6 * 1024 * 1024;
-    private static final int MAX_EXPANDED_BYTES = 5 * 1024 * 1024;
-    private static final int MAX_FILES = 100;
 
-    record Package(String sourcePath, Map<String, byte[]> files) {
+    record SkillPackage(String sourcePath, Map<String, byte[]> files) {
         SkillDocument document() {
             return SkillDocument.fromBytes(files.get(ENTRYPOINT));
         }
     }
 
-    static List<Package> read(MultipartFile upload) {
+    static List<SkillPackage> read(MultipartFile upload, SkillImportProperties limits) {
         String name = upload.getOriginalFilename();
         try (var input = upload.getInputStream()) {
             if (ENTRYPOINT.equals(name)) {
-                return List.of(new Package(".", Map.of(
+                return List.of(new SkillPackage(".", Map.of(
                     ENTRYPOINT, input.readNBytes(SkillDocument.MAX_BYTES + 1))));
             }
             if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
                 throw invalid("请上传 SKILL.md 或 .zip 文件");
             }
-            byte[] bytes = input.readNBytes(MAX_ZIP_BYTES + 1);
-            if (bytes.length > MAX_ZIP_BYTES) {
-                throw invalid("ZIP 文件超过 6 MiB");
+            int maxZipBytes = limits.getMaxZipBytes();
+            byte[] bytes = input.readNBytes(maxZipBytes + 1);
+            if (bytes.length > maxZipBytes) {
+                throw invalid("ZIP 文件超过大小限制");
             }
-            return discover(readZip(bytes));
+            return discover(readZip(bytes, limits));
         } catch (IOException e) {
             throw invalid("无法读取上传文件或 ZIP 已损坏");
         }
     }
 
-    private static Map<String, byte[]> readZip(byte[] bytes) throws IOException {
+    private static Map<String, byte[]> readZip(byte[] bytes, SkillImportProperties limits) throws IOException {
         Map<String, byte[]> files = new TreeMap<>();
         Map<String, String> paths = new HashMap<>();
-        int remainingBytes = MAX_EXPANDED_BYTES;
+        int remainingBytes = limits.getMaxExpandedBytes();
+        int maxFileBytes = limits.getMaxFileBytes();
+        int maxFiles = limits.getMaxFiles();
+        int maxEntries = limits.getMaxEntries();
         int fileCount = 0;
+        int entryCount = 0;
         try (var zip = ZipFile.builder().setSeekableByteChannel(new SeekableInMemoryByteChannel(bytes)).get()) {
             var entries = zip.getEntries();
             while (entries.hasMoreElements()) {
                 ZipArchiveEntry entry = entries.nextElement();
+                if (++entryCount > maxEntries) {
+                    throw invalid("ZIP 条目数超过 " + maxEntries);
+                }
                 String path = checkedPath(entry);
-                if (!entry.isDirectory() && ++fileCount > MAX_FILES) {
-                    throw invalid("ZIP 文件数超过 100");
+                boolean ignored = junk(path);
+                if (!entry.isDirectory() && !ignored && ++fileCount > maxFiles) {
+                    throw invalid("ZIP 文件数超过 " + maxFiles);
+                }
+                if (!entry.isDirectory() && !ignored && entry.getSize() > maxFileBytes) {
+                    throw invalid("ZIP 单个文件超过大小限制");
                 }
                 if (entry.getSize() > remainingBytes) {
-                    throw invalid("ZIP 解压总大小超过 5 MiB");
+                    throw invalid("ZIP 解压总大小超过限制");
                 }
+                int readLimit = (!entry.isDirectory() && !ignored)
+                    ? Math.min(remainingBytes, maxFileBytes)
+                    : remainingBytes;
                 byte[] contents;
                 try (var input = zip.getInputStream(entry)) {
-                    contents = input.readNBytes(remainingBytes + 1);
+                    contents = input.readNBytes(readLimit + 1);
+                }
+                if (!entry.isDirectory() && !ignored && contents.length > maxFileBytes) {
+                    throw invalid("ZIP 单个文件超过大小限制");
                 }
                 if (contents.length > remainingBytes) {
-                    throw invalid("ZIP 解压总大小超过 5 MiB");
+                    throw invalid("ZIP 解压总大小超过限制");
                 }
                 var crc = new CRC32();
                 crc.update(contents);
@@ -80,7 +95,7 @@ final class SkillImportArchive {
                     throw invalid("ZIP 条目损坏");
                 }
                 remainingBytes -= contents.length;
-                if (!entry.isDirectory() && !junk(path)) {
+                if (!entry.isDirectory() && !ignored) {
                     registerPath(paths, path);
                     files.put(path, contents);
                 }
@@ -135,7 +150,7 @@ final class SkillImportArchive {
         }
     }
 
-    private static List<Package> discover(Map<String, byte[]> files) {
+    private static List<SkillPackage> discover(Map<String, byte[]> files) {
         Map<String, Map<String, byte[]>> roots = new TreeMap<>();
         for (String file : files.keySet()) {
             if (file.equals(ENTRYPOINT) || file.endsWith("/" + ENTRYPOINT)) {
@@ -147,6 +162,7 @@ final class SkillImportArchive {
         }
         files.forEach((file, contents) -> {
             String owner = null;
+            // Walk to root without breaking so nested SKILL.md files belong to the outermost skill.
             for (String folder = parent(file); ; folder = parent(folder)) {
                 if (roots.containsKey(folder)) {
                     owner = folder;
@@ -161,7 +177,7 @@ final class SkillImportArchive {
             }
         });
         return roots.entrySet().stream().filter(root -> !root.getValue().isEmpty())
-            .map(root -> new Package(root.getKey().isEmpty() ? "." : root.getKey(), root.getValue()))
+            .map(root -> new SkillPackage(root.getKey().isEmpty() ? "." : root.getKey(), root.getValue()))
             .toList();
     }
 

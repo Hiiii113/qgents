@@ -38,8 +38,15 @@ class SkillDocumentTest {
                         "---\nname: " + "n".repeat(256) + "\ndescription: y\n---\nbody",
                         "---\nname: x\ndescription: " + "d".repeat(1025) + "\n---\nbody",
                         "---\nname: x\ndescription: y\nextra: !!java.net.URL ['https://example.com']\n---\nbody",
-                        "---\nname: x\ndescription: y\n---\n\uD800")
-                .forEach(content -> assertInvalid(() -> SkillDocument.parse(content)));
+                        "---\nname: x\ndescription: y\n---\n\uD800",
+                        "---\nname: x\ndescription: y\n---\nbody\u0000",
+                        "---\nname: x\ndescription: y\n---\nbody\u001B[31mred")
+                .forEach(content -> {
+                    assertInvalid(() -> SkillDocument.parse(content));
+                    if (!content.contains("\uD800")) {
+                        assertInvalid(() -> SkillDocument.fromBytes(content.getBytes(StandardCharsets.UTF_8)));
+                    }
+                });
     }
 
     @Test

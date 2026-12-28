@@ -56,8 +56,8 @@ public class FileSearchTool {
         FILES
     }
 
-    public ToolOutput find(Path workspace, String prefix, String path, String glob, int limit) {
-        Path root = files.resolveExistingIfPresent(workspace, ".").orElse(null);
+    public ToolOutput find(Path directory, String prefix, String path, String glob, int limit) {
+        Path root = files.resolveExistingIfPresent(directory, ".").orElse(null);
         if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return ToolOutput.ok("No files found.");
         }

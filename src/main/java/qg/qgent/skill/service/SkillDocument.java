@@ -42,6 +42,9 @@ public record SkillDocument(String name, String description, String content) {
         } catch (CharacterCodingException e) {
             throw invalid("内容必须是有效的 UTF-8");
         }
+        if (hasBinaryControlChar(content)) {
+            throw invalid("内容不能包含非法控制字符");
+        }
         Matcher matcher = FRONTMATTER.matcher(content);
         if (!matcher.find() || content.substring(matcher.end()).isBlank()) {
             throw invalid("必须包含 frontmatter 和非空正文");
@@ -65,6 +68,11 @@ public record SkillDocument(String name, String description, String content) {
             throw invalid("name 不能超过 255 字符，description 不能超过 1024 字符");
         }
         return new SkillDocument(name, description, content);
+    }
+
+    static boolean hasBinaryControlChar(String content) {
+        return content.chars().anyMatch(c -> Character.isISOControl(c)
+            && c != '\n' && c != '\r' && c != '\t' && c != '\f');
     }
 
     private static ApiException invalid(String message) {

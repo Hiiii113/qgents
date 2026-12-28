@@ -32,10 +32,11 @@ public class SkillService {
     private final SkillStorage storage;
     private final ProjectSkillLock lock;
     private final TransactionTemplate transactions;
+    private final SkillImportProperties importLimits;
 
     public SkillService(SkillMapper skillMapper, ProjectAccessService access, SkillViews views,
                         EventService eventService, SkillStorage storage, ProjectSkillLock lock,
-                        PlatformTransactionManager transactionManager) {
+                        PlatformTransactionManager transactionManager, SkillImportProperties importLimits) {
         this.skillMapper = skillMapper;
         this.access = access;
         this.views = views;
@@ -44,15 +45,16 @@ public class SkillService {
         this.lock = lock;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.importLimits = importLimits;
     }
 
     public SkillImportPreviewResponse preview(Long actor, Long projectId, MultipartFile file) {
         access.requireProjectMember(projectId, actor);
-        var candidates = SkillImportArchive.read(file);
+        var candidates = SkillImportArchive.read(file, importLimits);
         return lock.withLock(projectId, () -> preview(projectId, candidates));
     }
 
-    private SkillImportPreviewResponse preview(Long projectId, List<SkillImportArchive.Package> candidates) {
+    private SkillImportPreviewResponse preview(Long projectId, List<SkillImportArchive.SkillPackage> candidates) {
         List<SkillPreviewItem> items = new ArrayList<>();
         List<String> validNames = new ArrayList<>();
         for (var candidate : candidates) {
@@ -79,12 +81,12 @@ public class SkillService {
 
     public SkillImportResultResponse create(Long actor, Long projectId, MultipartFile file) {
         access.requireProjectMember(projectId, actor);
-        var candidates = SkillImportArchive.read(file);
+        var candidates = SkillImportArchive.read(file, importLimits);
         return lock.withLock(projectId, () -> importSkills(actor, projectId, candidates));
     }
 
     private SkillImportResultResponse importSkills(Long actor, Long projectId,
-                                                   List<SkillImportArchive.Package> candidates) {
+                                                   List<SkillImportArchive.SkillPackage> candidates) {
         List<SkillEntity> succeeded = new ArrayList<>();
         List<SkillImportFailure> failed = new ArrayList<>();
         for (var candidate : candidates) {
@@ -107,7 +109,7 @@ public class SkillService {
         return new SkillImportResultResponse(views.list(succeeded), failed, succeeded.size(), failed.size());
     }
 
-    private SkillEntity createOne(Long actor, Long projectId, SkillImportArchive.Package candidate,
+    private SkillEntity createOne(Long actor, Long projectId, SkillImportArchive.SkillPackage candidate,
                                   SkillDocument document) throws IOException {
         if (skillMapper.nameExists(projectId, document.name())) {
             throw nameConflict();
@@ -158,6 +160,7 @@ public class SkillService {
         try {
             return transactions.execute(status -> {
                 SkillEntity existing = skillMapper.findByDirectoryName(projectId, directoryName);
+                // MySQL utf8mb4_0900_ai_ci matches directory_name case-insensitively; reject case-only collisions.
                 if (existing != null && !existing.getDirectoryName().equals(directoryName)) {
                     throw directoryConflict();
                 }
@@ -192,8 +195,9 @@ public class SkillService {
         access.requireProjectMember(projectId, actor);
         return lock.withLock(projectId, () -> {
             SkillEntity skill = requireSkillInProject(projectId, skillId);
-            var files = storage.files(skill);
-            return new SkillDetailResponse(views.one(skill, files.size()), storage.document(skill), files);
+            var directory = storage.requireSkillDirectory(projectId, skill.getDirectoryName());
+            var files = storage.files(directory);
+            return new SkillDetailResponse(views.one(skill, files.size()), storage.document(directory), files);
         });
     }
 

@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.compress.archivers.zip.UnixStat;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
+import org.apache.ibatis.executor.statement.StatementHandler;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,8 +41,10 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +59,7 @@ class SkillFlowTest {
     private static final String ORIGINAL = document("example");
     private final ObjectMapper json = new ObjectMapper();
     private final EventService events = mock(EventService.class);
+    private final UserQueries userQueries = new UserQueries();
     private IsolatedMysql db;
     private MockMvc mvc;
     private SkillService service;
@@ -74,12 +82,13 @@ class SkillFlowTest {
         }
         var session = db.transactionalSession(SkillMapper.class, UserMapper.class,
             ProjectMapper.class, ProjectMemberMapper.class);
+        session.getSqlSessionFactory().getConfiguration().addInterceptor(userQueries);
         var access = new ProjectAccessService(session.getMapper(ProjectMapper.class),
             session.getMapper(ProjectMemberMapper.class));
         var storage = new SkillStorage(new ProjectDirectoryService(projectData.toString(), projectData.toString()));
         service = new SkillService(session.getMapper(SkillMapper.class), access,
             new SkillViews(session.getMapper(UserMapper.class), storage), events, storage,
-            new ProjectSkillLock(), db.transactions().getTransactionManager());
+            new ProjectSkillLock(), db.transactions().getTransactionManager(), new SkillImportProperties());
         mvc = MockMvcBuilders.standaloneSetup(new SkillController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler()).addFilters(new RequestIdFilter()).build();
@@ -172,19 +181,83 @@ class SkillFlowTest {
         for (int i = 0; i < 100; i++) {
             tooMany.put("refs/" + i + ".txt", "");
         }
+        var tooManyDirs = new ByteArrayOutputStream();
+        try (var zip = new ZipArchiveOutputStream(tooManyDirs)) {
+            for (int i = 0; i < 501; i++) {
+                zip.putArchiveEntry(new ZipArchiveEntry("dir-" + i + "/"));
+                zip.closeArchiveEntry();
+            }
+        }
         for (var upload : List.of(
             zip(Map.of("guide/SKILL.md", ORIGINAL, "guide/../invalid.txt", "")),
             zip(Map.of("guide/SKILL.md", ORIGINAL, "guide/link", "SKILL.md"), "guide/link"),
             zip(Map.of("SKILL.md", ORIGINAL, "large.txt", "x".repeat(5 * 1024 * 1024))),
+            zip(Map.of("SKILL.md", ORIGINAL, "oversized-file.txt", "x".repeat(1024 * 1024 + 1))),
             zip(tooMany),
+            new MockMultipartFile("file", "many-dirs.zip", "application/zip", tooManyDirs.toByteArray()),
             zip(Map.of("README.md", "# No entrypoint")),
-            new MockMultipartFile("file", "corrupt.zip", "application/zip", new byte[] {1, 2, 3}))) {
+            new MockMultipartFile("file", "corrupt.zip", "application/zip", new byte[] {1, 2, 3}),
+            new MockMultipartFile("file", "skill.md", "text/markdown", ORIGINAL.getBytes(StandardCharsets.UTF_8)),
+            new MockMultipartFile("file", "path/SKILL.md", "text/markdown", ORIGINAL.getBytes(StandardCharsets.UTF_8)),
+            new MockMultipartFile("file", "notes.txt", "text/plain", ORIGINAL.getBytes(StandardCharsets.UTF_8)))) {
             mvc.perform(multipart(ROOT).file(upload)).andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("INVALID_SKILL_ARCHIVE"));
         }
         mvc.perform(get(ROOT)).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
         assertThat(projectData.resolve("1/skills")).doesNotExist();
         verifyNoInteractions(events);
+    }
+
+    @Test
+    void macOsJunkEntriesDoNotCountAgainstArchiveFileLimit() throws Exception {
+        var entries = new HashMap<String, String>();
+        entries.put("pack/SKILL.md", ORIGINAL);
+        for (int i = 0; i < 55; i++) {
+            entries.put("pack/refs/" + i + ".txt", "ok");
+            entries.put("__MACOSX/pack/refs/._" + i + ".txt", "junk");
+        }
+        mvc.perform(multipart(ROOT + "/preview").file(zip(entries)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.validCount").value(1))
+            .andExpect(jsonPath("$.data.items[0].fileCount").value(56));
+    }
+
+    @Test
+    void missingDiskDirectoryDoesNotBreakListTransitionOrDelete() throws Exception {
+        String healthyId = create("healthy");
+        String missingId = create("missing");
+        Files.delete(projectData.resolve("1/skills/missing/SKILL.md"));
+        Files.delete(projectData.resolve("1/skills/missing"));
+
+        mvc.perform(get(ROOT)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data[?(@.id == '" + missingId + "')].fileCount").value(is(List.of(0))))
+            .andExpect(jsonPath("$.data[?(@.id == '" + healthyId + "')].fileCount").value(is(List.of(1))));
+        action(missingId, "disable").andExpect(jsonPath("$.data.status").value("DISABLED"))
+            .andExpect(jsonPath("$.data.fileCount").value(0));
+        action(missingId, "enable").andExpect(jsonPath("$.data.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.data.fileCount").value(0));
+        mvc.perform(get(ROOT + "/" + missingId)).andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("SKILL_FILE_NOT_FOUND"));
+        assertThat(new ActivateSkillTool(service, 2L, 1L).activateSkill(missingId).errorCode())
+            .isEqualTo("SKILL_FILE_NOT_FOUND");
+        mvc.perform(delete(ROOT + "/" + missingId)).andExpect(status().isOk());
+        mvc.perform(get(ROOT)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[*].id").value(is(List.of(healthyId))));
+    }
+
+    @Test
+    void controlCharactersInSkillDocumentAreRejectedAtImport() throws Exception {
+        var upload = new MockMultipartFile("file", "SKILL.md", "text/markdown",
+            (ORIGINAL + "\u001B[31mred").getBytes(StandardCharsets.UTF_8));
+        mvc.perform(multipart(ROOT + "/preview").file(upload))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.invalidCount").value(1))
+            .andExpect(jsonPath("$.data.items[0].errorCode").value("INVALID_SKILL_DOCUMENT"));
+        mvc.perform(multipart(ROOT).file(upload))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.data.succeededCount").value(0))
+            .andExpect(jsonPath("$.data.failed[0].code").value("INVALID_SKILL_DOCUMENT"));
     }
 
     @Test
@@ -247,10 +320,12 @@ class SkillFlowTest {
         authenticate(1L);
         String fourth = create("fourth");
         authenticate(2L);
+        userQueries.count = 0;
         mvc.perform(get(ROOT)).andExpect(status().isOk())
             .andExpect(jsonPath("$.data[*].id").value(is(List.of(fourth, third, first, second))))
             .andExpect(jsonPath("$.data[*].creator.id").value(is(List.of("1", "2", "2", "2"))))
             .andExpect(jsonPath("$.data[0].content").doesNotHaveJsonPath());
+        assertThat(userQueries.count).isEqualTo(1);
         mvc.perform(get(ROOT).param("status", " DISABLED ")).andExpect(status().isOk())
             .andExpect(jsonPath("$.data[*].id").value(is(List.of(third, first))));
         assertThat(service.publishedCatalog(2L, 1L)).extracting(ContextSkill::id)
@@ -336,5 +411,17 @@ class SkillFlowTest {
     private void authenticate(long actor) {
         SecurityContextHolder.getContext().setAuthentication(
             UsernamePasswordAuthenticationToken.authenticated(actor, null, List.of()));
+    }
+
+    @Intercepts(@Signature(type = StatementHandler.class, method = "prepare", args = {Connection.class, Integer.class}))
+    private static class UserQueries implements Interceptor {
+        private int count;
+
+        @Override
+        public Object intercept(Invocation invocation) throws Throwable {
+            var statement = (StatementHandler) invocation.getTarget();
+            if (statement.getBoundSql().getSql().toLowerCase(Locale.ROOT).contains(" from users ")) count++;
+            return invocation.proceed();
+        }
     }
 }

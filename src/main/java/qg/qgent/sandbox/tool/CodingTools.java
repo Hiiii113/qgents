@@ -31,11 +31,13 @@ public class CodingTools {
         "Workspace has not been created yet; call prepare_workspace first";
     private static final String FILE_PATH = "Workspace-relative file path or /qgents/skills/...";
 
+    private final Long actorId;
     private final Long projectId;
     private final WorkSession session;
     private final SandboxFiles files;
 
-    public CodingTools(Long projectId, WorkSession session, SandboxFiles files) {
+    public CodingTools(Long actorId, Long projectId, WorkSession session, SandboxFiles files) {
+        this.actorId = actorId;
         this.projectId = projectId;
         this.session = session;
         this.files = files;
@@ -65,7 +67,7 @@ public class CodingTools {
         int count = number(lineCount, FileReadTool.DEFAULT_MAX_LINES, 1, FileReadTool.MAX_LINES, "lineCount");
         int offset = number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset");
         if (isSkillPath(path)) {
-            return files.readSkillFile(projectId, relativeSkillPath(path), start, count, offset);
+            return files.readSkillFile(actorId, projectId, relativeSkillPath(path), start, count, offset);
         }
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
@@ -91,7 +93,7 @@ public class CodingTools {
             return ToolOutput.error("TOOL_ARGUMENT_INVALID", "content must not exceed 256 KiB");
         }
         if (isSkillPath(path)) {
-            return files.writeSkillFile(projectId, relativeSkillPath(path), content);
+            return files.writeSkillFile(actorId, projectId, relativeSkillPath(path), content);
         }
         return files.writeFile(session.ensureLease(), path, content);
     }
@@ -115,7 +117,7 @@ public class CodingTools {
         path = resolveFile(path);
         List<FileEditTool.Edit> validated = validateEdits(edits);
         if (isSkillPath(path)) {
-            return files.editSkillFile(projectId, relativeSkillPath(path), validated);
+            return files.editSkillFile(actorId, projectId, relativeSkillPath(path), validated);
         }
         return files.editFile(session.ensureLease(), path, validated);
     }
@@ -138,7 +140,7 @@ public class CodingTools {
         String pattern = validateGlob(glob, "glob");
         int maximum = number(limit, FileSearchTool.DEFAULT_LIMIT, 1, FileSearchTool.MAX_LIMIT, "limit");
         if (isSkillPath(directory)) {
-            return files.findSkillFiles(projectId, relativeSkillPath(directory), pattern, maximum);
+            return files.findSkillFiles(actorId, projectId, relativeSkillPath(directory), pattern, maximum);
         }
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
@@ -201,6 +203,7 @@ public class CodingTools {
             }
         }
         return files.grepSearch(
+            actorId,
             projectId,
             workspaceId,
             pattern,

@@ -40,10 +40,7 @@ class SkillStorage {
 
     Path create(Long projectId, String name, Map<String, byte[]> files, Predicate<String> registered)
         throws IOException {
-        Path project = directories.projectRoot(projectId);
-        requireDirectory(project, project.getParent().toRealPath().resolve(project.getFileName()));
         Path root = directories.skillsRoot(projectId);
-        root = requireDirectory(root, project.toRealPath().resolve(root.getFileName()));
         Path directory = reserve(root, name, registered);
         try {
             for (var file : files.entrySet()) {
@@ -105,10 +102,6 @@ class SkillStorage {
         }
     }
 
-    String document(SkillEntity skill) {
-        return document(requireSkillDirectory(skill.getProjectId(), skill.getDirectoryName()));
-    }
-
     String document(Path directory) {
         String content = read(directory, ENTRYPOINT).content();
         if (content == null) {
@@ -163,8 +156,7 @@ class SkillStorage {
         }
         try {
             String content = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-            return content.chars().anyMatch(c -> Character.isISOControl(c)
-                && c != '\n' && c != '\r' && c != '\t' && c != '\f') ? null : content;
+            return SkillDocument.hasBinaryControlChar(content) ? null : content;
         } catch (CharacterCodingException error) {
             return null;
         }
@@ -177,7 +169,7 @@ class SkillStorage {
         } catch (NoSuchFileException missing) {
             return null;
         }
-        Path staging = Files.createTempDirectory(directory.getParent().getParent(), ".skill-delete-");
+        Path staging = Files.createTempDirectory(directories.projectRootPath(skill.getProjectId()), ".skill-delete-");
         Path staged = staging.resolve(directory.getFileName());
         try {
             Files.move(directory, staged, ATOMIC_MOVE);

@@ -9,8 +9,9 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -22,6 +23,9 @@ import java.util.stream.Stream;
  */
 @Component
 public class ProjectDirectoryService {
+    private static final String REPO_CLEANUP_SYMLINK_ERROR = "仓库清理路径不能包含链接: ";
+    private static final String SKILLS_SYMLINK_ERROR = "项目 Skill 路径不能包含链接: ";
+
     public static final String CACHE_DIRECTORY = "caches";
     public static final String CONTAINER_SKILLS_ROOT = "/qgents/skills";
 
@@ -53,15 +57,31 @@ public class ProjectDirectoryService {
         Path project = projectRootPath(projectId);
         Path skills = skillsRootPath(projectId);
         try {
-            if (!checkedDirectory(project, skills)) {
+            if (!checkedDirectory(project, skills, SKILLS_SYMLINK_ERROR)) {
                 Files.createDirectories(skills);
-                if (!checkedDirectory(project, skills)) {
+                if (!checkedDirectory(project, skills, SKILLS_SYMLINK_ERROR)) {
                     throw new NoSuchFileException(skills.toString());
                 }
             }
             return skills.toRealPath();
         } catch (IOException error) {
-            throw new UncheckedIOException("Unable to open project skills directory", error);
+            throw new IllegalStateException("项目 Skill 目录打开失败: " + skills, error);
+        }
+    }
+
+    /**
+     * 项目 Skill 根目录；仅在已存在且路径无符号链接时返回真实路径，不创建缺失目录。
+     */
+    public Optional<Path> existingSkillsRoot(Long projectId) {
+        Path project = projectRootPath(projectId);
+        Path skills = skillsRootPath(projectId);
+        try {
+            if (!checkedDirectory(project, skills, SKILLS_SYMLINK_ERROR)) {
+                return Optional.empty();
+            }
+            return Optional.of(skills.toRealPath());
+        } catch (IOException error) {
+            throw new IllegalStateException("项目 Skill 目录打开失败: " + skills, error);
         }
     }
 
@@ -246,6 +266,10 @@ public class ProjectDirectoryService {
     }
 
     private boolean checkedDirectory(Path project, Path directory) throws IOException {
+        return checkedDirectory(project, directory, REPO_CLEANUP_SYMLINK_ERROR);
+    }
+
+    private boolean checkedDirectory(Path project, Path directory, String symlinkErrorPrefix) throws IOException {
         Path expectedProject;
         try {
             expectedProject = root.toRealPath().resolve(project.getFileName());
@@ -253,16 +277,17 @@ public class ProjectDirectoryService {
             return false;
         }
         Path current = project;
-        if (!checkDirectory(current, project, expectedProject)) return false;
+        if (!checkDirectory(current, project, expectedProject, symlinkErrorPrefix)) return false;
         for (Path part : project.relativize(directory)) {
             if (part.toString().isEmpty()) continue;
             current = current.resolve(part);
-            if (!checkDirectory(current, project, expectedProject)) return false;
+            if (!checkDirectory(current, project, expectedProject, symlinkErrorPrefix)) return false;
         }
         return true;
     }
 
-    private boolean checkDirectory(Path directory, Path project, Path expectedProject) throws IOException {
+    private boolean checkDirectory(
+        Path directory, Path project, Path expectedProject, String symlinkErrorPrefix) throws IOException {
         BasicFileAttributes attributes;
         try {
             attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -270,12 +295,12 @@ public class ProjectDirectoryService {
             return false;
         }
         if (attributes.isSymbolicLink()) {
-            throw new IOException("仓库清理路径不能包含链接: " + directory);
+            throw new IOException(symlinkErrorPrefix + directory);
         }
         Path real = directory.toRealPath();
         if (!real.startsWith(expectedProject)
             || !real.equals(expectedProject.resolve(project.relativize(directory)))) {
-            throw new IOException("仓库清理路径不能包含链接: " + directory);
+            throw new IOException(symlinkErrorPrefix + directory);
         }
         if (!attributes.isDirectory()) throw new NotDirectoryException(directory.toString());
         return true;

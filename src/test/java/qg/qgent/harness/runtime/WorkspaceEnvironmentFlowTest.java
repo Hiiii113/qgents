@@ -572,6 +572,7 @@ class WorkspaceEnvironmentFlowTest {
                             return ToolOutput.ok("src/App.java");
                         });
         when(fx.codeAccess.grepSearch(
+                        anyLong(),
                         eq(fx.projectId),
                         anyLong(),
                         anyString(),
