@@ -103,7 +103,7 @@ class WorkspaceLeaseReadFlowTest {
 
         assertThat(reader.readFile("notes.txt", null, null, null).text()).isEqualTo("needle\n");
         assertThat(reader.findFiles("**/*.txt", null, null).text()).isEqualTo("notes.txt");
-        assertThat(reader.grepSearch("needle", null, null, null, null, null, null).text())
+        assertThat(reader.grepSearch("needle", null, null, null, null, null, null, null).text())
             .isEqualTo("notes.txt:1:needle");
         assertThatThrownBy(() -> reader.writeFile("blocked.txt", "x"))
             .isInstanceOfSatisfying(

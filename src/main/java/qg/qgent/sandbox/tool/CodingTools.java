@@ -144,7 +144,7 @@ public class CodingTools {
         String pattern,
         @ToolParam(description = "Treat pattern as a literal string (default false)", required = false)
         Boolean fixedStrings,
-        @ToolParam(description = "Workspace-relative file or directory to search (default root)", required = false)
+        @ToolParam(description = "Workspace-relative file or directory to search, in addition to paths", required = false)
         String path,
         @ToolParam(description = "Optional glob filter for workspace-relative paths or file names", required = false)
         String glob,
@@ -153,14 +153,18 @@ public class CodingTools {
         @ToolParam(description = "Output mode: content or files (default content)", required = false)
         String mode,
         @ToolParam(description = "Context lines before and after each match, 0-5 (default 0)", required = false)
-        Integer contextLines) {
+        Integer contextLines,
+        @ToolParam(
+            description = "Additional workspace-relative files or directories to search. Defaults to the workspace root if neither path nor paths is given.",
+            required = false)
+        List<String> paths) {
         if (pattern == null || pattern.isBlank()) {
             throw new IllegalArgumentException("pattern must not be blank");
         }
         if (pattern.length() > MAX_PATTERN_LENGTH) {
             throw new IllegalArgumentException("pattern exceeds maximum length");
         }
-        String directory = resolveDirectory(path);
+        List<String> targets = resolveSearchPaths(path, paths);
         String fileGlob = glob == null || glob.isBlank() ? null : validateGlob(glob, "glob");
         int context = number(contextLines, 0, 0, FileSearchTool.MAX_CONTEXT_LINES, "contextLines");
         FileSearchTool.GrepMode grepMode = grepMode(mode);
@@ -172,11 +176,27 @@ public class CodingTools {
             workspaceId,
             pattern,
             Boolean.TRUE.equals(fixedStrings),
-            directory,
+            targets,
             fileGlob,
             Boolean.TRUE.equals(ignoreCase),
             grepMode,
             context);
+    }
+
+    private List<String> resolveSearchPaths(String path, List<String> paths) {
+        List<String> targets = new ArrayList<>();
+        if (path != null && !path.isBlank()) {
+            targets.add(resolveDirectory(path));
+        }
+        if (paths != null) {
+            for (String target : paths) {
+                if (target == null || target.isBlank()) {
+                    throw new IllegalArgumentException("paths must contain non-blank workspace-relative paths");
+                }
+                targets.add(resolveDirectory(target));
+            }
+        }
+        return targets.isEmpty() ? List.of(".") : targets;
     }
 
     private static List<FileEditTool.Edit> validateEdits(List<EditSpec> edits) {

@@ -638,7 +638,7 @@ class CodingToolsTest {
 
         assertThat(tools.readFile("x", null, null, null).text()).isEqualTo("new");
         assertThat(tools.findFiles("*", null, null).text()).contains("x", "y");
-        assertThat(tools.grepSearch("new", null, null, null, null, null, null).text())
+        assertThat(tools.grepSearch("new", null, null, null, null, null, null, null).text())
             .contains("x:1:new");
         assertThat(workspace.resolve("x")).hasContent("new");
         assertThat(workspace.resolve("y")).hasContent("new");
@@ -658,7 +658,7 @@ class CodingToolsTest {
                 List.of(
                         tools.readFile("README.md", null, null, null),
                         tools.findFiles("**/*.java", null, null),
-                        tools.grepSearch("needle", null, null, null, null, null, null))) {
+                        tools.grepSearch("needle", null, null, null, null, null, null, null))) {
             assertThat(output.isFailed()).isTrue();
             assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
             assertThat(output.text())
@@ -680,7 +680,7 @@ class CodingToolsTest {
                 List.of(
                         emptyTools.readFile("README.md", null, null, null),
                         emptyTools.findFiles("**/*.java", null, null),
-                        emptyTools.grepSearch("needle", null, null, null, null, null, null))) {
+                        emptyTools.grepSearch("needle", null, null, null, null, null, null, null))) {
             assertThat(output.isFailed()).isTrue();
             assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
             assertThat(output.text())
@@ -696,7 +696,7 @@ class CodingToolsTest {
                         noWorkspaceTools.readFile("README.md", null, null, null),
                         noWorkspaceTools.findFiles("**/*.java", null, null),
                         noWorkspaceTools.grepSearch(
-                                "needle", null, null, null, null, null, null))) {
+                                "needle", null, null, null, null, null, null, null))) {
             assertThat(output.isFailed()).isTrue();
             assertThat(output.errorCode()).isEqualTo("WORKSPACE_NOT_READY");
             assertThat(output.text())
@@ -714,7 +714,7 @@ class CodingToolsTest {
         assertThat(tools.readFile("missing.txt", null, null, null).text())
                 .contains("File not found");
         assertThat(tools.findFiles("*.java", null, null).text()).isEqualTo("No files found.");
-        assertThat(tools.grepSearch("needle", null, null, null, null, null, null).text())
+        assertThat(tools.grepSearch("needle", null, null, null, null, null, null, null).text())
                 .isEqualTo("No matches found.");
     }
 
@@ -810,16 +810,16 @@ class CodingToolsTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> tools.findFiles("x".repeat(513), null, null))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.grepSearch(" ", null, null, null, null, null, null))
+        assertThatThrownBy(() -> tools.grepSearch(" ", null, null, null, null, null, null, null))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(
-                () -> tools.grepSearch("x".repeat(1025), null, null, null, null, null, null))
+                () -> tools.grepSearch("x".repeat(1025), null, null, null, null, null, null, null))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(
-                () -> tools.grepSearch("x", null, null, null, null, "other", null))
+                () -> tools.grepSearch("x", null, null, null, null, "other", null, null))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(
-                () -> tools.grepSearch("x", null, null, null, null, null, 6))
+                () -> tools.grepSearch("x", null, null, null, null, null, 6, null))
             .isInstanceOf(IllegalArgumentException.class);
         verify(session, never()).ensureLease();
         verify(session, never()).ensure();

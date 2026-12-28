@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.harness.tool.ToolOutput;
+import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
@@ -96,16 +98,16 @@ class CodingToolsSearchTest {
     void findAndGrepKeepTheirDistinctGlobScopesAndDoNotCreateMissingDirectories() throws Exception {
         write("src/nested/Main.java", "needle\n");
         assertThat(tools.findFiles("*.java", "src", null).text()).isEqualTo("No files found.");
-        assertThat(tools.grepSearch("needle", true, "src", "*.java", false, "files", null).text())
+        assertThat(tools.grepSearch("needle", true, "src", "*.java", false, "files", null, null).text())
             .isEqualTo("src/nested/Main.java");
         assertThat(tools.findFiles("*.java", "src/nested/Main.java", null).text())
             .isEqualTo("No files found.");
-        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "*.java", false, "files", null).text())
+        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "*.java", false, "files", null, null).text())
             .isEqualTo("src/nested/Main.java");
-        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "{,*.txt}", false, "files", null).text())
+        assertThat(tools.grepSearch("needle", true, "src/nested/Main.java", "{,*.txt}", false, "files", null, null).text())
             .isEqualTo("No matches found.");
         assertThat(tools.findFiles("**/*", "missing/nested", null).text()).isEqualTo("No files found.");
-        assertThat(tools.grepSearch("needle", true, "missing/nested", null, false, null, null).text())
+        assertThat(tools.grepSearch("needle", true, "missing/nested", null, false, null, null, null).text())
             .isEqualTo("No matches found.");
         assertThat(workspace.resolve("missing")).doesNotExist();
     }
@@ -153,37 +155,63 @@ class CodingToolsSearchTest {
         write("src/Other.java", "// ALPHA.one literal\nclass Other {}\n");
         write("literal.txt", "a+b [x]\naab x\n");
 
-        assertThat(tools.grepSearch("alpha\\.one", null, null, null, null, null, null).text())
+        assertThat(tools.grepSearch("alpha\\.one", null, null, null, null, null, null, null).text())
             .isEqualTo(
                 "README.md:1:alpha.one in docs\n"
                     + "src/App.java:3:    String token = \"alpha.one\";");
         assertThat(
-                tools.grepSearch("a+b [x]", true, null, null, null, null, null).text())
+                tools.grepSearch("a+b [x]", true, null, null, null, null, null, null).text())
             .isEqualTo("literal.txt:1:a+b [x]");
         assertThat(
-                tools.grepSearch("a+b [x]", false, null, null, null, null, null).text())
+                tools.grepSearch("a+b [x]", false, null, null, null, null, null, null).text())
             .isEqualTo("literal.txt:2:aab x");
 
-        assertThat(tools.grepSearch("ALPHA\\.ONE", null, null, null, false, null, null).text())
+        assertThat(tools.grepSearch("ALPHA\\.ONE", null, null, null, false, null, null, null).text())
             .isEqualTo("No matches found.");
-        assertThat(tools.grepSearch("ALPHA\\.ONE", null, null, null, true, null, null).text())
+        assertThat(tools.grepSearch("ALPHA\\.ONE", null, null, null, true, null, null, null).text())
             .isEqualTo(
                 "README.md:1:alpha.one in docs\n"
                     + "src/App.java:3:    String token = \"alpha.one\";\n"
                     + "src/Other.java:1:// ALPHA.one literal");
         assertThat(
-                tools.grepSearch("alpha\\.one", null, "src", null, true, null, null).text())
+                tools.grepSearch("alpha\\.one", null, "src", null, true, null, null, null).text())
             .isEqualTo(
                 "src/App.java:3:    String token = \"alpha.one\";\n"
                     + "src/Other.java:1:// ALPHA.one literal");
         assertThat(
-                tools.grepSearch("alpha\\.one", null, null, "*.java", true, null, null).text())
+                tools.grepSearch("alpha\\.one", null, null, "*.java", true, null, null, null).text())
             .isEqualTo(
                 "src/App.java:3:    String token = \"alpha.one\";\n"
                     + "src/Other.java:1:// ALPHA.one literal");
         assertThat(
-                tools.grepSearch("alpha\\.one", null, null, null, true, "files", null).text())
+                tools.grepSearch("alpha\\.one", null, null, null, true, "files", null, null).text())
             .isEqualTo("README.md\nsrc/App.java\nsrc/Other.java");
+    }
+
+    @Test
+    void grepSearchCombinesPathAndPathsAndDeduplicatesOverlappingMatches() throws Exception {
+        write("src/nested/App.java", "needle\n");
+        write("src/nested/deep/Config.java", "needle\n");
+        write("docs/notes.md", "needle\n");
+        write("excluded.txt", "needle\n");
+        var registry = new ToolRegistry(new ObjectMapper());
+        registry.register(tools);
+        var grep = registry.callbacks().stream()
+            .filter(callback -> callback.name().equals("grep_search"))
+            .findFirst().orElseThrow();
+
+        String input = """
+            {"pattern":"needle","path":"src","paths":["missing","src/./nested","docs/notes.md",
+            "src/nested/App.java"],"glob":"{nested/*.java,deep/*.java,*.md}"}
+            """;
+        assertThat(grep.execute(input).text())
+            .isEqualTo("docs/notes.md:1:needle\nsrc/nested/App.java:1:needle\nsrc/nested/deep/Config.java:1:needle");
+        assertThat(grep.execute("""
+            {"pattern":"needle","paths":["missing","also-missing"]}
+            """).text()).isEqualTo("No matches found.");
+        assertThatThrownBy(() -> grep.execute("""
+            {"pattern":"needle","paths":["src","../outside"]}
+            """)).hasMessageContaining("must stay inside workspace");
     }
 
     @Test
@@ -201,13 +229,13 @@ class CodingToolsSearchTest {
 
         assertThat(
                 tools.grepSearch(
-                    "alpha\\.one", null, "src/App.java", null, null, null, 1).text())
+                    "alpha\\.one", null, "src/App.java", null, null, null, 1, null).text())
             .isEqualTo(
                 "src/App.java-2-  void run() {\n"
                     + "src/App.java:3:    String token = \"alpha.one\";\n"
                     + "src/App.java-4-    log(token);");
         assertThat(
-                tools.grepSearch("class|log", null, "src/App.java", null, null, null, 1).text())
+                tools.grepSearch("class|log", null, "src/App.java", null, null, null, 1, null).text())
             .isEqualTo(
                 "src/App.java:1:class App {\n"
                     + "src/App.java-2-  void run() {\n"
@@ -215,7 +243,7 @@ class CodingToolsSearchTest {
                     + "src/App.java:4:    log(token);\n"
                     + "src/App.java-5-  }");
         assertThat(
-                tools.grepSearch("class App", null, "src/App.java", null, null, null, 5).text())
+                tools.grepSearch("class App", null, "src/App.java", null, null, null, 5, null).text())
             .isEqualTo(
                 "src/App.java:1:class App {\n"
                     + "src/App.java-2-  void run() {\n"
@@ -239,9 +267,9 @@ class CodingToolsSearchTest {
             workspace.resolve("binary.dat"),
             new byte[] {(byte) 0xff, (byte) 0xfe, 'n', 'e', 'e', 'd', 'l', 'e'});
 
-        assertThat(tools.grepSearch("needle", null, null, null, null, null, null).text())
+        assertThat(tools.grepSearch("needle", null, null, null, null, null, null, null).text())
             .isEqualTo("src/app.txt:1:needle");
-        assertThat(tools.grepSearch("needle", null, null, null, null, "files", null).text())
+        assertThat(tools.grepSearch("needle", null, null, null, null, "files", null, null).text())
             .isEqualTo("src/app.txt");
     }
 
@@ -254,11 +282,11 @@ class CodingToolsSearchTest {
         assertThatThrownBy(() -> tools.findFiles("**/*", "/absolute", null))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(
-                () -> tools.grepSearch("needle", null, "../outside", null, null, null, null))
+                () -> tools.grepSearch("needle", null, "../outside", null, null, null, null, null))
             .isInstanceOf(IllegalArgumentException.class);
 
         ToolOutput badRegex =
-            tools.grepSearch("[unclosed", null, null, null, null, null, null);
+            tools.grepSearch("[unclosed", null, null, null, null, null, null, null);
         assertThat(badRegex.isFailed()).isTrue();
         assertThat(badRegex.errorCode()).isEqualTo("TOOL_ARGUMENT_INVALID");
         assertThat(badRegex.text()).doesNotContainPattern("[\\u4e00-\\u9fff]");
@@ -270,7 +298,7 @@ class CodingToolsSearchTest {
 
         assertThat(tools.findFiles("**/*", "missing", null).text())
             .isEqualTo("No files found.");
-        assertThat(tools.grepSearch("needle", null, "missing", null, null, null, null).text())
+        assertThat(tools.grepSearch("needle", null, "missing", null, null, null, null, null).text())
             .isEqualTo("No matches found.");
     }
 
@@ -290,10 +318,10 @@ class CodingToolsSearchTest {
             .isEqualTo("TOOL_PATH_INVALID");
         assertThat(tools.findFiles("**/*", "escape", null).errorCode())
             .isEqualTo("TOOL_PATH_INVALID");
-        assertThat(tools.grepSearch("top-secret", null, "escape", null, null, null, null).errorCode())
+        assertThat(tools.grepSearch("top-secret", null, "escape", null, null, null, null, null).errorCode())
             .isEqualTo("TOOL_PATH_INVALID");
         assertThat(tools.findFiles("**/*", null, null).text()).isEqualTo("visible.txt");
-        assertThat(tools.grepSearch("top-secret", null, null, null, null, null, null).text())
+        assertThat(tools.grepSearch("top-secret", null, null, null, null, null, null, null).text())
             .isEqualTo("No matches found.");
     }
 
@@ -308,7 +336,7 @@ class CodingToolsSearchTest {
         String matchNotice =
             "\n\n[Results truncated at 200 matches. Narrow pattern, path, or glob to see more.]";
         ToolOutput matches =
-            tools.grepSearch("match-", null, null, null, null, null, null);
+            tools.grepSearch("match-", null, null, null, null, null, null, null);
         assertThat(matches.text()).endsWith(matchNotice).doesNotContain("match-201");
         List<String> matchLines =
             matches.text()
@@ -325,7 +353,7 @@ class CodingToolsSearchTest {
             large.append("needle ").append("x".repeat(1500)).append('\n');
         }
         write("large.txt", large.toString());
-        ToolOutput bytes = tools.grepSearch("needle", null, null, null, null, null, null);
+        ToolOutput bytes = tools.grepSearch("needle", null, null, null, null, null, null, null);
         String byteNotice =
             "\n\n[Output truncated at 50 KiB. Narrow pattern, path, or glob to see more.]";
         assertThat(bytes.text()).endsWith(byteNotice).doesNotContain("200 matches");
@@ -338,7 +366,7 @@ class CodingToolsSearchTest {
         for (int index = 0; index < 201; index++) {
             write(String.format("files/f%03d.txt", index), "hit\n");
         }
-        ToolOutput files = tools.grepSearch("hit", null, null, null, null, "files", null);
+        ToolOutput files = tools.grepSearch("hit", null, null, null, null, "files", null, null);
         String fileNotice =
             "\n\n[Results truncated at 200 files. Narrow path or glob to see more.]";
         assertThat(files.text()).endsWith(fileNotice);
