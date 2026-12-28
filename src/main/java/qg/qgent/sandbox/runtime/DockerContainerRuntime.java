@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.runtime;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
@@ -42,6 +43,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private static final String LABEL_PREFIX = "qgents.";
     private static final String MANAGED_LABEL = LABEL_PREFIX + "managed";
     private static final String INSTANCE_LABEL = LABEL_PREFIX + "instance-id";
+    private static final String WARM_LABEL = LABEL_PREFIX + "warm";
     private static final String SANDBOX_LABEL = LABEL_PREFIX + "sandbox-id";
     private static final String AGENT_RUN_LABEL = LABEL_PREFIX + "agent-run-id";
     private static final String WORKSPACE_LABEL = LABEL_PREFIX + "workspace-storage-key";
@@ -62,7 +64,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
     private final ConcurrentMap<Path, Object> gitConfigLocks = new ConcurrentHashMap<>();
 
     /**
-     * 创建一个非特权沙箱容器，并把 Workspace 和项目级持久缓存挂载到容器内。
+     * 创建一个非特权沙箱容器，并挂载 Workspace。
      * 外层按工作区串行化创建请求；不同工作区通过并发容器表互不阻塞。
      */
     @Override
@@ -73,11 +75,9 @@ public class DockerContainerRuntime implements ContainerRuntime {
         }
 
         Path workspace = paths.resolveLocal(allocation.getWorkspaceStorageKey());
-        // Workspace 路径为 <项目根>/workspaces/<目录>，据此创建项目级缓存。
         Path projectRoot = workspace.getParent().getParent();
         Path cacheRoot = projects.cacheRoot(projectRoot);
         writeGitIdentity(cacheRoot);
-        if (properties.isPersistentCaches()) createCacheDirectories(projectRoot);
         String image =
             Optional.ofNullable(properties.getImages().get(allocation.getImageProfile()))
                 .orElseThrow(() ->
@@ -87,6 +87,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
             HostConfig.newHostConfig()
                 .withBinds(bindFactory.create(allocation))
                 .withReadonlyRootfs(false)
+                .withInit(true)
                 .withNetworkMode(networkMode())
                 .withCapDrop(Capability.ALL)
                 .withSecurityOpts(List.of("no-new-privileges:true"))
@@ -130,16 +131,7 @@ public class DockerContainerRuntime implements ContainerRuntime {
     }
 
     /**
-     * 项目级包管理器缓存目录；内容由容器用户写入，后续容器复用，容器销毁不会删除。
-     */
-    private List<Path> createCacheDirectories(Path projectRoot) {
-        return SandboxBindFactory.CACHE_MOUNTS.stream()
-            .map(mount -> projects.cacheDirectory(projectRoot, mount.directory()))
-            .toList();
-    }
-
-    /**
-     * 将 Git 默认身份写入项目缓存，作为系统级配置回退。
+     * 将 Git 默认身份写入项目目录，作为系统级配置回退。
      * 只改 system scope，仓库本地、用户全局和显式 -c 配置仍然优先；关闭身份时不留下旧文件。
      */
     private void writeGitIdentity(Path cacheRoot) {
@@ -200,33 +192,11 @@ public class DockerContainerRuntime implements ContainerRuntime {
         return List.of("GIT_CONFIG_SYSTEM=" + SandboxBindFactory.CONTAINER_GIT_CONFIG);
     }
 
-    /**
-     * 构建容器可写 tmpfs 挂载：/tmp、/run 和开发用户 HOME。
-     * 包管理器缓存默认挂载项目级持久目录；关闭持久缓存时回退为容量由 Sandbox 配置控制的 tmpfs，随容器销毁清理。
-     * rootfs 可写仅影响当前容器，持久文件仍通过完整 Workspace 与项目缓存挂载保存。
-     */
     Map<String, String> tmpfsMounts() {
-        int uid = properties.containerUid();
-        int gid = properties.containerGid();
-        String developerHomeOptions =
-            "rw,nosuid,nodev,uid=%d,gid=%d,mode=700,size=".formatted(uid, gid);
-        // Maven Wrapper、Gradle native 组件和 Jansi 都需要从各自缓存目录加载可执行文件。
-        // Docker tmpfs 默认包含 noexec，必须显式声明 exec；HOME 本身仍保持 noexec。
-        String executableCacheOptions =
-            "rw,exec,nosuid,nodev,uid=%d,gid=%d,mode=700,size=".formatted(uid, gid);
-        Map<String, String> mounts = new LinkedHashMap<>();
-        mounts.put("/tmp", "rw,noexec,nosuid,size=512m");
-        mounts.put("/var/tmp", "rw,noexec,nosuid,size=512m");
-        mounts.put("/run", "rw,noexec,nosuid,size=64m");
-        mounts.put(
-            "/home/developer", developerHomeOptions + properties.getDeveloperHomeSize());
-        if (!properties.isPersistentCaches()) {
-            for (var mount : SandboxBindFactory.CACHE_MOUNTS) {
-                String options = mount.executable() ? executableCacheOptions : developerHomeOptions;
-                mounts.put(mount.containerPath(), options + mount.fallbackSize().apply(properties));
-            }
-        }
-        return Map.copyOf(mounts);
+        return Map.of(
+            "/tmp", "rw,noexec,nosuid,size=512m",
+            "/var/tmp", "rw,noexec,nosuid,size=512m",
+            "/run", "rw,noexec,nosuid,size=64m");
     }
 
     @Override
@@ -255,8 +225,43 @@ public class DockerContainerRuntime implements ContainerRuntime {
             .isPresent();
     }
 
+    @Override
+    public void stopProcesses(SandboxAllocation allocation) {
+        DockerExecutionProcesses.stop(docker, allocation.getRuntimeHandle(), null);
+    }
+
+    @Override
+    public void recordActivity(SandboxAllocation allocation, Instant lastActiveAt, Instant expiresAt) {
+        // Docker labels are immutable. Store updates outside the sandbox alongside workspace locks.
+        Path file = activityFile(allocation.getId());
+        try {
+            Files.createDirectories(file.getParent());
+            Path temporary = Files.createTempFile(file.getParent(), "activity-", ".tmp");
+            try {
+                Files.writeString(temporary, lastActiveAt + "\n" + expiresAt + "\n");
+                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        } catch (IOException exception) {
+            throw new UncheckedIOException("沙箱活动时间写入失败", exception);
+        }
+    }
+
+    private Path activityFile(UUID sandboxId) {
+        return Path.of(properties.getWorkspaceMetadataRoot(), "sandbox-activity", sandboxId.toString());
+    }
+
+    private void removeActivity(UUID sandboxId) {
+        try {
+            Files.deleteIfExists(activityFile(sandboxId));
+        } catch (IOException exception) {
+            log.warn("沙箱活动记录清理失败 sandboxId={}", sandboxId, exception);
+        }
+    }
+
     /**
-     * 销毁 Sandbox 容器。Workspace 和项目级缓存都是独立宿主机挂载目录，不会随容器删除。
+     * 销毁 Sandbox 容器。Workspace 独立于沙箱容器。
      * 外层按工作区串行化销毁请求；不同工作区互不阻塞。
      */
     @Override
@@ -270,11 +275,14 @@ public class DockerContainerRuntime implements ContainerRuntime {
                 .withForce(true)
                 .withRemoveVolumes(true)
                 .exec();
+            removeActivity(sandboxId);
             log.info(
                 "sandbox container removed sandboxId={} agentRunId={} containerId={}",
                 sandboxId,
                 allocation.getAgentRunId(),
                 allocation.getRuntimeHandle());
+        } catch (NotFoundException alreadyRemoved) {
+            removeActivity(sandboxId);
         } catch (RuntimeException exception) {
             allocations.putIfAbsent(sandboxId, allocation);
             throw new SandboxException(
@@ -308,55 +316,87 @@ public class DockerContainerRuntime implements ContainerRuntime {
 
         Instant now = Instant.now();
         for (Container container : containers) {
+            SandboxAllocation allocation = null;
             try {
-                SandboxAllocation allocation = allocationFrom(container);
+                allocation = allocationFrom(container);
                 Boolean running =
                     docker.inspectContainerCmd(container.getId())
                         .exec()
                         .getState()
                         .getRunning();
-                if (!Boolean.TRUE.equals(running) || !now.isBefore(allocation.getMaxExpiresAt())) {
+                if (!Boolean.TRUE.equals(running)
+                    || !now.isBefore(allocation.getExpiresAt())
+                    || !now.isBefore(allocation.getMaxExpiresAt())) {
                     removeContainerQuietly(container.getId());
+                    removeActivity(allocation.getId());
                     continue;
                 }
+                stopProcesses(allocation);
                 allocations.put(allocation.getId(), allocation);
-            } catch (RuntimeException exception) {
+            } catch (RuntimeException | IOException exception) {
                 log.warn("清理无法恢复的受管容器，containerId={}", container.getId());
                 removeContainerQuietly(container.getId());
+                if (allocation != null) removeActivity(allocation.getId());
             }
         }
     }
 
-    private SandboxAllocation allocationFrom(Container container) {
+    private SandboxAllocation allocationFrom(Container container) throws IOException {
         Map<String, String> labels = container.getLabels();
+        if (!"true".equals(requiredLabel(labels, WARM_LABEL))) {
+            throw new IllegalArgumentException("容器不支持温复用");
+        }
         UUID sandboxId = UUID.fromString(requiredLabel(labels, SANDBOX_LABEL));
         Long agentRunId = optionalLongLabel(labels, AGENT_RUN_LABEL);
         Instant createdAt = Instant.parse(requiredLabel(labels, CREATED_AT_LABEL));
         Instant maxExpiresAt = Instant.parse(requiredLabel(labels, MAX_EXPIRES_AT_LABEL));
-        Instant recoveredAt = Instant.now();
-        Instant recoveredExpiresAt = recoveredAt.plus(properties.getDefaultIdleTtl());
-        if (recoveredExpiresAt.isAfter(maxExpiresAt)) {
-            recoveredExpiresAt = maxExpiresAt;
+        Instant lastActiveAt = Instant.parse(requiredLabel(labels, LAST_ACTIVE_AT_LABEL));
+        Instant expiresAt = Instant.parse(requiredLabel(labels, EXPIRES_AT_LABEL));
+        String storageKey = requiredLabel(labels, WORKSPACE_LABEL);
+        WorkspacePathResolver.workspaceId(storageKey);
+        Duration executionTimeout = Duration.ofSeconds(Long.parseLong(requiredLabel(labels, EXECUTION_TIMEOUT_LABEL)));
+        if (executionTimeout.isNegative() || executionTimeout.isZero()) {
+            throw new IllegalArgumentException("无效的沙箱命令超时");
+        }
+        validateActivity(createdAt, lastActiveAt, expiresAt, maxExpiresAt);
+        Path activity = activityFile(sandboxId);
+        if (Files.exists(activity)) {
+            List<String> times = Files.readAllLines(activity);
+            if (times.size() != 2) throw new IllegalArgumentException("无效的沙箱活动记录");
+            Instant recordedActivity = Instant.parse(times.get(0));
+            Instant recordedExpiry = Instant.parse(times.get(1));
+            validateActivity(lastActiveAt, recordedActivity, recordedExpiry, maxExpiresAt);
+            lastActiveAt = recordedActivity;
+            expiresAt = recordedExpiry;
         }
         return new SandboxAllocation(
             sandboxId,
             agentRunId,
-            requiredLabel(labels, WORKSPACE_LABEL),
+            storageKey,
             requiredLabel(labels, IMAGE_PROFILE_LABEL),
             "READY",
             "DOCKER",
             createdAt,
-            recoveredAt,
-            recoveredExpiresAt,
+            lastActiveAt,
+            expiresAt,
             maxExpiresAt,
-            Duration.ofSeconds(Long.parseLong(requiredLabel(labels, EXECUTION_TIMEOUT_LABEL))),
+            executionTimeout,
             container.getId());
+    }
+
+    private static void validateActivity(Instant earliestActivity, Instant lastActiveAt,
+                                         Instant expiresAt, Instant maxExpiresAt) {
+        if (lastActiveAt.isBefore(earliestActivity) || expiresAt.isBefore(lastActiveAt)
+            || expiresAt.isAfter(maxExpiresAt)) {
+            throw new IllegalArgumentException("无效的沙箱活动时间");
+        }
     }
 
     private Map<String, String> labels(SandboxAllocation allocation) {
         Map<String, String> labels = new HashMap<>();
         labels.put(MANAGED_LABEL, "true");
         labels.put(INSTANCE_LABEL, properties.getInstanceId());
+        labels.put(WARM_LABEL, "true");
         labels.put(SANDBOX_LABEL, allocation.getId().toString());
         if (allocation.getAgentRunId() != null) {
             labels.put(AGENT_RUN_LABEL, allocation.getAgentRunId().toString());

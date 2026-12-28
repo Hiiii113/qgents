@@ -71,11 +71,13 @@ final class SystemPrompt {
         }
         if (root) {
             rules.append("- For simple questions or small tasks, reply directly in one message without a progress overview or plan.\n");
+            rules.append("- For complex work, including batch issue or PR reviews and cross-repository or multi-module investigations, start with update_plan and keep it current. ");
             if (direct) {
-                rules.append("- For complex or multi-step tasks, send a brief overview of goal and approach with send_direct_message and maintain your checklist with update_plan.\n");
+                rules.append("You can send a brief progress update with send_direct_message.\n");
             } else {
-                rules.append("- For complex or multi-step tasks, send a brief overview of goal and approach with send_topic_message (omit mentions by default so other Agents are not triggered) and maintain your checklist with update_plan.\n");
+                rules.append("You can send a brief progress update with send_topic_message (omit mentions by default).\n");
             }
+            rules.append("- Batch independent read-only checks in parallel, or delegate separate checks concurrently with start_subagent.\n");
             rules.append("- Do not output transitional commentary before tool calls; users only see chat-tool messages and your final reply.\n");
             if (projectAdmin) {
                 rules.append("- The current requester is a project admin. For Agent application reviews, use the confirmation format in the review tools.\n");
@@ -96,6 +98,7 @@ final class SystemPrompt {
     private String buildWorkspace() {
         return "- Plain Q&A, chat search, skills, memory, and remote queries do not require a sandbox.\n"
             + "- Use the current conversation's workspace when code work is needed; it is created on demand. Create a new isolated workspace only when explicitly requested, or switch to another existing project workspace when asked. Prepare imported project repositories on demand.\n"
+            + "- Reused workspaces keep their existing worktree HEAD, which may lag the remote default branch. When verifying PRs, issues, or repository state against current remote code, fetch early with github_git and inspect the fetched refs.\n"
             + "- Only commit, push, or create a PR when explicitly requested by the user.";
     }
 
@@ -123,7 +126,7 @@ final class SystemPrompt {
     }
 
     /**
-     * Sorts visible published skills stably by ID so individual edits never reshuffle the prefix.
+     * Sorts visible active skills stably by ID so individual edits never reshuffle the prefix.
      */
     private String buildSkillCatalog(Long actor, Long projectId) {
         List<ContextSkill> raw = skills.publishedCatalog(actor, projectId);

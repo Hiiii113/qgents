@@ -2,6 +2,7 @@ package qg.qgent.workspace.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 
 /**
@@ -9,4 +10,5 @@ import qg.qgent.workspace.entity.WorkspaceEntity;
  */
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
+    WorkspaceEntity selectActiveById(@Param("workspaceId") Long workspaceId);
 }

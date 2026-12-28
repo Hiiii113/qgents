@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.workspace.mapper.WorkspaceMapper">
+    <select id="selectActiveById" resultType="qg.qgent.workspace.entity.WorkspaceEntity">
+        SELECT w.id, w.project_id, w.topic_id, w.created_at, w.updated_at
+        FROM workspaces w
+        JOIN projects p ON p.id = w.project_id
+        WHERE w.id = #{workspaceId} AND p.status = 'ACTIVE'
+    </select>
+</mapper>

@@ -1,8 +1,6 @@
 package qg.qgent.sandbox.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -17,17 +15,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
@@ -36,9 +34,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
+import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.service.CommandExecutionService;
 import qg.qgent.sandbox.filesystem.service.WorkspacePathResolver;
@@ -50,6 +51,7 @@ import qg.qgent.support.TestIds;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkSession;
+import qg.qgent.workspace.service.WorkspaceOperationLock;
 import qg.qgent.workspace.tool.WorkspaceTools;
 
 /**
@@ -121,10 +123,7 @@ class DockerSandboxCommandIntegrationTest {
 
         ToolOutput dual =
             harness.tools().runCommand(
-                List.of(
-                    "python3",
-                    "-c",
-                    "import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
+                python("import sys; sys.stdout.write('标准输出: 你好 🚀\\n'); "
                         + "sys.stderr.write('错误输出: 警告 ⚠️\\n'); sys.exit(7)"),
                 null,
                 30);
@@ -138,7 +137,7 @@ class DockerSandboxCommandIntegrationTest {
             .doesNotContain("/tmp/qgents-cmd-");
 
         ToolOutput stdoutOnly =
-            harness.tools().runCommand(List.of("python3", "-c", "print('clean stdout')"), null, 30);
+            harness.tools().runCommand(python("print('clean stdout')"), null, 30);
         assertThat(stdoutOnly.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(stdoutOnly.text())
             .contains("Exit code: 0")
@@ -162,7 +161,7 @@ class DockerSandboxCommandIntegrationTest {
                 + "sys.stderr.write('FINAL_STDERR_MARKER_88: 最终错误\\n')\n";
 
         ToolOutput truncated =
-            harness.tools().runCommand(List.of("python3", "-c", script), null, 60);
+            harness.tools().runCommand(python(script), null, 60);
 
         assertThat(truncated.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(truncated.text())
@@ -181,7 +180,7 @@ class DockerSandboxCommandIntegrationTest {
         // Use rg directly inside the SAME sandbox container to recover early stdout & stderr lines.
         ToolOutput rgStdout =
             harness.tools().runCommand(
-                List.of("rg", "-n", "EARLY_STDOUT_MARKER_42", containerLogPath), null, 30);
+                "rg -n EARLY_STDOUT_MARKER_42 " + containerLogPath, null, 30);
         assertThat(rgStdout.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(rgStdout.text())
             .contains("Exit code: 0")
@@ -189,7 +188,7 @@ class DockerSandboxCommandIntegrationTest {
 
         ToolOutput rgStderr =
             harness.tools().runCommand(
-                List.of("rg", "-n", "EARLY_STDERR_MARKER_77", containerLogPath), null, 30);
+                "rg -n EARLY_STDERR_MARKER_77 " + containerLogPath, null, 30);
         assertThat(rgStderr.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(rgStderr.text())
             .contains("Exit code: 0")
@@ -235,7 +234,7 @@ class DockerSandboxCommandIntegrationTest {
         }
 
         // Verify NO temp log file was written into container /tmp for the credentialed execution.
-        ToolOutput lsTmp = harness.tools().runCommand(List.of("ls", "-A", "/tmp"), null, 30);
+        ToolOutput lsTmp = harness.tools().runCommand("ls -A /tmp", null, 30);
         assertThat(lsTmp.text()).contains("Exit code: 0").doesNotContain("qgents-cmd-");
     }
 
@@ -250,7 +249,7 @@ class DockerSandboxCommandIntegrationTest {
                 + "    sys.stdout.write(f'line-{i:04d}: ' + 'x' * 70 + '\\n')\n"
                 + "sys.stdout.write('TAIL_AFTER_ENOSPC\\n')\n";
 
-        ToolOutput output = harness.tools().runCommand(List.of("python3", "-c", script), null, 60);
+        ToolOutput output = harness.tools().runCommand(python(script), null, 60);
 
         assertThat(output.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(output.text())
@@ -266,15 +265,82 @@ class DockerSandboxCommandIntegrationTest {
     void timeoutKeepsSearchablePartialLog() throws Exception {
         Harness harness = startHarness(null);
         ToolOutput output = harness.tools().runCommand(
-            List.of("sh", "-c", "echo EARLY_TIMEOUT; seq 1 30000; echo LAST_LINE; sleep 30"), null, 2);
+            "echo EARLY_TIMEOUT; seq 1 30000; echo LAST_LINE; sleep 30", null, 2);
 
         assertThat(output.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
         assertThat(output.text()).contains("LAST_LINE").doesNotContain("EARLY_TIMEOUT");
         Matcher matcher = FULL_LOG_PATH.matcher(output.text());
         assertThat(matcher.find()).isTrue();
         ToolOutput recovered = harness.tools().runCommand(
-            List.of("rg", "EARLY_TIMEOUT", matcher.group(1)), null, 30);
+            "rg EARLY_TIMEOUT " + matcher.group(1), null, 30);
         assertThat(recovered.text()).contains("Exit code: 0", "EARLY_TIMEOUT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 7})
+    void rootReleaseStopsDetachedJobsAndKeepsTmpAndPackageCache(int exitCode) throws Exception {
+        Harness harness = startHarness(null);
+        var original = harness.sessions().require(harness.workspaceId());
+        String command = "mkdir -p \"$HOME/.m2\" && echo cached > \"$HOME/.m2/test-cache\""
+            + " && echo retained > /tmp/test-log"
+            + " && (setsid env -i /usr/bin/sleep 60 & echo $! > /tmp/root-job)"
+            + "; exit " + exitCode;
+        assertThat(harness.tools().runCommand(command, null, 10).text()).contains("Exit code: " + exitCode);
+        assertThat(harness.tools().runCommand("kill -0 $(cat /tmp/root-job)", null, 5).text()).contains("Exit code: 0");
+
+        harness.sessions().release(harness.workspaceId(), harness.runId().getAndIncrement());
+
+        var next = harness.sessions().acquire(harness.runId().get(), harness.projectId(), harness.workspaceId());
+        assertThat(next.sandboxId()).isEqualTo(original.sandboxId());
+        assertThat(harness.tools().runCommand(
+            "! kill -0 $(cat /tmp/root-job) 2>/dev/null && cat /tmp/test-log \"$HOME/.m2/test-cache\"", null, 5).text())
+            .contains("Exit code: 0", "retained", "cached");
+    }
+
+    @Test
+    void timeoutStopsOnlyTheTimedOutProcessTreeAndLeavesOtherJobsAliveUntilRelease() throws Exception {
+        Harness harness = startHarness(null);
+        String startJob = "setsid env -i /usr/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!";
+        assertThat(harness.tools().runCommand("(" + startJob + ") > /tmp/other-job", null, 5).status())
+            .isEqualTo(ToolOutput.Status.OK);
+        ToolOutput timeout = harness.tools().runCommand(
+            "(" + startJob + ") > /tmp/timed-job; sleep 60", null, 2);
+
+        assertThat(timeout.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
+        assertThat(harness.tools().runCommand(
+            "test -s /tmp/timed-job && ! kill -0 $(cat /tmp/timed-job) 2>/dev/null"
+                + " && kill -0 $(cat /tmp/other-job)", null, 5).text()).contains("Exit code: 0");
+
+        harness.sessions().release(harness.workspaceId(), harness.runId().getAndIncrement());
+        assertThat(harness.tools().runCommand(
+            "test -s /tmp/other-job && ! kill -0 $(cat /tmp/other-job) 2>/dev/null", null, 5).text())
+            .contains("Exit code: 0");
+    }
+
+    @Test
+    void cancellationStopsPidAndDetachedDescendantWithoutRestartingContainer() throws Exception {
+        Harness harness = startHarness(null);
+        assertThat(harness.tools().runCommand("touch /tmp/before-cancel", null, 5).status())
+            .isEqualTo(ToolOutput.Status.OK);
+        try (var caller = Executors.newSingleThreadExecutor()) {
+            var output = caller.submit(() -> SandboxExecutionContext.within(harness.runId().get(),
+                () -> harness.tools().runCommand(
+                    "setsid env -i /usr/bin/sleep 60 & echo $! > cancelled.pid; wait", null, 10)));
+            Path pid = harness.localWorkspace().resolve("cancelled.pid");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!Files.exists(pid) && System.nanoTime() < deadline) Thread.sleep(25);
+            assertThat(pid).exists();
+            harness.executions().stopAndAwaitByAgentRun(harness.runId().get());
+
+            assertThat(output.get(5, TimeUnit.SECONDS).errorCode()).isEqualTo("COMMAND_CANCELLED");
+            assertThat(harness.tools().runCommand(
+                "test -f /tmp/before-cancel && test -s cancelled.pid && ! kill -0 $(cat cancelled.pid) 2>/dev/null",
+                null, 5).text()).contains("Exit code: 0");
+        }
+    }
+
+    private static String python(String script) {
+        return "python3 -c '" + script.replace("'", "'\"'\"'") + "'";
     }
 
     private Harness startHarness(String tmpMountOverride) throws Exception {
@@ -291,8 +357,8 @@ class DockerSandboxCommandIntegrationTest {
         properties.setDockerHost(dockerHost);
         properties.setImages(Map.of("dev-tools", sandboxImage));
         properties.setImageProfile("dev-tools");
-        properties.setPersistentCaches(false);
         properties.setNetworkPolicy("none");
+        properties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
         String hostUser = hostContainerUser();
         if (hostUser != null) properties.setContainerUser(hostUser);
 
@@ -318,29 +384,10 @@ class DockerSandboxCommandIntegrationTest {
                     }
                 };
 
-        UUID sandboxId = UUID.randomUUID();
-        Instant now = Instant.now();
-        SandboxAllocation allocation =
-            new SandboxAllocation(
-                sandboxId,
-                TestIds.next(),
-                storageKey,
-                "dev-tools",
-                "READY",
-                "DOCKER",
-                now,
-                now,
-                now.plusSeconds(600),
-                now.plusSeconds(3600),
-                Duration.ofSeconds(120),
-                null);
-        runtime.create(allocation);
-        cleanups.add(() -> runtime.destroy(sandboxId));
-
-        DockerCommandExecutor executor = new DockerCommandExecutor(docker, properties);
-        SandboxService sandboxes = mock(SandboxService.class);
-        when(sandboxes.findAllocation(sandboxId)).thenReturn(allocation);
-        when(sandboxes.create(any(), any(), anyString(), any())).thenReturn(allocation);
+        cleanups.add(() -> runtime.findAll().forEach(allocation -> runtime.destroy(allocation.getId())));
+        var executor = new DockerCommandExecutor(docker, properties);
+        var sandboxes = new SandboxService(runtime, properties, Clock.systemUTC(),
+            new WorkspaceOperationLock(properties));
 
         CommandExecutionService executionService =
             new CommandExecutionService(
@@ -356,10 +403,12 @@ class DockerSandboxCommandIntegrationTest {
         entity.setId(workspaceId);
         entity.setProjectId(projectId);
         when(workspaceMapper.selectById(workspaceId)).thenReturn(entity);
+        when(workspaceMapper.selectActiveById(workspaceId)).thenReturn(entity);
 
         SandboxSessionManager sessions =
             new SandboxSessionManager(sandboxes, directories, executionService, properties, workspaceMapper);
         SandboxCommands commands = new SandboxCommands(sessions, executionService);
+        var runId = new AtomicLong(1L);
         WorkSession session =
             new WorkSession() {
                 @Override
@@ -379,12 +428,12 @@ class DockerSandboxCommandIntegrationTest {
 
                 @Override
                 public Long ensure(Long id) {
-                    return sessions.acquire(1L, projectId, id).workspaceId();
+                    return sessions.acquire(runId.get(), projectId, id).workspaceId();
                 }
 
                 @Override
                 public Long ensureLease() {
-                    sessions.acquireLease(1L, projectId, workspaceId);
+                    sessions.acquireLease(runId.get(), projectId, workspaceId);
                     return workspaceId;
                 }
 
@@ -395,14 +444,18 @@ class DockerSandboxCommandIntegrationTest {
             };
         session.ensure();
         WorkspaceTools tools = new WorkspaceTools(1L, projectId, workspaceId, null, null, commands, session);
-        return new Harness(workspaceId, localWorkspace, commands, tools);
+        return new Harness(workspaceId, projectId, localWorkspace, commands, tools, sessions, executionService, runId);
     }
 
     private record Harness(
         Long workspaceId,
+        Long projectId,
         Path localWorkspace,
         SandboxCommands commands,
-        WorkspaceTools tools) {
+        WorkspaceTools tools,
+        SandboxSessionManager sessions,
+        CommandExecutionService executions,
+        AtomicLong runId) {
     }
 
     private static DockerClient createDockerClient(String host) {

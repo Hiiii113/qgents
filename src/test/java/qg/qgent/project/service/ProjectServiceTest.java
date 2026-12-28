@@ -38,7 +38,13 @@ class ProjectServiceTest {
                     mock(NotificationService.class),
                     mock(EventService.class),
                     avatarStorage,
-                    agents);
+                    agents,
+                    new qg.qgent.sandbox.service.SandboxSessionManager(
+                        mock(qg.qgent.sandbox.service.SandboxService.class),
+                        mock(qg.qgent.project.storage.ProjectDirectoryService.class),
+                        mock(qg.qgent.sandbox.execution.service.CommandExecutionService.class),
+                        new qg.qgent.sandbox.config.SandboxProperties(),
+                        mock(qg.qgent.workspace.mapper.WorkspaceMapper.class)));
 
     @Test
     void projectListReturnsAvatarAndMemberCountWithoutExtraQueries() {

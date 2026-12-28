@@ -23,7 +23,7 @@ class ProjectDirectoryServiceTest {
         Files.writeString(directory.resolve("memory.md"), "# 约定");
         Files.createDirectories(directory.resolve("workspace/repo"));
         Files.writeString(
-                directories.cacheDirectory(directory, "m2").resolve("settings.xml"), "<settings/>");
+                directories.cacheRoot(directory).resolve("gitconfig"), "[user]");
 
         directories.delete(7L);
 
@@ -32,30 +32,28 @@ class ProjectDirectoryServiceTest {
     }
 
     @Test
-    void projectCachesLiveOutsideWorkspacesAndGitData() {
+    void gitConfigLivesOutsideWorkspacesAndGitData() {
         ProjectDirectoryService directories =
                 new ProjectDirectoryService(root.toString(), root.toString());
 
         Path cacheRoot = directories.cacheRoot(10L);
-        Path mavenCache = directories.cacheDirectory(directories.projectRoot(10L), "m2");
 
         assertThat(cacheRoot).isEqualTo(root.resolve("10/caches"));
-        assertThat(mavenCache).isEqualTo(cacheRoot.resolve("m2"));
-        assertThat(mavenCache).isDirectory();
+        assertThat(cacheRoot).isEmptyDirectory();
         assertThat(root.resolve("10/workspaces")).doesNotExist();
         assertThat(root.resolve("10/.git")).doesNotExist();
     }
 
     @Test
-    void deleteRepositoryKeepsProjectCaches() throws IOException {
+    void deleteRepositoryKeepsGitConfig() throws IOException {
         ProjectDirectoryService directories =
                 new ProjectDirectoryService(root.toString(), root.toString());
-        Path cache = directories.cacheRoot(11L).resolve("npm");
-        Files.createDirectories(cache);
+        Path config = directories.cacheRoot(11L).resolve("gitconfig");
+        Files.writeString(config, "[user]");
 
         directories.deleteRepository(11L, 42L);
 
-        assertThat(cache).isDirectory();
+        assertThat(config).hasContent("[user]");
     }
 
     @Test

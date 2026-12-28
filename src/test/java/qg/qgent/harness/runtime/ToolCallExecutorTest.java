@@ -492,7 +492,7 @@ class ToolCallExecutorTest {
         var first =
                 executor.execute(
                         TestIds.next(),
-                        List.of(new ToolCall("call-cmd", "run_command", "{}")),
+                        List.of(new ToolCall("call-cmd", "run_command", "{\"command\":\"sleep 30\"}")),
                         Map.of("run_command", cancelledCommand),
                         cancelled::get,
                         sink);

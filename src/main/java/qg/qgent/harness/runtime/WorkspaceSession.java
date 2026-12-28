@@ -1,6 +1,7 @@
 package qg.qgent.harness.runtime;
 
 import qg.qgent.harness.service.AgentRunService;
+import qg.qgent.sandbox.dto.SandboxExecutionContext;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.service.WorkSession;
@@ -122,6 +123,7 @@ final class WorkspaceSession implements WorkSession {
                 }
                 work.openedWorkspaces.add(targetWorkspaceId);
                 work.openedSandboxes.add(targetWorkspaceId);
+                SandboxExecutionContext.bindRootRun(work.rootRunId);
             } else {
                 // 清理任务可能已回收容器并清掉租约，写前确认当前运行仍持有租约，缺失时重取。
                 // 失败时不从 openedWorkspaces 移除：本运行可能仍持有原租约，收尾时仍须释放。

@@ -51,7 +51,7 @@ public final class WorkspaceTools {
         name = "list_workspaces",
         description =
             "List project workspaces with conversation/selected state and prepared repositories "
-                + "(path, branch, short HEAD, status); does not start a sandbox.")
+                + "(repository name, path, branch, short HEAD, status) without starting a sandbox.")
     public ToolOutput listWorkspaces() {
         Long current = session.workspaceId();
         List<WorkspaceEntity> all = workspaces.list(projectId);
@@ -88,8 +88,8 @@ public final class WorkspaceTools {
         description =
             "Prepare imported repository worktrees in the current or specified workspace, or pass "
                 + "create=true with instruction to create and switch to a new isolated workspace "
-                + "when explicitly requested. Omits base to use the remote default branch. "
-                + "Reuses existing worktrees without resetting changes; fails "
+                + "when explicitly requested. Omit base to use the remote default branch for new worktrees. "
+                + "Existing worktrees retain their HEAD and changes and may be behind the remote. Fails "
                 + "without overwriting on branch conflict. Never commits, pushes, or creates PRs.")
     public ToolOutput prepareWorkspace(
         @ToolParam(
@@ -186,19 +186,21 @@ public final class WorkspaceTools {
 
     @Tool(
         name = "run_command",
-        description = "Run a command argv array in the sandbox container and wait for completion or timeout. "
+        description = "Run a shell command string with bash -lc in the sandbox container and wait for completion or timeout. "
             + "Returns exit status and bounded tail output (up to 2000 lines or 50 KiB combined); "
             + "when truncated, includes a container /tmp log path searchable with rg. "
-            + "Use rg/find to search files and code. directory is relative to workspace root.")
+            + "Use find_files and grep_search first for workspace file and code searches. They can run in parallel without a container. "
+            + "Use run_command for builds, tests, Git, or other commands the dedicated file tools cannot handle. "
+            + "directory is relative to the workspace root.")
     public ToolOutput runCommand(
-        @ToolParam(description = "Executable and arguments, e.g. [\"git\", \"status\"]") List<String> command,
+        @ToolParam(description = "Shell command string, e.g. git status && git log --oneline -5") String command,
         @ToolParam(description = "Working directory relative to workspace root (default: root)", required = false) String directory,
         @ToolParam(description = "Timeout in seconds (1-600, default: 120)", required = false) Integer timeoutSeconds) {
-        if (command == null || command.isEmpty()) throw new IllegalArgumentException("command must not be empty");
+        if (command == null || command.isBlank()) throw new IllegalArgumentException("command must not be blank");
         String cwd = WorkSession.resolveDirectory(".", directory);
         int timeout = timeoutSeconds == null ? 120 : timeoutSeconds;
         if (timeout < 1 || timeout > 600) throw new IllegalArgumentException("timeoutSeconds must be between 1 and 600");
-        return commands.run(session.ensure(), cwd, command, timeout);
+        return commands.run(session.ensure(), cwd, List.of("bash", "-lc", command), timeout);
     }
 
     private WorkspaceEntity workspace(String workspaceId) {
@@ -274,6 +276,9 @@ public final class WorkspaceTools {
         StringBuilder line = new StringBuilder();
         line.append("repo ").append(item.providerRepositoryId());
         line.append(": state=").append(item.state());
+        if (item.name() != null && !item.name().isBlank() && !item.name().equals(item.providerRepositoryId())) {
+            line.append(", repo=").append(item.name());
+        }
         if (item.path() != null && !item.path().isBlank()) {
             line.append(", path=").append(item.path());
         }
@@ -296,29 +301,15 @@ public final class WorkspaceTools {
     }
 
     private static String formatListedRepository(WorkspaceRepositoryService.RepositoryView repo) {
-        StringBuilder line = new StringBuilder();
-        line.append("path=").append(repo.path());
-        List<String> tags = new ArrayList<>(3);
+        StringBuilder line = new StringBuilder(
+            "READY".equals(repo.state()) ? repo.formatPrepared() : repo.formatLocation());
         if (repo.providerRepositoryId() != null) {
-            tags.add("repoId=" + repo.providerRepositoryId());
-        }
-        if (repo.name() != null && !repo.name().isBlank() && !repo.name().equals(repo.path())) {
-            tags.add(repo.name());
+            line.append(", repoId=").append(repo.providerRepositoryId());
         }
         if (!repo.managed()) {
-            tags.add("untracked");
+            line.append(" (untracked)");
         } else if (!repo.imported()) {
-            tags.add("unimported");
-        }
-        if (!tags.isEmpty()) {
-            line.append(" (").append(String.join(", ", tags)).append(')');
-        }
-        if ("READY".equals(repo.state())) {
-            String branch =
-                repo.branch() != null && !repo.branch().isBlank() ? repo.branch() : "(detached)";
-            String head = WorkspaceRepositoryService.shortHead(repo.head());
-            line.append(", branch=").append(branch);
-            line.append(", head=").append(head == null ? "none" : head);
+            line.append(" (unimported)");
         }
         line.append(", state=").append(repo.state());
         return line.toString();

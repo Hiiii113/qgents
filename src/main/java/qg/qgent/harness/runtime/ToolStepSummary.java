@@ -25,6 +25,8 @@ final class ToolStepSummary {
     private static final Pattern URL_CREDENTIALS = Pattern.compile("(https?://)([^/\\s:@]+:[^@\\s]+)@");
     private static final Pattern KNOWN_KEY_PREFIX =
         Pattern.compile("\\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,})");
+    private static final Pattern SHELL_WRAPPER =
+        Pattern.compile("\\s*(?:bash|sh|zsh)\\s+-(?:lc|cl|c)\\s+(?:'([^']*)'|\"((?:\\\\.|[^\"\\\\])*)\")\\s*");
 
     private ToolStepSummary() {
     }
@@ -159,6 +161,12 @@ final class ToolStepSummary {
             return null;
         }
         JsonNode command = root.get("command");
+        if (command != null && command.isTextual()) {
+            String text = command.asText();
+            var wrapper = SHELL_WRAPPER.matcher(text);
+            if (wrapper.matches()) text = wrapper.group(1) != null ? wrapper.group(1) : wrapper.group(2);
+            return sanitizePreview(text, MAX_COMMAND_PREVIEW_CHARS);
+        }
         if (command == null || !command.isArray() || command.isEmpty()) {
             return null;
         }

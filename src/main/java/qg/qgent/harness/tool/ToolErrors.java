@@ -100,7 +100,7 @@ public final class ToolErrors {
             case "MEMORY_TOPIC_REQUIRED" -> "Direct chats have no Topic memory";
 
             case "SKILL_NOT_AVAILABLE" ->
-                "Skill does not exist, is not published, or is not accessible";
+                "Skill does not exist, is disabled, or is not accessible";
             case "SKILL_NOT_FOUND" -> "Skill does not exist or is not accessible";
 
             case "TOPIC_NOT_FOUND" -> "Topic does not exist or is not accessible";

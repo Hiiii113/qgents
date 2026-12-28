@@ -72,7 +72,11 @@ public class WorkspacePathResolver {
         return "workspaces/" + parse(storageKey).directory();
     }
 
-    private Match parse(String storageKey) {
+    public static Long workspaceId(String storageKey) {
+        return Long.valueOf(parse(storageKey).directory());
+    }
+
+    private static Match parse(String storageKey) {
         Matcher matcher = STORAGE_KEY.matcher(storageKey == null ? "" : storageKey);
         if (!matcher.matches()) {
             throw new SandboxException(

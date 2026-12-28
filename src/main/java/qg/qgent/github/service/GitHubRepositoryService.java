@@ -20,6 +20,7 @@ import qg.qgent.github.mapper.ProjectRepositoryMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.workspace.service.WorkspaceOperationLock;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -41,6 +42,7 @@ public class GitHubRepositoryService {
     private final TokenService tokens;
     private final ProjectDirectoryService directories;
     private final WorkspaceOperationLock locks;
+    private final SandboxSessionManager sandboxSessions;
 
     /**
      * 安装回调地址由 GitHub App 设置里的 Setup URL 决定，代码无法覆盖。
@@ -230,12 +232,13 @@ public class GitHubRepositoryService {
                     .eq(ProjectRepositoryEntity::getProjectId, projectId)
                     .eq(ProjectRepositoryEntity::getId, repositoryId));
             if (current == null) return null;
-            directories.deleteRepository(projectId, providerId);
-            repositories.delete(
-                Wrappers.<ProjectRepositoryEntity>lambdaQuery()
-                    .eq(ProjectRepositoryEntity::getProjectId, projectId)
-                    .eq(ProjectRepositoryEntity::getId, repositoryId));
-            return null;
+            return sandboxSessions.withIdleProject(projectId, () -> {
+                directories.deleteRepository(projectId, providerId);
+                return repositories.delete(
+                    Wrappers.<ProjectRepositoryEntity>lambdaQuery()
+                        .eq(ProjectRepositoryEntity::getProjectId, projectId)
+                        .eq(ProjectRepositoryEntity::getId, repositoryId));
+            });
         });
     }
 

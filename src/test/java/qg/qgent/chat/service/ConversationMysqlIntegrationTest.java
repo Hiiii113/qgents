@@ -112,7 +112,7 @@ class ConversationMysqlIntegrationTest {
         direct = new DirectMessageService(directRows, topicRows, topicUsers, state, messages,
             access, memberRows, projectRows, agentService, agentRows, userRows);
         projects = new ProjectService(projectRows, memberRows, userRows, access, publisher, notifications,
-            events, mock(AvatarStorageService.class), agentService);
+            events, mock(AvatarStorageService.class), agentService, mock(qg.qgent.sandbox.service.SandboxSessionManager.class));
         plans = new AgentPlanService(session.getMapper(AgentPlanMapper.class), agentRows, topics,
             directRows, hub, json);
         var runRows = session.getMapper(AgentRunMapper.class);

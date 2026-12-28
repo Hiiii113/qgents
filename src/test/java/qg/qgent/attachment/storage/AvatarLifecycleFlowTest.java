@@ -62,7 +62,7 @@ class AvatarLifecycleFlowTest {
             web.bean(ProjectService.class, () -> new ProjectService(projectRows, members, users,
                 new ProjectAccessService(projectRows, members), web::publishEvent,
                 new NotificationService(session.getMapper(NotificationMapper.class), events), events, storage,
-                new AgentService(session.getMapper(AgentMapper.class))));
+                new AgentService(session.getMapper(AgentMapper.class)), mock(qg.qgent.sandbox.service.SandboxSessionManager.class)));
             web.start();
             var avatars = web.get(AvatarService.class);
             var projects = web.get(ProjectService.class);

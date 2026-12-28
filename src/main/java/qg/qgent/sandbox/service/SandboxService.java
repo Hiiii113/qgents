@@ -94,7 +94,7 @@ public class SandboxService {
             properties.getRuntime().toUpperCase(),
             now,
             now,
-            now.plus(idleTtl),
+            now.plus(min(idleTtl, maxLifetime)),
             now.plus(maxLifetime),
             executionTimeout,
             null);
@@ -135,9 +135,12 @@ public class SandboxService {
                 : Duration.ofSeconds(requestedSeconds);
         Duration ttl = min(requested, properties.getMaxIdleTtl());
         Instant now = clock.instant();
+        if (!now.isBefore(allocation.getMaxExpiresAt())) return allocation;
 
+        Instant expiresAt = min(now.plus(ttl), allocation.getMaxExpiresAt());
+        runtime.recordActivity(allocation, now, expiresAt);
         allocation.setLastActiveAt(now);
-        allocation.setExpiresAt(min(now.plus(ttl), allocation.getMaxExpiresAt()));
+        allocation.setExpiresAt(expiresAt);
         log.debug(
             "sandbox renewed sandboxId={} expiresAt={} requestedSeconds={}",
             sandboxId,
@@ -171,14 +174,28 @@ public class SandboxService {
         return runtime.isWorkspaceInUse(workspaceStorageKey);
     }
 
+    public List<SandboxAllocation> forWorkspace(String storageKey) {
+        return runtime.findAll().stream()
+            .filter(item -> storageKey.equals(item.getWorkspaceStorageKey()))
+            .toList();
+    }
+
+    public void stopProcesses(SandboxAllocation allocation) {
+        runtime.stopProcesses(allocation);
+    }
+
+    public boolean isExpired(SandboxAllocation allocation, boolean writeLeaseHeld) {
+        Instant now = clock.instant();
+        return SandboxAllocation.DRAIN_FAILED.equals(allocation.getStatus()) || !now.isBefore(allocation.getMaxExpiresAt())
+            || (!writeLeaseHeld && !now.isBefore(allocation.getExpiresAt()));
+    }
+
     /**
      * 返回已经超过空闲期限或最大生命周期的沙箱编号。
      */
     public List<UUID> expiredSandboxIds() {
-        Instant now = clock.instant();
         return runtime.findAll().stream()
-            .filter(item ->
-                !now.isBefore(item.getExpiresAt()) || !now.isBefore(item.getMaxExpiresAt()))
+            .filter(item -> isExpired(item, false))
             .map(SandboxAllocation::getId)
             .toList();
     }

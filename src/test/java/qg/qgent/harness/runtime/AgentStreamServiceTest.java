@@ -100,7 +100,7 @@ class AgentStreamServiceTest {
         sink.toolFinished("call-2", "read_file", "ok", null, "{\"content\":\"private code\"}");
         sink.toolStarted("call-3", "custom_neutral", "{\"raw\":\"hidden\"}");
         sink.toolFinished("call-3", "custom_neutral", "done", null, "plain text output");
-        sink.toolStarted("call-4", "run_command", "{\"command\":[\"git\",\"status\"]}");
+        sink.toolStarted("call-4", "run_command", "{\"command\":\"git status\"}");
         sink.toolFinished("call-4", "run_command", "cancelled", null, "cancelled");
         sink.toolStarted("call-5", "write_file", "{\"path\":\"src/Big.java\",\"content\":\"truncated…");
         sink.toolFinished("call-5", "write_file", "ok", null, "{\"ok\":true}");
@@ -157,7 +157,7 @@ class AgentStreamServiceTest {
         rootSink.toolStarted("root-1", "start_subagent", "{}");
         rootSink.toolFinished("root-1", "start_subagent", "ok", null, "{\"ok\":true}");
         childSink.roundStarted();
-        childSink.toolStarted("child-1", "run_command", "{\"command\":[\"mvn\",\"test\"]}");
+        childSink.toolStarted("child-1", "run_command", "{\"command\":\"mvn test\"}");
         childSink.toolFinished("child-1", "run_command", "ok", null, "{\"ok\":true}");
         childSink.toolStarted("child-2", "edit_file", "{\"path\":\"src/App.java\"}");
 
@@ -339,7 +339,7 @@ class AgentStreamServiceTest {
     void cancellationOverridesToolActivityUntilTerminalEvent() {
         AgentRunEntity run = run();
         RunStreamSink sink = service.sink(run);
-        sink.toolStarted("call", "run_command", "{\"command\":[\"git\",\"status\"]}");
+        sink.toolStarted("call", "run_command", "{\"command\":\"git status\"}");
         service.statusChanged(run.getId(), RunStatus.CANCELLING);
         assertThat(updatesOf(run).getLast())
             .containsEntry("status", "CANCELLING")
@@ -503,7 +503,7 @@ class AgentStreamServiceTest {
         assertThat(
                 ToolStepSummary.summary(
                     "run_command",
-                    "{\"command\":[\"bash\",\"-lc\",\"git status --short && ls\"]}",
+                    "{\"command\":\"bash -lc 'git status --short && ls'\"}",
                     ExecutionStepStatus.RUNNING))
             .isEqualTo("正在运行 git status --short && ls");
         assertThat(
@@ -515,7 +515,7 @@ class AgentStreamServiceTest {
         assertThat(
                 ToolStepSummary.summary(
                     "run_command",
-                    "{\"command\":[\"curl\",\"-H\",\"Authorization: Bearer sk-1234567890\",\"https://user:pass@example.com\"]}",
+                    "{\"command\":\"curl -H Authorization: Bearer sk-1234567890 https://user:pass@example.com\"}",
                     ExecutionStepStatus.SUCCEEDED))
             .doesNotContain("sk-1234567890", "user:pass")
             .startsWith("已运行 curl ");

@@ -70,7 +70,7 @@ class GitHubInstallationMysqlIntegrationTest {
                 db.mapper(GitHubInstallationStateMapper.class), db.mapper(ProjectRepositoryMapper.class),
                 new ProjectAccessService(projects, members), app, properties,
                 new TokenService("01234567890123456789012345678901", 15, 30, 30),
-                new ProjectDirectoryService(root.toString(), root.toString()), new WorkspaceOperationLock(sandbox));
+                new ProjectDirectoryService(root.toString(), root.toString()), new WorkspaceOperationLock(sandbox), mock(qg.qgent.sandbox.service.SandboxSessionManager.class));
             var mvc = MockMvcBuilders.standaloneSetup(
                     new GitHubRepositoryController(service, new GitHubItemService(service), "https://web.example.test"))
                 .setControllerAdvice(new GlobalExceptionHandler())

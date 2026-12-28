@@ -42,8 +42,12 @@ class GitHubRepositoryServiceTest {
         directories = new ProjectDirectoryService(root.toString(), root.toString());
         var sandboxProperties = new qg.qgent.sandbox.config.SandboxProperties();
         sandboxProperties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
+        var sessions = new qg.qgent.sandbox.service.SandboxSessionManager(
+            mock(qg.qgent.sandbox.service.SandboxService.class), directories,
+            mock(qg.qgent.sandbox.execution.service.CommandExecutionService.class), sandboxProperties,
+            mock(qg.qgent.workspace.mapper.WorkspaceMapper.class));
         service = new GitHubRepositoryService(installations, states, repositories, access, app,
-            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties));
+            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties), sessions);
         properties.setSlug("qgents");
     }
 

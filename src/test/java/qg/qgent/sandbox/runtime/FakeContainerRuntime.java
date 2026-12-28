@@ -3,6 +3,7 @@ package qg.qgent.sandbox.runtime;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,6 +42,12 @@ public class FakeContainerRuntime implements ContainerRuntime {
         return allocations.values().stream()
             .anyMatch(item -> item.getWorkspaceStorageKey().equals(workspaceStorageKey));
     }
+
+    @Override
+    public void stopProcesses(SandboxAllocation allocation) {}
+
+    @Override
+    public void recordActivity(SandboxAllocation allocation, Instant lastActiveAt, Instant expiresAt) {}
 
     @Override
     public void destroy(UUID sandboxId) {

@@ -1,5 +1,6 @@
 package qg.qgent.sandbox.runtime;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,6 +34,10 @@ public interface ContainerRuntime {
      * 判断任一受管 Sandbox 是否仍在使用指定 Workspace
      */
     boolean isWorkspaceInUse(String workspaceStorageKey);
+
+    void stopProcesses(SandboxAllocation allocation);
+
+    void recordActivity(SandboxAllocation allocation, Instant lastActiveAt, Instant expiresAt);
 
     /**
      * 销毁指定 Sandbox 的临时运行资源，不删除 Workspace。
