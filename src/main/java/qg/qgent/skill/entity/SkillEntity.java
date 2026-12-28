@@ -1,20 +1,17 @@
 package qg.qgent.skill.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import lombok.Data;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * 项目 Skill 的内容、可见范围和状态；已启用 Skill 的正文由 Agent 通过 activate_skill 按需读取。
  */
 @Data
-@TableName(value = "skills", autoResultMap = true)
+@TableName("skills")
 public class SkillEntity {
 
     // Skill ID。
@@ -34,10 +31,6 @@ public class SkillEntity {
 
     // 可复用操作规范正文（MEDIUMTEXT）。
     private String content;
-
-    // 标签 JSON 数组。
-    @TableField(typeHandler = JacksonTypeHandler.class)
-    private List<String> tags;
 
     // 可见性枚举：PRIVATE / PROJECT_SHARED。
     private String visibility;

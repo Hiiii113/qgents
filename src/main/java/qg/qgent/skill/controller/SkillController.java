@@ -1,8 +1,5 @@
 package qg.qgent.skill.controller;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -10,7 +7,6 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import qg.qgent.common.web.ApiException;
 import qg.qgent.common.web.ApiResponse;
 import qg.qgent.skill.dto.SkillUpdateRequest;
 import qg.qgent.skill.service.SkillService;
@@ -28,18 +24,16 @@ import java.util.List;
 public class SkillController {
 
     private final SkillService skillService;
-    private final ObjectMapper json;
 
     /**
-     * 查询 Skill（支持状态、标签过滤）。
+     * 查询 Skill（支持状态过滤）。
      */
     @GetMapping("/projects/{projectId}/skills")
     public ApiResponse<List<SkillResponse>> list(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @RequestParam(value = "status", required = false) String status,
-        @RequestParam(value = "tag", required = false) String tag) {
-        return ApiResponse.ok(skillService.list(userId, projectId, status, tag));
+        @RequestParam(value = "status", required = false) String status) {
+        return ApiResponse.ok(skillService.list(userId, projectId, status));
     }
 
     @PostMapping(
@@ -63,21 +57,8 @@ public class SkillController {
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @RequestParam("file") MultipartFile file,
-        @RequestParam(value = "visibility", required = false) String visibility,
-        @RequestParam(value = "tags", defaultValue = "[]") String tags) {
-        List<String> parsedTags;
-        try {
-            parsedTags = json.readValue(tags, new TypeReference<List<String>>() {
-            });
-        } catch (JsonProcessingException exception) {
-            throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_SKILL_TAGS", "标签必须是字符串数组");
-        }
-        if (parsedTags == null || parsedTags.stream().anyMatch(java.util.Objects::isNull)) {
-            throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_SKILL_TAGS", "标签必须是字符串数组");
-        }
-        return ApiResponse.ok(skillService.create(userId, projectId, file, visibility, parsedTags));
+        @RequestParam(value = "visibility", required = false) String visibility) {
+        return ApiResponse.ok(skillService.create(userId, projectId, file, visibility));
     }
 
     /**
@@ -92,7 +73,7 @@ public class SkillController {
     }
 
     /**
-     * 编辑 Skill 内容和标签。
+     * 编辑 Skill 内容。
      */
     @PatchMapping("/projects/{projectId}/skills/{skillId}")
     public ApiResponse<SkillResponse> update(

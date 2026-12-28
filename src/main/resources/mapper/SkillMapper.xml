@@ -2,12 +2,6 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="qg.qgent.skill.mapper.SkillMapper">
 
-    <resultMap id="skill" type="qg.qgent.skill.entity.SkillEntity">
-        <id column="id" property="id"/>
-        <result column="tags" property="tags"
-                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
-    </resultMap>
-
     <sql id="unchangedSkill">
         WHERE id = #{skill.id} AND status = #{skill.status} AND updated_at = #{skill.updatedAt}
     </sql>
@@ -17,9 +11,6 @@
         <set>
             <if test="document != null">
                 name = #{document.name}, description = #{document.description}, content = #{document.content},
-            </if>
-            <if test="tags != null">
-                tags = #{tags,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler},
             </if>
             updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
         </set>
@@ -33,11 +24,10 @@
         <include refid="unchangedSkill"/>
     </update>
 
-    <select id="listSkills" resultMap="skill">
+    <select id="listSkills" resultType="qg.qgent.skill.entity.SkillEntity">
         SELECT * FROM skills WHERE project_id = #{projectId}
           AND (created_by = #{actor} OR (visibility = 'PROJECT_SHARED' AND (status = 'ACTIVE' OR #{admin})))
         <if test="status != null">AND status = #{status}</if>
-        <if test="tag != null">AND JSON_CONTAINS(tags, JSON_QUOTE(#{tag}))</if>
         ORDER BY updated_at DESC
     </select>
 
@@ -49,7 +39,7 @@
         ORDER BY id ASC
     </select>
 
-    <select id="findVisibleActiveById" resultMap="skill">
+    <select id="findVisibleActiveById" resultType="qg.qgent.skill.entity.SkillEntity">
         SELECT * FROM skills
         WHERE id = #{skillId} AND project_id = #{projectId}
           AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})

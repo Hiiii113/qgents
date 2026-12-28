@@ -4,7 +4,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import qg.qgent.user.dto.UserSummary;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * Skill 视图。
@@ -24,9 +23,6 @@ public record SkillResponse(
 
     @Schema(description = "完整 SKILL.md 内容")
     String content,
-
-    @Schema(description = "标签列表")
-    List<String> tags,
 
     @Schema(description = "可见性：PRIVATE / PROJECT_SHARED")
     String visibility,

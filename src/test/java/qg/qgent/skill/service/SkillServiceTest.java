@@ -37,7 +37,7 @@ class SkillServiceTest {
                 .when(access)
                 .requireProjectAdmin(projectId, other);
         assertThatThrownBy(() ->
-                        service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null, null)))
+                        service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null)))
                 .isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> service.disable(other, projectId, skill.getId()))
                 .isInstanceOf(ApiException.class);
@@ -62,7 +62,7 @@ class SkillServiceTest {
         assertThat(service.get(owner, projectId, skill.getId()).status()).isEqualTo(status);
         assertSkillNotFound(() -> service.get(other, projectId, skill.getId()));
         assertSkillNotFound(() ->
-                service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null, null)));
+                service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null)));
         assertSkillNotFound(() -> service.disable(other, projectId, skill.getId()));
         assertSkillNotFound(() -> service.enable(other, projectId, skill.getId()));
     }
@@ -76,7 +76,7 @@ class SkillServiceTest {
     @Test
     void blankContentCannotBeEdited() {
         SkillEntity skill = skill("ACTIVE", "PRIVATE");
-        SkillUpdateRequest request = new SkillUpdateRequest(" ", null);
+        SkillUpdateRequest request = new SkillUpdateRequest(" ");
         assertThatThrownBy(() -> service.update(owner, projectId, skill.getId(), request))
                 .isInstanceOf(ApiException.class);
     }

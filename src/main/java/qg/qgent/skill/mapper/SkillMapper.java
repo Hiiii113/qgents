@@ -17,8 +17,7 @@ public interface SkillMapper extends BaseMapper<SkillEntity> {
 
     int updateContent(
         @Param("skill") SkillEntity skill,
-        @Param("document") SkillDocument document,
-        @Param("tags") List<String> tags);
+        @Param("document") SkillDocument document);
 
     int transition(@Param("skill") SkillEntity skill, @Param("target") String target);
 
@@ -29,7 +28,6 @@ public interface SkillMapper extends BaseMapper<SkillEntity> {
         @Param("projectId") Long projectId,
         @Param("actor") Long actor,
         @Param("status") String status,
-        @Param("tag") String tag,
         @Param("admin") boolean admin);
 
     /**

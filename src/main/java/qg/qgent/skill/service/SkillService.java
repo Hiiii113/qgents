@@ -43,7 +43,7 @@ public class SkillService {
      */
     @Transactional
     public SkillResponse create(
-        Long actor, Long projectId, MultipartFile file, String visibility, List<String> tags) {
+        Long actor, Long projectId, MultipartFile file, String visibility) {
         access.requireProjectMember(projectId, actor);
         SkillDocument document = SkillDocument.fromFile(file);
         visibility = visibility == null || visibility.isBlank() ? "PRIVATE" : visibility.trim();
@@ -59,7 +59,6 @@ public class SkillService {
         skill.setName(document.name());
         skill.setDescription(document.description());
         skill.setContent(document.content());
-        skill.setTags(tags);
         skill.setVisibility(visibility);
         skill.setStatus("ACTIVE");
         skillMapper.insert(skill);
@@ -70,14 +69,13 @@ public class SkillService {
     /**
      * 返回自己的 Skill 和已启用的共享 Skill；管理员可查询所有共享 Skill。
      */
-    public List<SkillResponse> list(Long actor, Long projectId, String status, String tag) {
+    public List<SkillResponse> list(Long actor, Long projectId, String status) {
         access.requireProjectMember(projectId, actor);
         return views.list(skillMapper
             .listSkills(
                 projectId,
                 actor,
                 blankToNull(status),
-                blankToNull(tag),
                 access.isProjectAdmin(projectId, actor)));
     }
 
@@ -104,7 +102,7 @@ public class SkillService {
         Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
         SkillEntity skill = requireManageableSkill(actor, projectId, skillId);
         SkillDocument document = request.content() == null ? null : SkillDocument.parse(request.content());
-        return saved(skill, skillMapper.updateContent(skill, document, request.tags()), "skill.updated");
+        return saved(skill, skillMapper.updateContent(skill, document), "skill.updated");
     }
 
     @Transactional
