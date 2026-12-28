@@ -129,7 +129,7 @@ public class BriefingService {
 
     /**
      * Renders the concise English system prompt partitioned by tags and pruned by scope, channel,
-     * and project admin status. Visible published skills are sorted stably by ID in {@code <skills>}.
+     * and project admin status. Visible active skills are sorted stably by ID in {@code <skills>}.
      */
     public String systemPrompt(
         AgentEntity agent,

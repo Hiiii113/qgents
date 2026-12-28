@@ -126,7 +126,7 @@ final class SystemPrompt {
     }
 
     /**
-     * Sorts visible published skills stably by ID so individual edits never reshuffle the prefix.
+     * Sorts visible active skills stably by ID so individual edits never reshuffle the prefix.
      */
     private String buildSkillCatalog(Long actor, Long projectId) {
         List<ContextSkill> raw = skills.publishedCatalog(actor, projectId);
