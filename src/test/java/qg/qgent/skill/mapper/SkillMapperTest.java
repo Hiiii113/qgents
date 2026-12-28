@@ -35,20 +35,17 @@ class SkillMapperTest {
                     tuple(first.getId(), "first", "项目规范"),
                     tuple(second.getId(), "second", "操作流程"));
 
-            assertThat(mapper.listSkills(1L, null, false))
-                .extracting(SkillEntity::getId)
-                .containsExactly(second.getId(), first.getId());
-            assertThat(mapper.listSkills(1L, null, true))
+            assertThat(mapper.listSkills(1L, null))
                 .extracting(SkillEntity::getId)
                 .containsExactly(disabled.getId(), second.getId(), first.getId());
 
-            assertThat(mapper.listSkills(1L, "ACTIVE", true))
+            assertThat(mapper.listSkills(1L, "ACTIVE"))
                 .extracting(SkillEntity::getId)
                 .containsExactly(second.getId(), first.getId());
 
             assertThat(mapper.findActiveById(1L, otherProject.getId())).isNull();
             assertThat(mapper.findActiveById(1L, disabled.getId())).isNull();
-            assertThat(mapper.findActiveById(1L, first.getId()).getContent()).isEqualTo("# first");
+            assertThat(mapper.findActiveById(1L, first.getId()).getDirectoryName()).isEqualTo("first");
         }
     }
 
@@ -65,7 +62,7 @@ class SkillMapperTest {
         entity.setCreatedBy(creator);
         entity.setName(name);
         entity.setDescription(description);
-        entity.setContent("# " + name);
+        entity.setDirectoryName(name);
         entity.setStatus(status);
         entity.setCreatedAt(updatedAt);
         entity.setUpdatedAt(updatedAt);

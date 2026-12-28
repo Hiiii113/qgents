@@ -57,6 +57,7 @@ import qg.qgent.project.service.ProjectService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
+import qg.qgent.skill.service.SkillDirectoryNames;
 import qg.qgent.user.entity.UserEntity;
 import qg.qgent.user.mapper.UserMapper;
 import qg.qgent.workspace.entity.WorkspaceEntity;
@@ -752,7 +753,16 @@ public class EvalRunner {
                 skill.setCreatedBy(adminId);
                 skill.setName(spec.getName());
                 skill.setDescription(spec.getDescription());
-                skill.setContent(EvalCaseVersioner.resolveText(evalsDir, spec.getContent()));
+                String content = EvalCaseVersioner.resolveText(evalsDir, spec.getContent());
+                Path root = directoryService.skillsRoot(projectId);
+                int occurrence = 1;
+                String directoryName = SkillDirectoryNames.fromName(spec.getName(), occurrence);
+                while (Files.exists(root.resolve(directoryName)) || skillMapper.directoryExists(projectId, directoryName)) {
+                    directoryName = SkillDirectoryNames.fromName(spec.getName(), ++occurrence);
+                }
+                Path directory = Files.createDirectory(root.resolve(directoryName));
+                Files.writeString(directory.resolve("SKILL.md"), content);
+                skill.setDirectoryName(directoryName);
                 skill.setStatus("ACTIVE");
                 skill.setCreatedAt(now);
                 skill.setUpdatedAt(now);

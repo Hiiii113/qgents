@@ -48,6 +48,22 @@ public class ProjectDirectoryService {
         return root.resolve(projectId.toString());
     }
 
+    public Path skillsRoot(Long projectId) {
+        return create(skillsRootPath(projectId));
+    }
+
+    public Path skillsRootPath(Long projectId) {
+        return projectRootPath(projectId).resolve("skills");
+    }
+
+    public Path skillDirectory(Long projectId, String directoryName) {
+        return skillsRootPath(projectId).resolve(directoryName);
+    }
+
+    public Path dockerHostSkillsRoot(Long projectId) {
+        return dockerHostProjectRoot(projectId).resolve("skills");
+    }
+
     /**
      * 项目内某个Topic的目录，Topic 记忆等群级文件位于其中；不存在时创建。
      */

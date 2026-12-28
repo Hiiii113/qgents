@@ -6,7 +6,6 @@ import qg.qgent.harness.tool.Tool;
 import qg.qgent.harness.tool.ToolErrors;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolParam;
-import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 
 /**
@@ -41,9 +40,9 @@ public class ActivateSkillTool {
         }
         return ToolErrors.execute("SKILL_UNAVAILABLE", "Failed to activate skill", () -> {
             try {
-                SkillEntity skill = skills.activateSkill(actor, projectId, parsedSkillId);
+                String content = skills.activateSkill(actor, projectId, parsedSkillId);
                 log.info("skill activated projectId={} skillId={}", projectId, parsedSkillId);
-                return ToolOutput.ok(skill.getContent());
+                return ToolOutput.ok(content);
             } catch (ApiException exception) {
                 log.info(
                     "skill activation denied projectId={} skillId={} code={}",

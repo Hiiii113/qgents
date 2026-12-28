@@ -6,16 +6,24 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolCallback;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.harness.tool.ToolRegistry;
 import qg.qgent.project.service.ProjectAccessService;
+import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
@@ -27,11 +35,21 @@ class ActivateSkillToolTest {
 
     private final SkillMapper mapper = mock(SkillMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
-    private final SkillService skills =
-            new SkillService(mapper, access, new SkillViews(mock(UserMapper.class)), mock(EventService.class));
+    @TempDir Path projectData;
+    private ProjectDirectoryService directories;
+    private SkillService skills;
     private final Long actor = TestIds.next();
     private final Long projectId = TestIds.next();
-    private final ActivateSkillTool tool = new ActivateSkillTool(skills, actor, projectId);
+    private ActivateSkillTool tool;
+
+    @BeforeEach
+    void setUp() {
+        directories = new ProjectDirectoryService(projectData.toString(), projectData.toString());
+        var storage = new SkillStorage(directories);
+        skills = new SkillService(mapper, access, new SkillViews(mock(UserMapper.class), storage),
+            mock(EventService.class), storage, new ProjectSkillLock(), mock(PlatformTransactionManager.class));
+        tool = new ActivateSkillTool(skills, actor, projectId);
+    }
 
     @Test
     void exposesEnglishToolWithoutLimitAndReturnsRawFullContent() {
@@ -70,14 +88,15 @@ class ActivateSkillToolTest {
     }
 
     @Test
-    void rereadingSameSkillReturnsUpdatedLatestContent() {
+    void rereadingSameSkillReturnsUpdatedLatestContent() throws IOException {
         Long skillId = TestIds.next();
         when(mapper.findActiveById(projectId, skillId))
-                .thenReturn(skill(skillId, "migration", "v1 原始规范"))
-                .thenReturn(skill(skillId, "migration", "v2 更新后的完整规范"));
+                .thenReturn(skill(skillId, "migration", "v1 原始规范"));
 
         ToolCallback callback = activateSkillCallback();
         ToolOutput first = callback.execute("{\"skillId\":\"" + skillId + "\"}");
+        Files.writeString(directories.skillDirectory(projectId, "migration").resolve("SKILL.md"),
+            "v2 更新后的完整规范");
         ToolOutput second = callback.execute("{\"skillId\":\"" + skillId + "\"}");
 
         assertThat(first.isOk()).isTrue();
@@ -202,8 +221,14 @@ class ActivateSkillToolTest {
         skill.setProjectId(projectId);
         skill.setCreatedBy(actor);
         skill.setName(name);
-        skill.setContent(content);
+        skill.setDirectoryName(name);
         skill.setStatus("ACTIVE");
+        try {
+            Path directory = Files.createDirectory(directories.skillsRoot(projectId).resolve(name));
+            Files.writeString(directory.resolve("SKILL.md"), content);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
         return skill;
     }
 }

@@ -1,105 +1,223 @@
 package qg.qgent.skill.service;
 
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.realtime.service.EventService;
-import qg.qgent.skill.dto.ContextSkill;
-import qg.qgent.skill.dto.SkillResponse;
-import qg.qgent.skill.dto.SkillUpdateRequest;
+import qg.qgent.skill.dto.*;
 import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.mapper.SkillMapper;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class SkillService {
     private final SkillMapper skillMapper;
     private final ProjectAccessService access;
     private final SkillViews views;
     private final EventService eventService;
+    private final SkillStorage storage;
+    private final ProjectSkillLock lock;
+    private final TransactionTemplate transactions;
 
-    public SkillDocument preview(Long actor, Long projectId, MultipartFile file) {
-        access.requireProjectAdmin(projectId, actor);
-        return SkillDocument.fromFile(file);
+    public SkillService(SkillMapper skillMapper, ProjectAccessService access, SkillViews views,
+                        EventService eventService, SkillStorage storage, ProjectSkillLock lock,
+                        PlatformTransactionManager transactionManager) {
+        this.skillMapper = skillMapper;
+        this.access = access;
+        this.views = views;
+        this.eventService = eventService;
+        this.storage = storage;
+        this.lock = lock;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    @Transactional
-    public SkillResponse create(Long actor, Long projectId, MultipartFile file) {
-        access.requireProjectAdmin(projectId, actor);
-        SkillDocument document = SkillDocument.fromFile(file);
+    public SkillImportPreviewResponse preview(Long actor, Long projectId, MultipartFile file) {
+        access.requireProjectMember(projectId, actor);
+        var candidates = SkillImportArchive.read(file);
+        return lock.withLock(projectId, () -> preview(projectId, candidates));
+    }
+
+    private SkillImportPreviewResponse preview(Long projectId, List<SkillImportArchive.Package> candidates) {
+        List<SkillPreviewItem> items = new ArrayList<>();
+        List<String> validNames = new ArrayList<>();
+        for (var candidate : candidates) {
+            SkillDocument document = null;
+            ApiException failure = null;
+            try {
+                document = candidate.document();
+                String name = document.name();
+                if (skillMapper.nameExists(projectId, name)
+                    || !validNames.isEmpty() && skillMapper.matchesImportedName(name, validNames)) {
+                    throw nameConflict();
+                }
+                validNames.add(name);
+            } catch (ApiException error) {
+                failure = error;
+            }
+            items.add(new SkillPreviewItem(candidate.sourcePath(),
+                document == null ? null : document.name(), document == null ? null : document.description(),
+                candidate.files().size(), failure == null, failure == null ? null : failure.code(),
+                failure == null ? null : failure.getMessage()));
+        }
+        return new SkillImportPreviewResponse(items, validNames.size(), items.size() - validNames.size());
+    }
+
+    public SkillImportResultResponse create(Long actor, Long projectId, MultipartFile file) {
+        access.requireProjectMember(projectId, actor);
+        var candidates = SkillImportArchive.read(file);
+        return lock.withLock(projectId, () -> importSkills(actor, projectId, candidates));
+    }
+
+    private SkillImportResultResponse importSkills(Long actor, Long projectId,
+                                                   List<SkillImportArchive.Package> candidates) {
+        List<SkillEntity> succeeded = new ArrayList<>();
+        List<SkillImportFailure> failed = new ArrayList<>();
+        for (var candidate : candidates) {
+            String name = null;
+            try {
+                SkillDocument document = candidate.document();
+                name = document.name();
+                SkillEntity skill = createOne(actor, projectId, candidate, document);
+                succeeded.add(skill);
+                publish("skill.created", projectId, skill.getId());
+            } catch (ApiException error) {
+                failed.add(new SkillImportFailure(candidate.sourcePath(), name, error.code(), error.getMessage()));
+            } catch (IOException error) {
+                log.warn("Skill import storage failed projectId={} sourcePath={}", projectId,
+                    candidate.sourcePath(), error);
+                failed.add(new SkillImportFailure(candidate.sourcePath(), name,
+                    "SKILL_STORAGE_ERROR", "写入 Skill 文件失败"));
+            }
+        }
+        return new SkillImportResultResponse(views.list(succeeded), failed, succeeded.size(), failed.size());
+    }
+
+    private SkillEntity createOne(Long actor, Long projectId, SkillImportArchive.Package candidate,
+                                  SkillDocument document) throws IOException {
+        if (skillMapper.nameExists(projectId, document.name())) {
+            throw nameConflict();
+        }
+        var directory = storage.create(projectId, document.name(), candidate.files(),
+            name -> skillMapper.directoryExists(projectId, name));
         SkillEntity skill = new SkillEntity();
         skill.setProjectId(projectId);
         skill.setCreatedBy(actor);
+        skill.setDirectoryName(directory.getFileName().toString());
         skill.setName(document.name());
         skill.setDescription(document.description());
-        skill.setContent(document.content());
         skill.setStatus("ACTIVE");
-        skillMapper.insert(skill);
-        publish("skill.created", projectId, skill.getId());
-        return views.one(skillMapper.selectById(skill.getId()));
+        try {
+            return transactions.execute(status -> {
+                skillMapper.insert(skill);
+                return skillMapper.selectById(skill.getId());
+            });
+        } catch (RuntimeException error) {
+            SkillStorage.cleanUpAfterFailure(directory, error);
+            if (error instanceof DuplicateKeyException && skillMapper.nameExists(projectId, document.name())) {
+                throw nameConflict();
+            }
+            throw error;
+        }
     }
 
     public List<SkillResponse> list(Long actor, Long projectId, String status) {
-        String role = access.requireProjectMember(projectId, actor);
-        return views.list(skillMapper.listSkills(projectId, blankToNull(status), "PROJECT_ADMIN".equals(role)));
+        access.requireProjectMember(projectId, actor);
+        String filter = status == null || status.isBlank() ? null : status.trim();
+        return lock.withLock(projectId, () -> views.list(skillMapper.listSkills(projectId, filter)));
     }
 
-    public SkillResponse get(Long actor, Long projectId, Long skillId) {
-        String role = access.requireProjectMember(projectId, actor);
-        SkillEntity skill = requireSkillInProject(projectId, skillId);
-        if (!"ACTIVE".equals(skill.getStatus()) && !"PROJECT_ADMIN".equals(role)) {
-            throw skillNotFound();
-        }
-        return views.one(skill);
+    public SkillDetailResponse get(Long actor, Long projectId, Long skillId) {
+        access.requireProjectMember(projectId, actor);
+        return lock.withLock(projectId, () -> {
+            SkillEntity skill = requireSkillInProject(projectId, skillId);
+            var files = storage.files(skill);
+            return new SkillDetailResponse(views.one(skill, files.size()), storage.document(skill), files);
+        });
     }
 
-    @Transactional
-    public SkillResponse update(
-        Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
-        SkillEntity skill = requireManageableSkill(actor, projectId, skillId);
-        SkillDocument document = request.content() == null ? null : SkillDocument.parse(request.content());
-        return saved(skill, skillMapper.updateContent(skill, document), "skill.updated");
+    public SkillFileContentResponse readFile(Long actor, Long projectId, Long skillId, String path) {
+        access.requireProjectMember(projectId, actor);
+        return lock.withLock(projectId, () -> storage.read(requireSkillInProject(projectId, skillId), path));
     }
 
-    @Transactional
     public SkillResponse disable(Long actor, Long projectId, Long skillId) {
         return transition(actor, projectId, skillId, "DISABLED", "skill.disabled");
     }
 
-    @Transactional
     public SkillResponse enable(Long actor, Long projectId, Long skillId) {
         return transition(actor, projectId, skillId, "ACTIVE", "skill.enabled");
     }
 
     private SkillResponse transition(Long actor, Long projectId, Long skillId, String target, String event) {
-        SkillEntity skill = requireManageableSkill(actor, projectId, skillId);
-        if (target.equals(skill.getStatus())) {
-            throw new ApiException(
-                HttpStatus.CONFLICT, "SKILL_STATE_CONFLICT", "Skill 当前状态不允许该操作: " + target);
-        }
-        return saved(skill, skillMapper.transition(skill, target), event);
+        access.requireProjectMember(projectId, actor);
+        return lock.withLock(projectId, () -> {
+            SkillResponse saved = transactions.execute(status -> {
+                SkillEntity skill = requireSkillInProject(projectId, skillId);
+                if (target.equals(skill.getStatus())) {
+                    throw new ApiException(HttpStatus.CONFLICT, "SKILL_STATE_CONFLICT",
+                        "Skill 当前状态不允许该操作: " + target);
+                }
+                requireChanged(skillMapper.transition(skill, target));
+                return views.one(skillMapper.selectById(skillId));
+            });
+            publish(event, projectId, skillId);
+            return saved;
+        });
     }
 
-    private SkillResponse saved(SkillEntity skill, int changed, String event) {
+    public void delete(Long actor, Long projectId, Long skillId) {
+        access.requireProjectMember(projectId, actor);
+        lock.withLock(projectId, () -> {
+            delete(requireSkillInProject(projectId, skillId));
+            return null;
+        });
+    }
+
+    private void delete(SkillEntity skill) {
+        try {
+            // Move the exact directory aside so a database rollback can restore it intact.
+            var removal = storage.stageRemoval(skill);
+            try {
+                transactions.executeWithoutResult(status -> requireChanged(skillMapper.deleteById(skill.getId())));
+            } catch (RuntimeException error) {
+                if (removal != null) {
+                    removal.restoreAfterFailure(error);
+                }
+                throw error;
+            }
+            try {
+                if (removal != null) {
+                    removal.finish();
+                }
+            } finally {
+                publish("skill.deleted", skill.getProjectId(), skill.getId());
+            }
+        } catch (IOException error) {
+            throw new UncheckedIOException("删除 Skill 目录失败", error);
+        }
+    }
+
+    private void requireChanged(int changed) {
         if (changed == 0) {
             throw new ApiException(HttpStatus.CONFLICT, "SKILL_CHANGED", "Skill 已变更，请刷新后重试");
         }
-        publish(event, skill.getProjectId(), skill.getId());
-        return views.one(skillMapper.selectById(skill.getId()));
     }
 
-    /**
-     * 发布状态变化，通知在线客户端刷新 Skill。
-     */
     private void publish(String event, Long projectId, Long skillId) {
         eventService.publish(
             projectId,
@@ -116,45 +234,35 @@ public class SkillService {
                 "eventVersion",
                 1,
                 "updatedAt",
-                LocalDateTime.now(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).toString()));
+                Instant.now().toString()));
     }
 
     private SkillEntity requireSkillInProject(Long projectId, Long skillId) {
         SkillEntity skill = skillMapper.selectById(skillId);
         if (skill == null || !skill.getProjectId().equals(projectId)) {
-            throw skillNotFound();
+            throw new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
         }
         return skill;
     }
 
-    private SkillEntity requireManageableSkill(Long actor, Long projectId, Long skillId) {
-        access.requireProjectAdmin(projectId, actor);
-        return requireSkillInProject(projectId, skillId);
+    private ApiException nameConflict() {
+        return new ApiException(HttpStatus.CONFLICT, "SKILL_NAME_CONFLICT", "项目内已存在同名 Skill");
     }
 
-    private ApiException skillNotFound() {
-        return new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
-    }
-
-    private String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    /**
-     * 目录仅包含项目内已启用的 Skill，正文在激活时读取。
-     */
     public List<ContextSkill> publishedCatalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
         return skillMapper.listActiveCatalog(projectId);
     }
 
-    public SkillEntity activateSkill(Long actor, Long projectId, Long skillId) {
+    public String activateSkill(Long actor, Long projectId, Long skillId) {
         access.requireProjectMember(projectId, actor);
-        SkillEntity skill = skillMapper.findActiveById(projectId, skillId);
-        if (skill == null) {
-            throw new ApiException(
-                HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、已停用或无权访问");
-        }
-        return skill;
+        return lock.withLock(projectId, () -> {
+            SkillEntity skill = skillMapper.findActiveById(projectId, skillId);
+            if (skill == null) {
+                throw new ApiException(
+                    HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、已停用或无权访问");
+            }
+            return storage.document(skill);
+        });
     }
 }

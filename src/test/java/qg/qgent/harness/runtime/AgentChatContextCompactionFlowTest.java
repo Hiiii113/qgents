@@ -82,7 +82,6 @@ import qg.qgent.sandbox.service.SandboxCommands;
 import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
-import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.workspace.entity.WorkspaceEntity;
@@ -299,14 +298,7 @@ class AgentChatContextCompactionFlowTest extends AgentChatTestSupport {
 
         var fixture = fixture(model, actor, project, topic, TestIds.next(), childExecutor);
         when(fixture.skills().activateSkill(actor, project, skillId))
-                .thenAnswer(
-                        invocation -> {
-                            SkillEntity entity = new SkillEntity();
-                            entity.setId(skillId);
-                            entity.setName("release-guide");
-                            entity.setContent(currentSkillBody.get());
-                            return entity;
-                        });
+                .thenAnswer(invocation -> currentSkillBody.get());
 
         AgentChatService.Outcome outcome =
                 fixture.service()

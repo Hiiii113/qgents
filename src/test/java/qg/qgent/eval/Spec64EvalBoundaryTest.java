@@ -91,7 +91,6 @@ import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
-import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.support.TestPlans;
@@ -519,19 +518,14 @@ class Spec64EvalBoundaryTest {
 
     @Test
     void skillRereadAllowsMoreThanFiveSkillsAndReturnsUpdatedBodyAfterFolding() throws Exception {
-        Map<Long, SkillEntity> skillStore = new ConcurrentHashMap<>();
+        Map<Long, String> skillStore = new ConcurrentHashMap<>();
         List<ContextSkill> catalog = new ArrayList<>();
         for (long i = 1; i <= 6; i++) {
-            SkillEntity entity = new SkillEntity();
-            entity.setId(i);
-            entity.setName("release-skill-" + i);
-            entity.setDescription("Release gate " + i);
-            entity.setContent(
+            skillStore.put(i,
                 i == 1
                     ? "SKILL-1-V1 " + "detail ".repeat(180)
                     : "RULE-" + i + "-OK " + "pad ".repeat(140));
-            skillStore.put(i, entity);
-            catalog.add(new ContextSkill(i, entity.getName(), entity.getDescription()));
+            catalog.add(new ContextSkill(i, "release-skill-" + i, "Release gate " + i));
         }
 
         // 小窗口 5000 Token 以便在第 7 轮前自然触发 >=80% 工具输出折叠，随后更新 skill 1 并重读
@@ -548,7 +542,7 @@ class Spec64EvalBoundaryTest {
             }
             if (r == 6) {
                 // 模拟外部修改 Skill 1 正文，再在历史出现折叠后重读 Skill 1
-                skillStore.get(1L).setContent("SKILL-1-V2-UPDATED-BODY");
+                skillStore.put(1L, "SKILL-1-V2-UPDATED-BODY");
                 return toolReplyWithUsage(
                     new ModelClient.Usage(4_200L, 30L, 800L, 0L),
                     new ModelMessage.ToolCall("s-extra", "activate_skill", "{\"skillId\":\"2\"}"));
