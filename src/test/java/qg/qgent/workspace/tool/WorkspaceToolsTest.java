@@ -56,7 +56,7 @@ class WorkspaceToolsTest {
                 .contains(
                         "Current workspace: 11",
                         "Workspace 11 (conversation, selected)",
-                        "path=42 (repoId=42, owner/repo), branch=qgents/ws-11-repo-42, head=abcdef1, state=READY",
+                        "repo=owner/repo, path=42, branch=qgents/ws-11-repo-42, head=abcdef1, repoId=42, state=READY",
                         "Workspace 12",
                         "repositories: none")
                 .doesNotContain("\"ok\"", "abcdef1234567890", "Workspace 12 (selected)");
@@ -129,6 +129,13 @@ class WorkspaceToolsTest {
     }
 
     @Test
+    void runCommandDescriptionDirectsWorkspaceSearchesToDedicatedTools() {
+        assertThat(registered("run_command").description())
+                .contains("find_files", "grep_search", "in parallel", "builds", "tests", "Git")
+                .doesNotContain("Use rg/find to search files and code.");
+    }
+
+    @Test
     void prepareWorkspaceBindsNestedRepositoryArgumentsThroughTheRegistry() {
         var current = workspace(11L, topicId);
         when(workspaces.require(7L, 11L)).thenReturn(current);
@@ -148,7 +155,7 @@ class WorkspaceToolsTest {
                         "{\"workspaceId\":\"11\",\"repositories\":[{\"providerRepositoryId\":\"42\",\"base\":\"main\",\"branch\":\"task\"}]}");
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(result.text())
-                .contains("Prepared existing workspace 11", "repo 42", "state=READY", "path=42")
+                .contains("Prepared existing workspace 11", "repo 42: state=READY, repo=owner/repo, path=42")
                 .doesNotContain("\"ok\"");
         verify(repositories).prepare(1L, 7L, current, 42L, "main", "task");
     }
@@ -314,8 +321,8 @@ class WorkspaceToolsTest {
                 .contains(
                         "Selected workspace 12.",
                         "Prepared repositories:",
-                        "path=42 (owner/backend), branch=qgents/ws-12-repo-42, head=1234567",
-                        "path=43 (owner/frontend), branch=feat/ui, head=fedcba9")
+                        "repo=owner/backend, path=42, branch=qgents/ws-12-repo-42, head=1234567",
+                        "repo=owner/frontend, path=43, branch=feat/ui, head=fedcba9")
                 .doesNotContain("\"ok\"", "1234567890abcdef");
         verify(session).select(12L);
         verify(session, never()).ensure();

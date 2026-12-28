@@ -68,6 +68,7 @@ class SandboxCommandsTest {
         entity.setId(11L);
         entity.setProjectId(2L);
         when(workspaceMapper.selectById(11L)).thenReturn(entity);
+        when(workspaceMapper.selectActiveById(11L)).thenReturn(entity);
         var sessions = new SandboxSessionManager(sandboxes, directories, executions, properties, workspaceMapper);
         commands = new SandboxCommands(sessions, executions);
         WorkSession context = new WorkSession() {
@@ -103,7 +104,7 @@ class SandboxCommandsTest {
             release.await();
             return output(call.getArgument(5), "done", "warning", 0);
         });
-        var result = callers.submit(() -> tools.runCommand(List.of("test"), null, null));
+        var result = callers.submit(() -> tools.runCommand("test", null, null));
         try {
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(result.isDone()).isFalse();
@@ -123,16 +124,16 @@ class SandboxCommandsTest {
             .thenAnswer(call -> output(call.getArgument(5), "", "only err", 2))
             .thenAnswer(call -> output(call.getArgument(5), "", "", 0));
 
-        ToolOutput stdoutOnly = tools.runCommand(List.of("out"), null, null);
+        ToolOutput stdoutOnly = tools.runCommand("out", null, null);
         assertThat(stdoutOnly.text()).isEqualTo("Exit code: 0\n\nstdout:\nonly out");
         assertThat(stdoutOnly.text()).doesNotContain("stderr:");
 
-        ToolOutput stderrOnly = tools.runCommand(List.of("err"), null, null);
+        ToolOutput stderrOnly = tools.runCommand("err", null, null);
         assertThat(stderrOnly.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(stderrOnly.text()).isEqualTo("Exit code: 2\n\nstderr:\nonly err");
         assertThat(stderrOnly.text()).doesNotContain("stdout:");
 
-        ToolOutput empty = tools.runCommand(List.of("quiet"), null, null);
+        ToolOutput empty = tools.runCommand("quiet", null, null);
         assertThat(empty.text()).isEqualTo("Exit code: 0");
         assertThat(empty.text()).doesNotContain("stdout:").doesNotContain("stderr:");
     }
@@ -142,7 +143,7 @@ class SandboxCommandsTest {
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), "", "test failed", 5));
         ToolOutput result = SandboxExecutionContext.within(99L,
-            () -> tools.runCommand(List.of("test"), null, null));
+            () -> tools.runCommand("test", null, null));
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(result.errorCode()).isNull();
         assertThat(result.text()).isEqualTo("Exit code: 5\n\nstderr:\ntest failed");
@@ -156,7 +157,7 @@ class SandboxCommandsTest {
             new CountDownLatch(1).await(timeout.toMillis(), TimeUnit.MILLISECONDS);
             throw new InterruptedException("container timeout");
         });
-        ToolOutput result = tools.runCommand(List.of("slow"), null, 1);
+        ToolOutput result = tools.runCommand("slow", null, 1);
         assertThat(result.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(result.errorCode()).isEqualTo("TOOL_EXECUTION_TIMED_OUT");
         assertThat(result.text())
@@ -175,7 +176,7 @@ class SandboxCommandsTest {
         when(container.stageFullLog(any(), any(), any()))
             .thenAnswer(call -> "/tmp/qgents-cmd-" + call.getArgument(1, UUID.class) + ".log");
 
-        ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
+        ToolOutput result = tools.runCommand("verbose", null, null);
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(result.text())
             .contains("Exit code: 0")
@@ -203,7 +204,7 @@ class SandboxCommandsTest {
         });
         when(container.stageFullLog(any(), any(), any())).thenReturn("/tmp/output.log");
 
-        String text = tools.runCommand(List.of("binary"), null, null).text();
+        String text = tools.runCommand("binary", null, null).text();
         assertThat(text.getBytes(StandardCharsets.UTF_8).length)
             .isLessThanOrEqualTo(CommandOutput.MAX_TAIL_BYTES + 512);
         assertThat(text).contains("END", "/tmp/output.log", "Truncated");
@@ -220,7 +221,7 @@ class SandboxCommandsTest {
         when(container.stageFullLog(any(), any(), any()))
             .thenThrow(new CommandExecutor.LogStagingException(new java.io.IOException("No space left on device")));
 
-        ToolOutput result = tools.runCommand(List.of("verbose"), null, null);
+        ToolOutput result = tools.runCommand("verbose", null, null);
         assertThat(result.status()).isEqualTo(ToolOutput.Status.OK);
         assertThat(result.text())
             .contains("line-2500")
@@ -242,7 +243,7 @@ class SandboxCommandsTest {
             throw new AssertionError("cancelled process resumed");
         });
         var result = callers.submit(() -> SandboxExecutionContext.within(1L,
-            () -> tools.runCommand(List.of("slow"), null, null)));
+            () -> tools.runCommand("slow", null, null)));
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
         executions.stopAndAwaitByAgentRun(1L);
         assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
@@ -263,7 +264,7 @@ class SandboxCommandsTest {
             finally { stopped.countDown(); }
             throw new AssertionError("cancelled process resumed");
         });
-        var result = callers.submit(() -> tools.runCommand(List.of("ignores-container-timeout"), null, 1));
+        var result = callers.submit(() -> tools.runCommand("ignores-container-timeout", null, 1));
         ToolOutput output = result.get(9, TimeUnit.SECONDS);
         assertThat(output.status()).isEqualTo(ToolOutput.Status.FAILED);
         assertThat(output.text()).contains("Status: CANCELLED");
@@ -282,7 +283,7 @@ class SandboxCommandsTest {
             throw new AssertionError("cancelled process resumed");
         });
         Thread caller = Thread.ofPlatform().start(() -> {
-            try { tools.runCommand(List.of("slow"), null, null); }
+            try { tools.runCommand("slow", null, null); }
             catch (Throwable exception) { failure.set(exception); }
         });
         try {
@@ -299,14 +300,15 @@ class SandboxCommandsTest {
         Files.createDirectories(workspace.resolve("repo"));
         when(container.execute(any(), anyString(), anyList(), any(), anyMap(), any()))
             .thenAnswer(call -> output(call.getArgument(5), call.getArgument(1) + ":" + call.<Duration>getArgument(3).toSeconds(), "", 0));
-        assertThat(tools.runCommand(List.of("pwd"), "src/../repo", null).text())
+        assertThat(tools.runCommand("pwd", "src/../repo", null).text())
             .isEqualTo("Exit code: 0\n\nstdout:\n/workspace/repo:120");
-        assertThat(tools.runCommand(List.of("pwd"), null, 600).text())
+        assertThat(tools.runCommand("pwd", null, 600).text())
             .isEqualTo("Exit code: 0\n\nstdout:\n/workspace:600");
         for (int timeout : new int[]{0, 601})
-            assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), null, timeout)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.runCommand(List.of("pwd"), "../outside", null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.runCommand(List.of(), null, null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> tools.runCommand("pwd", null, timeout)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.runCommand("pwd", "../outside", null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tools.runCommand("  ", null, null)).isInstanceOf(IllegalArgumentException.class);
+        verify(container).execute(any(), eq("/workspace/repo"), eq(List.of("bash", "-lc", "pwd")), any(), anyMap(), any());
         verify(container, times(2)).execute(any(), anyString(), anyList(), any(), anyMap(), any());
     }
 

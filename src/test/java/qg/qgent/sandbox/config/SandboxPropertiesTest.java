@@ -36,23 +36,14 @@ class SandboxPropertiesTest {
     }
 
     @Test
-    void applicationYamlBindsPersistentCachesAndGitIdentityByDefault() throws IOException {
+    void applicationYamlBindsGitIdentityByDefault() throws IOException {
         SandboxProperties properties = yamlDefaults();
 
-        assertThat(properties.isPersistentCaches()).isTrue();
+        assertThat(properties.getDefaultIdleTtl()).isEqualTo(java.time.Duration.ofMinutes(30));
+        assertThat(properties.getDefaultMaxLifetime()).isEqualTo(java.time.Duration.ofHours(4));
         assertThat(properties.hasGitIdentity()).isTrue();
         assertThat(properties.getGitIdentityName()).isEqualTo("Qgents Agent");
         assertThat(properties.getGitIdentityEmail()).isEqualTo("agent@qgents.local");
-    }
-
-    @Test
-    void environmentCanDisablePersistentCaches() {
-        context.withPropertyValues("sandbox.persistent-caches=false")
-                .run(application -> {
-                    SandboxProperties properties =
-                            application.getBean(SandboxProperties.class);
-                    assertThat(properties.isPersistentCaches()).isFalse();
-                });
     }
 
     @Test

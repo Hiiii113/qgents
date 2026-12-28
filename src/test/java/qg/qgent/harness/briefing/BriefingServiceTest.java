@@ -84,7 +84,9 @@ class BriefingServiceTest {
                 .contains("user's language", "minimal", "verify", "same turn")
                 .contains("<@USER:ID>", "<@AGENT:ID>")
                 .contains("conversation's workspace", "commit, push, or create a PR")
-                .contains("send_topic_message", "update_plan")
+                .contains("keep their existing worktree HEAD", "remote default branch", "github_git")
+                .contains("send_topic_message", "start with update_plan", "cross-repository",
+                        "independent read-only checks", "start_subagent")
                 .doesNotContain("send_direct_message", "github_request", "WORKSPACE_WRITE_LEASE_HELD");
 
         assertThat(childPrompt)
@@ -95,6 +97,7 @@ class BriefingServiceTest {
                         "负责代码评审",
                         "你只评审 Pull Request",
                         "update_plan",
+                        "start_subagent",
                         "send_topic_message",
                         "send_direct_message");
     }
@@ -512,8 +515,8 @@ class BriefingServiceTest {
                         "OS: Linux (Docker sandbox)",
                         "Sandbox working directory: /workspace",
                         "Workspace: 11 (conversation)",
-                        "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
-                        "path=43 (owner/frontend), branch=(detached), head=9876543")
+                        "repo=owner/backend, path=42, branch=qgents/ws-11-repo-42, head=abcdef1",
+                        "repo=owner/frontend, path=43, branch=(detached), head=9876543")
                 .doesNotContain("abcdef1234567890", "owner/gone");
 
         WorkspaceEntity selectedWs = workspace(21L, projectId, null);

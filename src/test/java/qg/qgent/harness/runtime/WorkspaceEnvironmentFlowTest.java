@@ -188,8 +188,8 @@ class WorkspaceEnvironmentFlowTest {
         assertThat(round1User.text())
                 .contains(
                         "Workspace: 11 (conversation)",
-                        "path=42 (owner/backend), branch=qgents/ws-11-repo-42, head=abcdef1",
-                        "path=43 (owner/frontend), branch=qgents/ws-11-repo-43, head=9876543")
+                        "repo=owner/backend, path=42, branch=qgents/ws-11-repo-42, head=abcdef1",
+                        "repo=owner/frontend, path=43, branch=qgents/ws-11-repo-43, head=9876543")
                 .doesNotContain("SECRET_AGENTS_MD_MUST_NOT_LOAD", backendDefaultSha, frontendDefaultSha);
 
         // Switching only appends the tool result and never rewrites the earlier prompt prefix.
@@ -208,7 +208,7 @@ class WorkspaceEnvironmentFlowTest {
                 .contains(
                         "Selected workspace 21.",
                         "Prepared repositories:",
-                        "path=42 (owner/backend), branch=feat/iso, head=1122334")
+                        "repo=owner/backend, path=42, branch=feat/iso, head=1122334")
                 .doesNotContain("\"ok\"", backendIsoSha);
 
         verify(fx.sessions, never()).acquire(anyLong(), anyLong(), anyLong());
@@ -279,12 +279,12 @@ class WorkspaceEnvironmentFlowTest {
                                             toolCall(
                                                     "c-cmd-1",
                                                     "run_command",
-                                                    "{\"command\":[\"echo\",\"first\"]}");
+                                                    "{\"command\":\"echo first\"}");
                                     case 2 ->
                                             toolCall(
                                                     "c-cmd-2",
                                                     "run_command",
-                                                    "{\"command\":[\"echo\",\"second\"]}");
+                                                    "{\"command\":\"echo second\"}");
                                     default -> reply("Done.");
                                 });
 
@@ -356,7 +356,7 @@ class WorkspaceEnvironmentFlowTest {
                 .contains(
                         "<environment>",
                         "Workspace: 21 (selected)",
-                        "path=42 (owner/backend), branch=feat/subagent-branch, head=bbbbbbb")
+                        "repo=owner/backend, path=42, branch=feat/subagent-branch, head=bbbbbbb")
                 .doesNotContain("not created yet", "aaaaaaa");
 
         // Parent's initial prompt prefix remained untouched across switch and delegation.
@@ -575,7 +575,7 @@ class WorkspaceEnvironmentFlowTest {
                         anyLong(),
                         anyString(),
                         anyBoolean(),
-                        anyString(),
+                        eq(List.of("src", "README.md")),
                         any(),
                         anyBoolean(),
                         any(FileSearchTool.GrepMode.class),
@@ -606,7 +606,7 @@ class WorkspaceEnvironmentFlowTest {
                                                                     new ModelMessage.ToolCall(
                                                                             "c-grep",
                                                                             "grep_search",
-                                                                            "{\"pattern\":\"class\"}")),
+                                                                            "{\"pattern\":\"class\",\"paths\":[\"src\",\"README.md\"]}")),
                                                             null),
                                                     "tool_calls",
                                                     new ModelClient.Usage(100, 20, 0, 0))

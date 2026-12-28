@@ -165,6 +165,7 @@ public final class ToolErrors {
                 "MCP credential service is not configured or unavailable";
 
             case "DOCKER_EXEC_FAILED" -> "Sandbox command execution failed";
+            case "DOCKER_RECOVERY_PENDING" -> "Sandbox recovery is temporarily unavailable";
             case "EXECUTION_QUEUE_UNAVAILABLE" ->
                 "Command execution queue is temporarily unavailable";
             case "SANDBOX_NOT_FOUND" -> "Sandbox does not exist";

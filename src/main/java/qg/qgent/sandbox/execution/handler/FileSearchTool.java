@@ -18,6 +18,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -66,9 +67,10 @@ public class FileSearchTool {
         GlobFilter filter = new GlobFilter(glob);
         List<String> matches;
         try {
-            matches = candidateFiles(root, target).stream()
+            matches = candidateFiles(target).stream()
                 .filter(file -> filter.matches(root.relativize(file), target.relativize(file)))
                 .map(file -> relative(root, file))
+                .sorted()
                 .toList();
         } catch (IOException exception) {
             throw new IllegalStateException(
@@ -93,7 +95,7 @@ public class FileSearchTool {
         Path workspace,
         String pattern,
         boolean fixedStrings,
-        String path,
+        List<String> paths,
         String glob,
         boolean ignoreCase,
         GrepMode mode,
@@ -102,12 +104,14 @@ public class FileSearchTool {
         if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return ToolOutput.ok("No matches found.");
         }
-        Path target = files.resolveExistingIfPresent(root, path).orElse(null);
-        if (target == null) {
-            return ToolOutput.ok("No matches found.");
+        Set<Path> targets = new LinkedHashSet<>();
+        for (String path : paths) {
+            files.resolveExistingIfPresent(root, path)
+                .filter(target -> Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+                    || Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS))
+                .ifPresent(targets::add);
         }
-        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-            && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+        if (targets.isEmpty()) {
             return ToolOutput.ok("No matches found.");
         }
         int flags = ignoreCase ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0;
@@ -116,10 +120,7 @@ public class FileSearchTool {
         GlobFilter fileFilter = glob == null || glob.isBlank() ? null : new GlobFilter(glob);
         List<Path> candidates;
         try {
-            candidates = candidateFiles(root, target).stream()
-                .filter(file -> fileFilter == null || fileFilter.matches(
-                    root.relativize(file), target.equals(file) ? null : target.relativize(file), file.getFileName()))
-                .toList();
+            candidates = grepCandidates(root, targets, fileFilter);
         } catch (IOException exception) {
             throw new IllegalStateException(
                 "Code search failed: " + exception.getMessage(), exception);
@@ -208,7 +209,20 @@ public class FileSearchTool {
         return ToolOutput.ok(result.toString());
     }
 
-    private List<Path> candidateFiles(Path workspace, Path target) throws IOException {
+    private List<Path> grepCandidates(Path root, Set<Path> targets, GlobFilter fileFilter) throws IOException {
+        Set<Path> candidates = new HashSet<>();
+        for (Path target : targets) {
+            for (Path file : candidateFiles(target)) {
+                if (fileFilter == null || fileFilter.matches(
+                    root.relativize(file), target.equals(file) ? null : target.relativize(file), file.getFileName())) {
+                    candidates.add(file);
+                }
+            }
+        }
+        return candidates.stream().sorted(Comparator.comparing(file -> relative(root, file))).toList();
+    }
+
+    private List<Path> candidateFiles(Path target) throws IOException {
         if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
             return List.of(target);
         }
@@ -240,8 +254,6 @@ public class FileSearchTool {
                     return FileVisitResult.CONTINUE;
                 }
             });
-        candidates.sort(
-            Comparator.comparing(path -> relative(workspace, path)));
         return candidates;
     }
 

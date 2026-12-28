@@ -14,24 +14,26 @@ import java.util.UUID;
 @Data
 @AllArgsConstructor
 public class SandboxAllocation {
+    public static final String DRAIN_FAILED = "DRAIN_FAILED";
+
     // 沙箱唯一编号。
     private UUID id;
-    // Sandbox 所属 AgentRun 编号；
+    // 首次创建 Sandbox 的根运行编号。当前持有者由工作区写租约记录。
     private Long agentRunId;
     // 控制层提供的不透明 Workspace 存储键。
     private String workspaceStorageKey;
     // 创建容器时选择的镜像配置名称。
     private String imageProfile;
-    // Sandbox 内部状态，例如 READY 或 BUSY。
-    private String status;
+    // Sandbox 尚可使用，或在收尾失败后等待回收。
+    private volatile String status;
     // 实际运行时种类，例如 FAKE 或 DOCKER。
     private String runtimeKind;
     // 沙箱创建时间，使用 UTC。
     private Instant createdAt;
     // 最近一次活动时间，使用 UTC。
-    private Instant lastActiveAt;
+    private volatile Instant lastActiveAt;
     // 当前空闲租约到期时间，使用 UTC。
-    private Instant expiresAt;
+    private volatile Instant expiresAt;
     // 不可延长的最大生命周期终点，使用 UTC。
     private Instant maxExpiresAt;
     // 单次命令允许使用的最大执行时间。

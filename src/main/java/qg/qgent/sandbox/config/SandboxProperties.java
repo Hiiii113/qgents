@@ -70,21 +70,6 @@ public class SandboxProperties {
     // stdout 和 stderr 各自在 Sandbox 内存中允许保留的最大字节数。
     private int maxOutputBytes = 1024 * 1024;
 
-    // 是否把包管理器缓存持久化到项目目录（caches/），跨沙箱复用；false 时回退为每个 Sandbox 独立 tmpfs。
-    private boolean persistentCaches = true;
-
-    // persistentCaches=false 时单个 Sandbox 的 Maven / Maven Wrapper 缓存容量上限（Docker tmpfs size）。
-    private String mavenCacheSize = "2g";
-
-    // persistentCaches=false 时单个 Sandbox 的 Gradle 缓存容量上限（Docker tmpfs size）。
-    private String gradleCacheSize = "3g";
-
-    // persistentCaches=false 时单个 Sandbox 的 npm 缓存容量上限（Docker tmpfs size）。
-    private String npmCacheSize = "1g";
-
-    // 沙箱开发用户 HOME 的临时可写容量，覆盖各构建工具的隐藏状态目录；始终随沙箱销毁。
-    private String developerHomeSize = "8g";
-
     // 沙箱内 Git 的默认提交身份；通过系统级 gitconfig 注入，仓库本地、用户全局和显式 -c 配置优先。
     // 两项同时为空时关闭注入，避免覆盖部署环境自己的身份配置。
     private String gitIdentityName = "Qgents Agent";

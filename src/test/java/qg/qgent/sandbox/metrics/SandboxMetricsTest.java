@@ -40,7 +40,7 @@ class SandboxMetricsTest {
             new SandboxSessionManager(
                 sandboxes, directories, executions, new SandboxProperties(), workspaces, metrics);
         SandboxCleanupService cleanup =
-            new SandboxCleanupService(sandboxes, executions, sessions, Runnable::run, metrics);
+            new SandboxCleanupService(sandboxes, sessions, Runnable::run, metrics);
 
         Long projectId = TestIds.next();
         Long workspaceId = TestIds.next();
@@ -49,6 +49,7 @@ class SandboxMetricsTest {
         workspace.setId(workspaceId);
         workspace.setProjectId(projectId);
         when(workspaces.selectById(workspaceId)).thenReturn(workspace);
+        when(workspaces.selectActiveById(workspaceId)).thenReturn(workspace);
 
         UUID sandboxId = UUID.randomUUID();
         Instant now = Instant.now();
@@ -78,8 +79,9 @@ class SandboxMetricsTest {
         sessions.release(workspaceId, runId);
         assertThat(registry.get("qgents.sandbox.sessions.active").gauge().value()).isEqualTo(0.0);
 
-        UUID expiredId = UUID.randomUUID();
-        when(sandboxes.expiredSandboxIds()).thenReturn(List.of(expiredId));
+        when(sandboxes.expiredSandboxIds()).thenReturn(List.of(sandboxId));
+        when(sandboxes.find(sandboxId)).thenReturn(java.util.Optional.of(allocation));
+        when(sandboxes.isExpired(allocation, false)).thenReturn(true);
         cleanup.cleanupExpiredSandboxes();
 
         assertThat(registry.get("qgents.sandbox.acquire.duration").tag("outcome", "created").timer().count())
@@ -88,8 +90,6 @@ class SandboxMetricsTest {
             .isEqualTo(1);
         assertThat(registry.get("qgents.sandbox.acquire.duration").tag("outcome", "lease_conflict").timer().count())
             .isEqualTo(1);
-        assertThat(registry.get("qgents.sandbox.reclaimed.total").tag("reason", "release").counter().count())
-            .isEqualTo(1.0);
         assertThat(registry.get("qgents.sandbox.reclaimed.total").tag("reason", "expired_cleanup").counter().count())
             .isEqualTo(1.0);
     }

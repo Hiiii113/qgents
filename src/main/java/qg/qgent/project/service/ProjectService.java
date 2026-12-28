@@ -20,6 +20,7 @@ import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.mapper.view.ProjectMemberView;
 import qg.qgent.project.mapper.view.ProjectMembershipView;
 import qg.qgent.realtime.service.EventService;
+import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.user.dto.AvatarConfirmResponse;
 import qg.qgent.user.mapper.UserMapper;
 
@@ -39,6 +40,7 @@ public class ProjectService {
     private final EventService eventService;
     private final AvatarStorageService avatarStorage;
     private final AgentService agentService;
+    private final SandboxSessionManager sandboxSessions;
 
     /**
      * 创建项目并初始化默认 Agent、默认 Topic 和创建者的管理员关系。
@@ -261,8 +263,15 @@ public class ProjectService {
         }
         // 重复归档或恢复返回当前结果，不制造额外状态变化。
         if (!targetStatus.equals(project.getStatus())) {
-            project.setStatus(targetStatus);
-            projectMapper.updateById(project);
+            if ("ARCHIVED".equals(targetStatus)) {
+                sandboxSessions.withIdleProject(projectId, () -> {
+                    project.setStatus(targetStatus);
+                    return projectMapper.updateById(project);
+                });
+            } else {
+                project.setStatus(targetStatus);
+                projectMapper.updateById(project);
+            }
         }
         return ProjectViews.response(
             project, "PROJECT_ADMIN", memberMapper.countMembers(project.getId()));

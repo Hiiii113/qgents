@@ -9,7 +9,7 @@ import qg.qgent.sandbox.service.SandboxSessionManager;
 /**
  * 一次根运行及其子运行共用的取消与收尾。
  * <p>
- * 差异只看 run 是否有 parentRunId：根运行先等子运行停下，再停自己的命令，最后释放它持有的沙箱；
+ * 差异只看 run 是否有 parentRunId：根运行先等子运行停下，再停止全部命令并释放工作区写租约；
  * 子运行共享根运行的沙箱，只停自己的命令、写状态并通知根运行。
  */
 final class RunLifecycle {

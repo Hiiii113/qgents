@@ -42,9 +42,9 @@ public class SandboxCommands {
 
     private CommandExecution await(Long id, String directory, List<String> command,
                                    int timeoutSeconds, Map<String, String> environment) {
-        SandboxSession session = sessions.require(id);
-        var pending = executions.start(session.sandboxId(), SandboxExecutionContext.currentAgentRunId(),
-            directory, command, Duration.ofSeconds(timeoutSeconds), environment);
+        var pending = sessions.withSession(id, session ->
+            executions.start(session.sandboxId(), SandboxExecutionContext.currentAgentRunId(),
+                directory, command, Duration.ofSeconds(timeoutSeconds), environment));
         return executions.await(pending, Duration.ofSeconds(timeoutSeconds + 5L));
     }
 

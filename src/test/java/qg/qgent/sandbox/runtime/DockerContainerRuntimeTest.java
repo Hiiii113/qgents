@@ -8,17 +8,26 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
+import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +49,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import qg.qgent.project.storage.ProjectDirectoryService;
@@ -65,64 +76,106 @@ class DockerContainerRuntimeTest {
         org.junit.jupiter.api.Assertions.assertDoesNotThrow(runtime::recoverManagedContainers);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"labels", "renewed", "idle-expired", "lifetime-expired", "invalid", "invalid-workspace", "cleanup-failed"})
+    void recoveryUsesRecordedDeadlines(String state) {
+        var properties = new SandboxProperties();
+        properties.setWorkspaceMetadataRoot(root.resolve("metadata").toString());
+        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+        var paths = new WorkspacePathResolver(directories);
+        var docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        var create = stubContainerCreation(docker);
+        var bindFactory = new SandboxBindFactory(paths, properties);
+        var original = new DockerContainerRuntime(docker, properties, paths, bindFactory, directories);
+        var allocation = allocation("10/workspaces/11");
+        Instant now = Instant.now();
+        Instant createdAt = now.minusSeconds(7200);
+        Instant initialExpiry = List.of("labels", "invalid", "invalid-workspace").contains(state)
+            ? now.plusSeconds(240) : now.minusSeconds(1800);
+        Instant maxExpiry = "lifetime-expired".equals(state) ? now.minusSeconds(60) : now.plusSeconds(3600);
+        allocation.setCreatedAt(createdAt);
+        allocation.setLastActiveAt(createdAt);
+        allocation.setExpiresAt(initialExpiry);
+        allocation.setMaxExpiresAt(maxExpiry);
+        original.create(allocation);
+        var labels = ArgumentCaptor.forClass(Map.class);
+        verify(create).withLabels(labels.capture());
+        var container = mock(Container.class);
+        when(container.getId()).thenReturn("container-1");
+        when(container.getLabels()).thenReturn(labels.getValue());
+        if ("invalid".equals(state)) labels.getValue().remove("qgents.last-active-at");
+        if ("invalid-workspace".equals(state)) labels.getValue().put("qgents.workspace-storage-key", "invalid");
+        var list = mock(ListContainersCmd.class);
+        when(docker.listContainersCmd()).thenReturn(list);
+        when(list.withShowAll(true)).thenReturn(list);
+        when(list.withLabelFilter(Map.of("qgents.managed", "true", "qgents.instance-id", properties.getInstanceId())))
+            .thenReturn(list);
+        when(list.exec()).thenReturn(List.of(container));
+        when(docker.inspectContainerCmd("container-1").exec().getState().getRunning()).thenReturn(true);
+        stubProcessCleanup(docker);
+
+        Instant expectedActivity = createdAt;
+        Instant expectedExpiry = initialExpiry;
+        if (List.of("renewed", "cleanup-failed").contains(state)) {
+            expectedActivity = now.minusSeconds(20);
+            expectedExpiry = now.plusSeconds(1750);
+            original.recordActivity(allocation, expectedActivity, expectedExpiry);
+        }
+        if ("cleanup-failed".equals(state)) {
+            when(docker.inspectExecCmd("cleanup").exec().getExitCodeLong()).thenReturn(1L);
+            var removal = docker.removeContainerCmd("container-1").withForce(true).withRemoveVolumes(true);
+            doThrow(new IllegalStateException("Docker unavailable")).doNothing().when(removal).exec();
+        }
+        var recovered = new DockerContainerRuntime(docker, properties, paths, bindFactory, directories);
+        recovered.recoverManagedContainers();
+
+        if ("cleanup-failed".equals(state)) {
+            var sandbox = recovered.find(allocation.getId()).orElseThrow();
+            var activity = root.resolve("metadata/sandbox-activity").resolve(allocation.getId().toString());
+            assertThat(sandbox.getStatus()).isEqualTo(SandboxAllocation.DRAIN_FAILED);
+            assertThat(activity).exists();
+            recovered.destroy(sandbox.getId());
+            assertThat(recovered.find(sandbox.getId())).isEmpty();
+            assertThat(activity).doesNotExist();
+        } else if ("labels".equals(state) || "renewed".equals(state)) {
+            var sandbox = recovered.find(allocation.getId()).orElseThrow();
+            assertThat(sandbox.getCreatedAt()).isEqualTo(createdAt);
+            assertThat(sandbox.getLastActiveAt()).isEqualTo(expectedActivity);
+            assertThat(sandbox.getExpiresAt()).isEqualTo(expectedExpiry);
+            assertThat(sandbox.getMaxExpiresAt()).isEqualTo(maxExpiry);
+        } else {
+            assertThat(recovered.find(allocation.getId())).isEmpty();
+            verify(docker.removeContainerCmd("container-1").withForce(true).withRemoveVolumes(true)).exec();
+        }
+    }
+
+    private void stubProcessCleanup(DockerClient docker) {
+        var setup = mock(ExecCreateCmd.class, RETURNS_DEEP_STUBS);
+        var response = mock(ExecCreateCmdResponse.class);
+        when(docker.execCreateCmd("container-1")).thenReturn(setup);
+        when(setup.withAttachStderr(true)).thenReturn(setup);
+        when(setup.withCmd(any(String[].class))).thenReturn(setup);
+        when(setup.exec()).thenReturn(response);
+        when(response.getId()).thenReturn("cleanup");
+        var start = mock(ExecStartCmd.class);
+        when(docker.execStartCmd("cleanup")).thenReturn(start);
+        when(start.exec(any())).thenAnswer(invocation -> {
+            ResultCallback<Frame> callback = invocation.getArgument(0);
+            callback.onStart(() -> {});
+            callback.onComplete();
+            return callback;
+        });
+        when(docker.inspectExecCmd("cleanup").exec().getExitCodeLong()).thenReturn(0L);
+    }
+
     @Test
-    void tmpfsMountsOnlyHoldScratchDirectoriesWhenCachesPersist() {
+    void tmpfsMountsOnlyHoldScratchDirectories() {
         Map<String, String> tmpfs = createdHostConfig(new SandboxProperties()).getTmpFs();
 
-        assertEquals(4, tmpfs.size());
+        assertEquals(3, tmpfs.size());
         assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/tmp"));
         assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/var/tmp"));
         assertEquals("rw,noexec,nosuid,size=64m", tmpfs.get("/run"));
-        assertEquals(
-                "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=8g",
-                tmpfs.get("/home/developer"));
-    }
-
-    @Test
-    void tmpfsMountsUseConfiguredCacheSizesWhenPersistenceDisabled() {
-        SandboxProperties properties = new SandboxProperties();
-        properties.setPersistentCaches(false);
-        properties.setMavenCacheSize("1g");
-        properties.setGradleCacheSize("3g");
-        properties.setNpmCacheSize("512m");
-        Map<String, String> tmpfs = createdHostConfig(properties).getTmpFs();
-
-        assertEquals(9, tmpfs.size());
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=1g",
-                tmpfs.get("/home/developer/.m2"));
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=3g",
-                tmpfs.get("/home/developer/.gradle"));
-        assertEquals(
-                "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=512m",
-                tmpfs.get("/home/developer/.npm"));
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=512m",
-                tmpfs.get("/home/developer/.cache"));
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=1g",
-                tmpfs.get("/opt/pnpm"));
-    }
-
-    @Test
-    void tmpfsMountsUseConfiguredContainerUser() {
-        SandboxProperties properties = new SandboxProperties();
-        properties.setPersistentCaches(false);
-        properties.setContainerUser("2000:3000");
-
-        Map<String, String> tmpfs = createdHostConfig(properties).getTmpFs();
-
-        assertEquals(
-                "rw,nosuid,nodev,uid=2000,gid=3000,mode=700,size=8g",
-                tmpfs.get("/home/developer"));
-        assertEquals(
-                "rw,exec,nosuid,nodev,uid=2000,gid=3000,mode=700,size=2g",
-                tmpfs.get("/home/developer/.m2"));
-        assertEquals(
-                "rw,nosuid,nodev,uid=2000,gid=3000,mode=700,size=1g",
-                tmpfs.get("/home/developer/.npm"));
-        assertEquals("rw,noexec,nosuid,size=512m", tmpfs.get("/tmp"));
     }
 
     @Test
@@ -148,16 +201,11 @@ class DockerContainerRuntimeTest {
                 .create(allocation(storageKey));
 
         verify(createCmd).withUser("0:0");
-        ArgumentCaptor<HostConfig> hostConfigCaptor = ArgumentCaptor.forClass(HostConfig.class);
-        verify(createCmd).withHostConfig(hostConfigCaptor.capture());
-        assertEquals(
-                "rw,nosuid,nodev,uid=0,gid=0,mode=700,size=8g",
-                hostConfigCaptor.getValue().getTmpFs().get("/home/developer"));
-        assertThat(localRoot.resolve(projectId + "/caches/m2")).isDirectory();
+        assertThat(localRoot.resolve(projectId + "/caches/m2")).doesNotExist();
     }
 
     @Test
-    void createMountsPersistentCachesAndFallbackGitIdentity() throws Exception {
+    void createMountsWorkspaceAndReadOnlyFallbackGitIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/11";
@@ -195,9 +243,6 @@ class DockerContainerRuntimeTest {
         assertEquals(properties.getMemoryBytes(), hostConfig.getMemory());
         assertEquals(properties.getNanoCpus(), hostConfig.getNanoCPUs());
         assertEquals(properties.getPidsLimit(), hostConfig.getPidsLimit());
-        assertEquals(
-                "rw,nosuid,nodev,uid=10001,gid=10001,mode=700,size=8g",
-                hostConfig.getTmpFs().get("/home/developer"));
         assertEquals("rw,noexec,nosuid,size=512m", hostConfig.getTmpFs().get("/var/tmp"));
         assertFalse(hostConfig.getTmpFs().containsKey("/home/developer/.m2"));
 
@@ -208,11 +253,6 @@ class DockerContainerRuntimeTest {
                         "/qgents/project/.git",
                         "/qgents/project/workspaces/11",
                         "/workspace",
-                        "/home/developer/.m2",
-                        "/home/developer/.gradle",
-                        "/home/developer/.npm",
-                        "/home/developer/.cache",
-                        "/opt/pnpm",
                         "/qgents/gitconfig"),
                 binds.stream().map(bind -> bind.getVolume().getPath()).toList());
         assertEquals(
@@ -220,20 +260,13 @@ class DockerContainerRuntimeTest {
                         hostProject.resolve(".git").toString(),
                         hostProject.resolve("workspaces/11").toString(),
                         hostProject.resolve("workspaces/11").toString(),
-                        hostProject.resolve("caches/m2").toString(),
-                        hostProject.resolve("caches/gradle").toString(),
-                        hostProject.resolve("caches/npm").toString(),
-                        hostProject.resolve("caches/cache").toString(),
-                        hostProject.resolve("caches/pnpm").toString(),
                         hostProject.resolve("caches/gitconfig").toString()),
                 binds.stream().map(Bind::getPath).toList());
-        binds.subList(0, 8).forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
-        assertEquals(AccessMode.ro, binds.get(8).getAccessMode());
+        binds.subList(0, 3).forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
+        assertEquals(AccessMode.ro, binds.get(3).getAccessMode());
 
         Path localCaches = localRoot.resolve(projectId + "/caches");
-        for (String directory : List.of("m2", "gradle", "npm", "cache", "pnpm")) {
-            assertThat(localCaches.resolve(directory)).isDirectory();
-        }
+        assertThat(localCaches.toFile().list()).containsExactly("gitconfig");
         assertEquals(
                 "[user]\n"
                         + "\tname = \"Qgents Agent\"\n"
@@ -413,12 +446,11 @@ class DockerContainerRuntimeTest {
     }
 
     @Test
-    void createSkipsGitIdentityAndCacheMountsWhenDisabled() throws Exception {
+    void createSkipsGitIdentityWhenDisabled() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/11";
         SandboxProperties properties = new SandboxProperties();
-        properties.setPersistentCaches(false);
         properties.setGitIdentityName("");
         properties.setGitIdentityEmail("");
         var directories =
@@ -454,7 +486,7 @@ class DockerContainerRuntimeTest {
     }
 
     @Test
-    void destroyKeepsProjectCaches() throws Exception {
+    void destroyKeepsWorkspaceAndGitIdentity() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/11";
@@ -483,7 +515,7 @@ class DockerContainerRuntimeTest {
 
         runtime.destroy(allocation.getId());
 
-        assertThat(localCaches.resolve("m2")).isDirectory();
+        assertThat(localRoot.resolve(projectId + "/workspaces/11")).isDirectory();
         assertThat(localCaches.resolve("gitconfig")).exists();
     }
 
@@ -616,12 +648,6 @@ class DockerContainerRuntimeTest {
             .create(allocation(TestIds.next() + "/workspaces/11"));
         var captured = ArgumentCaptor.forClass(HostConfig.class);
         verify(command).withHostConfig(captured.capture());
-        HostConfig config = captured.getValue();
-        if (!properties.isPersistentCaches()) {
-            assertThat(Arrays.stream(config.getBinds()).map(bind -> bind.getVolume().getPath()))
-                .doesNotContain("/home/developer/.m2", "/home/developer/.gradle", "/home/developer/.npm",
-                    "/home/developer/.cache", "/opt/pnpm");
-        }
-        return config;
+        return captured.getValue();
     }
 }

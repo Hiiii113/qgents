@@ -17,16 +17,15 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 使用 Docker Exec API 在既有沙箱容器内执行参数数组命令。
- * 命令不会经过 shell 拼接；输出受到本地字节上限保护。
+ * 原样传递调用方提供的参数数组，输出受本地字节上限保护。
  */
 @Component
 @RequiredArgsConstructor
@@ -35,11 +34,9 @@ import java.util.concurrent.locks.ReentrantLock;
 public class DockerCommandExecutor implements CommandExecutor {
     private final DockerClient docker;
     private final SandboxProperties properties;
-    private final ConcurrentMap<String, ReentrantLock> sandboxCommandLocks =
-        new ConcurrentHashMap<>();
 
     /**
-     * 在沙箱内执行单条命令。超时或线程中断时会重启容器以终止残留进程，Workspace 挂载内容保持不变。
+     * 在沙箱内执行单条命令，超时或取消时停止本命令的进程树。
      */
     @Override
     public CommandExecutionResult execute(
@@ -48,7 +45,7 @@ public class DockerCommandExecutor implements CommandExecutor {
         List<String> command,
         Duration timeout)
         throws InterruptedException {
-        return execute(sandbox, workingDirectory, command, timeout, java.util.Map.of());
+        return execute(sandbox, workingDirectory, command, timeout, Map.of());
     }
 
     @Override
@@ -57,7 +54,7 @@ public class DockerCommandExecutor implements CommandExecutor {
         String workingDirectory,
         List<String> command,
         Duration timeout,
-        java.util.Map<String, String> environment)
+        Map<String, String> environment)
         throws InterruptedException {
         return execute(sandbox, workingDirectory, command, timeout, environment, null);
     }
@@ -68,22 +65,16 @@ public class DockerCommandExecutor implements CommandExecutor {
         String workingDirectory,
         List<String> command,
         Duration timeout,
-        java.util.Map<String, String> environment,
-        java.nio.file.Path outputDirectory)
+        Map<String, String> environment,
+        Path outputDirectory)
         throws InterruptedException {
         if (sandbox.getRuntimeHandle() == null) {
             throw new IllegalStateException("沙箱缺少底层容器编号");
         }
-        ReentrantLock lock =
-            sandboxCommandLocks.computeIfAbsent(
-                sandbox.getRuntimeHandle(), ignored -> new ReentrantLock());
-        lock.lockInterruptibly();
-        try {
-            return executeLocked(
-                sandbox, workingDirectory, command, timeout, environment, outputDirectory);
-        } finally {
-            lock.unlock();
-        }
+        UUID executionId = UUID.randomUUID();
+        Map<String, String> markedEnvironment = new HashMap<>(environment);
+        markedEnvironment.put(DockerExecutionProcesses.EXECUTION_ID, executionId.toString());
+        return executeMarked(sandbox, workingDirectory, command, timeout, markedEnvironment, outputDirectory, executionId);
     }
 
     @Override
@@ -93,10 +84,6 @@ public class DockerCommandExecutor implements CommandExecutor {
         }
         String fileName = "qgents-cmd-" + executionId + ".log";
         String containerPath = "/tmp/" + fileName;
-        ReentrantLock lock =
-            sandboxCommandLocks.computeIfAbsent(
-                sandbox.getRuntimeHandle(), ignored -> new ReentrantLock());
-        lock.lock();
         try (InputStream tar =
             CommandOutput.openFullLogTar(
                 outputDirectory, fileName, properties.containerUid(), properties.containerGid())) {
@@ -104,8 +91,9 @@ public class DockerCommandExecutor implements CommandExecutor {
             String execId = docker.execCreateCmd(sandbox.getRuntimeHandle())
                 .withAttachStdin(true)
                 .withAttachStderr(true)
+                .withEnv(List.of(DockerExecutionProcesses.EXECUTION_ID + "=" + executionId))
                 // 每次读取一个 512 字节块，避免短归档等待 Docker Exec 关闭 stdin。
-                .withCmd("tar", "-xb", "1", "-C", "/tmp", "-f", "-")
+                .withCmd(DockerExecutionProcesses.launch(List.of("tar", "-xb", "1", "-C", "/tmp", "-f", "-")))
                 .exec().getId();
             try (var callback =
                 new ExecStartResultCallback(OutputStream.nullOutputStream(), OutputStream.nullOutputStream())) {
@@ -117,32 +105,30 @@ public class DockerCommandExecutor implements CommandExecutor {
                 throw new IOException("Sandbox log extraction failed");
             }
             return containerPath;
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new LogStagingException(exception);
-        } catch (IOException | DockerException | java.io.UncheckedIOException exception) {
+        } catch (InterruptedException | IOException | DockerException | java.io.UncheckedIOException exception) {
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            try {
+                DockerExecutionProcesses.stop(docker, sandbox.getRuntimeHandle(), executionId);
+            } catch (SandboxException cleanupFailure) {
+                exception.addSuppressed(cleanupFailure);
+            }
             log.warn(
                 "sandbox full log copy failed executionId={} sandboxId={} category={}",
                 executionId,
                 sandbox.getId(),
                 exception.getClass().getSimpleName());
             throw new LogStagingException(exception);
-        } finally {
-            lock.unlock();
         }
     }
 
-    /**
-     * 在同一容器命令锁内执行 Docker Exec。
-     * 取消或超时需要重启容器，因此同一 Sandbox 内的容器命令必须串行，避免误杀其他正在运行的命令。
-     */
-    private CommandExecutionResult executeLocked(
+    private CommandExecutionResult executeMarked(
         SandboxAllocation sandbox,
         String workingDirectory,
         List<String> command,
         Duration timeout,
-        java.util.Map<String, String> environment,
-        java.nio.file.Path outputDirectory)
+        Map<String, String> environment,
+        Path outputDirectory,
+        UUID executionId)
         throws InterruptedException {
         String execId;
         try {
@@ -155,7 +141,7 @@ public class DockerCommandExecutor implements CommandExecutor {
                         environment.entrySet().stream()
                             .map(e -> e.getKey() + "=" + e.getValue())
                             .toList())
-                    .withCmd(command.toArray(String[]::new))
+                    .withCmd(DockerExecutionProcesses.launch(command))
                     .exec()
                     .getId();
         } catch (RuntimeException exception) {
@@ -180,9 +166,10 @@ public class DockerCommandExecutor implements CommandExecutor {
                 throw new InterruptedException("Docker Exec 执行超时");
             }
         } catch (InterruptedException exception) {
-            restartContainer(sandbox.getRuntimeHandle());
+            DockerExecutionProcesses.stop(docker, sandbox.getRuntimeHandle(), executionId);
             throw exception;
         } catch (Exception exception) {
+            DockerExecutionProcesses.stop(docker, sandbox.getRuntimeHandle(), executionId);
             throw dockerFailure("start", sandbox, exception);
         }
         Long exitCode;
@@ -209,14 +196,5 @@ public class DockerCommandExecutor implements CommandExecutor {
             org.springframework.http.HttpStatus.BAD_GATEWAY,
             "DOCKER_EXEC_FAILED",
             "Docker Exec 执行失败");
-    }
-
-    private void restartContainer(String containerId) {
-        try {
-            docker.killContainerCmd(containerId).exec();
-            docker.startContainerCmd(containerId).exec();
-        } catch (RuntimeException exception) {
-            throw new IllegalStateException("终止超时命令后无法恢复沙箱容器", exception);
-        }
     }
 }

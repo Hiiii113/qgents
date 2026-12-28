@@ -131,6 +131,14 @@ public class CommandExecutionService {
         }
     }
 
+    public void drainSandbox(UUID sandboxId) {
+        var sandbox = sandboxes.findAllocation(sandboxId);
+        synchronized (sandbox) {
+            stopAndAwait(item -> sandboxId.equals(item.sandbox.getId()));
+            sandboxes.stopProcesses(sandbox);
+        }
+    }
+
     public void stopAndAwaitByAgentRun(Long agentRunId) {
         stopAndAwait(item -> agentRunId.equals(item.agentRunId));
     }
@@ -157,7 +165,7 @@ public class CommandExecutionService {
             var outcome = commands.run(sandbox, pending.workspace, directory, command, timeout, pending.environment, id);
             return new CommandExecution(CommandExecution.Status.SUCCEEDED, outcome.exitCode(), outcome.output(), null, null);
         } catch (InterruptedException exception) {
-            // Docker has already stopped or recovered the container. Only a timeout should archive the tail.
+            // Docker has already stopped the command. Only a timeout should archive the tail.
             if (pending.task.isCancelled() || Thread.currentThread().isInterrupted()) throw exception;
             var output = commands.output(sandbox, id, pending.workspace, pending.environment, pending.environment.isEmpty());
             return new CommandExecution(CommandExecution.Status.TIMED_OUT, null, output,

@@ -98,7 +98,7 @@ public class ProjectDirectoryService {
     }
 
     /**
-     * 给定项目目录的项目级缓存根目录，不存在时创建。
+     * 给定项目目录的沙箱 Git 配置目录，不存在时创建。
      * 沙箱运行时从 Workspace 路径反推项目目录，避免重复解析存储键。
      */
     public Path cacheRoot(Path projectRoot) {

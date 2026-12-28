@@ -62,7 +62,7 @@ class ProjectMysqlIntegrationTest {
             context.registerBean(TopicService.class, () -> topics);
             context.refresh();
             var projectService = new ProjectService(projects, members, users, access, context,
-                mock(NotificationService.class), events, avatars, agents);
+                mock(NotificationService.class), events, avatars, agents, mock(qg.qgent.sandbox.service.SandboxSessionManager.class));
             var mvc = MockMvcBuilders.standaloneSetup(new ProjectController(projectService),
                     new UserController(new UserService(users, projects, avatars), mock(AvatarService.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())

@@ -4,11 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
@@ -63,11 +62,8 @@ class WorkspaceLeaseReadFlowTest {
         workspace.setId(WORKSPACE_ID);
         workspace.setProjectId(PROJECT_ID);
         when(workspaceMapper.selectById(WORKSPACE_ID)).thenReturn(workspace);
+        when(workspaceMapper.selectActiveById(WORKSPACE_ID)).thenReturn(workspace);
         var executions = mock(CommandExecutionService.class);
-        doAnswer(invocation -> {
-            sandboxes.destroy(invocation.getArgument(0));
-            return null;
-        }).when(executions).destroySandbox(any());
         sessions =
             new SandboxSessionManager(
                 sandboxes,
@@ -96,14 +92,15 @@ class WorkspaceLeaseReadFlowTest {
         when(sandboxes.create(any(), any(), anyString(), anyString())).thenReturn(sandbox);
 
         assertThat(writer.writeFile("notes.txt", "needle\n").isOk()).isTrue();
-        verifyNoInteractions(sandboxes);
+        verify(sandboxes, never()).create(any(), any(), anyString(), anyString());
+        verify(sandboxes, never()).destroy(any());
         SandboxSession writerSandbox =
             sessions.acquire(WRITER_RUN_ID, PROJECT_ID, WORKSPACE_ID);
         verify(sandboxes, times(1)).create(any(), any(), anyString(), anyString());
 
         assertThat(reader.readFile("notes.txt", null, null, null).text()).isEqualTo("needle\n");
         assertThat(reader.findFiles("**/*.txt", null, null).text()).isEqualTo("notes.txt");
-        assertThat(reader.grepSearch("needle", null, null, null, null, null, null).text())
+        assertThat(reader.grepSearch("needle", null, null, null, null, null, null, null).text())
             .isEqualTo("notes.txt:1:needle");
         assertThatThrownBy(() -> reader.writeFile("blocked.txt", "x"))
             .isInstanceOfSatisfying(
@@ -116,9 +113,13 @@ class WorkspaceLeaseReadFlowTest {
         verify(sandboxes, times(1)).create(any(), any(), anyString(), anyString());
 
         sessions.release(WORKSPACE_ID, WRITER_RUN_ID);
-        verify(sandboxes).destroy(writerSandbox.sandboxId());
+        verify(sandboxes, never()).destroy(writerSandbox.sandboxId());
+        when(sandboxes.forWorkspace(writerSandbox.storageKey())).thenReturn(java.util.List.of(sandbox));
+        when(sandboxes.isRunning(sandbox)).thenReturn(true);
         assertThat(reader.writeFile("after.txt", "ok").isOk()).isTrue();
         assertThat(workspaceDirectory.resolve("after.txt")).hasContent("ok");
+        assertThat(sessions.acquire(READER_RUN_ID, PROJECT_ID, WORKSPACE_ID).sandboxId())
+            .isEqualTo(writerSandbox.sandboxId());
         verify(sandboxes, times(1)).create(any(), any(), anyString(), anyString());
         sessions.release(WORKSPACE_ID, READER_RUN_ID);
     }

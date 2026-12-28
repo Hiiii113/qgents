@@ -6,7 +6,7 @@ ARG NODE_MAJOR=22
 # UID/GID 必须与后端进程一致；生产默认都为 10001:10001。
 ARG USER_ID=10001
 ARG GROUP_ID=10001
-# 镜像内的工具版本与缓存位置；后端运行沙箱时将 HOME 挂为 tmpfs，构建缓存默认按项目持久化。
+# 镜像内的工具版本与缓存位置。
 ENV DEBIAN_FRONTEND=noninteractive \
     MAVEN_VERSION=3.9.11 \
     GRADLE_VERSION=8.10.2 \
