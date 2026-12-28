@@ -1,6 +1,7 @@
 package qg.qgent.sandbox.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -17,11 +18,13 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.harness.tool.ToolOutput;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
@@ -146,8 +150,13 @@ class DockerSandboxCommandIntegrationTest {
     }
 
     @Test
-    void truncatedMultibyteLogIsSavedInSandboxTmpAndSearchableFromStartWithRg() throws Exception {
+    void truncatedMultibyteLogIsSearchableFromTheNextRunAfterLeaseHandoff() throws Exception {
         Harness harness = startHarness(null);
+        var original = harness.sessions().require(harness.workspaceId());
+        Long nextRunId = harness.runId().get() + 1;
+        assertThatThrownBy(() -> harness.sessions().acquire(nextRunId, harness.projectId(), harness.workspaceId()))
+            .isInstanceOfSatisfying(ApiException.class,
+                failure -> assertThat(failure.code()).isEqualTo("WORKSPACE_WRITE_LEASE_HELD"));
 
         String script =
             "import sys\n"
@@ -177,7 +186,10 @@ class DockerSandboxCommandIntegrationTest {
         assertThat(matcher.find()).as("Expected /tmp log path in: %s", truncated.text()).isTrue();
         String containerLogPath = matcher.group(1);
 
-        // Use rg directly inside the SAME sandbox container to recover early stdout & stderr lines.
+        harness.sessions().release(harness.workspaceId(), harness.runId().getAndIncrement());
+        var next = harness.sessions().acquire(nextRunId, harness.projectId(), harness.workspaceId());
+        assertThat(next.sandboxId()).isEqualTo(original.sandboxId());
+
         ToolOutput rgStdout =
             harness.tools().runCommand(
                 "rg -n EARLY_STDOUT_MARKER_42 " + containerLogPath, null, 30);
@@ -339,11 +351,60 @@ class DockerSandboxCommandIntegrationTest {
         }
     }
 
+    @Test
+    void backendRestartRecoversTheSameWarmContainerWithItsRecordedDeadlines() throws Exception {
+        Harness harness = startHarness(null);
+        var original = harness.sessions().require(harness.workspaceId());
+        var allocation = harness.runtime().find(original.sandboxId()).orElseThrow();
+        harness.sessions().release(harness.workspaceId(), harness.runId().get());
+        Instant lastActive = allocation.getLastActiveAt();
+        Instant expires = allocation.getExpiresAt();
+        assertThat(lastActive).isAfter(allocation.getCreatedAt());
+
+        var restarted = restartedRuntime(harness);
+        var restored = restarted.find(allocation.getId()).orElseThrow();
+        assertThat(restored.getRuntimeHandle()).isEqualTo(allocation.getRuntimeHandle());
+        assertThat(restored.getCreatedAt()).isEqualTo(allocation.getCreatedAt());
+        assertThat(restored.getLastActiveAt()).isEqualTo(lastActive);
+        assertThat(restored.getExpiresAt()).isEqualTo(expires);
+        assertThat(restored.getMaxExpiresAt()).isEqualTo(allocation.getMaxExpiresAt());
+        assertThat(docker.inspectContainerCmd(restored.getRuntimeHandle()).exec().getState().getRunning()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 5})
+    void backendRestartRemovesAnAlreadyExpiredContainer(int hoursElapsed) throws Exception {
+        Clock beforeRestart = Clock.offset(Clock.systemUTC(), Duration.ofHours(-hoursElapsed));
+        Harness harness = startHarness(null, beforeRestart);
+        var original = harness.sessions().require(harness.workspaceId());
+        var allocation = harness.runtime().find(original.sandboxId()).orElseThrow();
+        harness.sessions().release(harness.workspaceId(), harness.runId().get());
+        assertThat(allocation.getExpiresAt()).isBefore(Instant.now());
+        assertThat(docker.inspectContainerCmd(allocation.getRuntimeHandle()).exec().getState().getRunning()).isTrue();
+
+        assertThat(restartedRuntime(harness).find(allocation.getId())).isEmpty();
+        assertThatThrownBy(() -> docker.inspectContainerCmd(allocation.getRuntimeHandle()).exec())
+            .isInstanceOf(NotFoundException.class);
+    }
+
+    private DockerContainerRuntime restartedRuntime(Harness harness) {
+        var directories = new ProjectDirectoryService(root.toString(), root.toString());
+        var paths = new WorkspacePathResolver(directories);
+        var restarted = new DockerContainerRuntime(
+            docker, harness.properties(), paths, new SandboxBindFactory(paths, harness.properties()), directories);
+        restarted.recoverManagedContainers();
+        return restarted;
+    }
+
     private static String python(String script) {
         return "python3 -c '" + script.replace("'", "'\"'\"'") + "'";
     }
 
     private Harness startHarness(String tmpMountOverride) throws Exception {
+        return startHarness(tmpMountOverride, Clock.systemUTC());
+    }
+
+    private Harness startHarness(String tmpMountOverride, Clock clock) throws Exception {
         Long projectId = TestIds.next();
         Long workspaceId = TestIds.next();
         String storageKey = projectId + "/workspaces/" + workspaceId;
@@ -355,6 +416,7 @@ class DockerSandboxCommandIntegrationTest {
 
         SandboxProperties properties = new SandboxProperties();
         properties.setDockerHost(dockerHost);
+        properties.setInstanceId("docker-test-" + UUID.randomUUID());
         properties.setImages(Map.of("dev-tools", sandboxImage));
         properties.setImageProfile("dev-tools");
         properties.setNetworkPolicy("none");
@@ -386,7 +448,7 @@ class DockerSandboxCommandIntegrationTest {
 
         cleanups.add(() -> runtime.findAll().forEach(allocation -> runtime.destroy(allocation.getId())));
         var executor = new DockerCommandExecutor(docker, properties);
-        var sandboxes = new SandboxService(runtime, properties, Clock.systemUTC(),
+        var sandboxes = new SandboxService(runtime, properties, clock,
             new WorkspaceOperationLock(properties));
 
         CommandExecutionService executionService =
@@ -444,7 +506,8 @@ class DockerSandboxCommandIntegrationTest {
             };
         session.ensure();
         WorkspaceTools tools = new WorkspaceTools(1L, projectId, workspaceId, null, null, commands, session);
-        return new Harness(workspaceId, projectId, localWorkspace, commands, tools, sessions, executionService, runId);
+        return new Harness(workspaceId, projectId, localWorkspace, commands, tools, sessions, executionService,
+            runId, properties, runtime);
     }
 
     private record Harness(
@@ -455,7 +518,9 @@ class DockerSandboxCommandIntegrationTest {
         WorkspaceTools tools,
         SandboxSessionManager sessions,
         CommandExecutionService executions,
-        AtomicLong runId) {
+        AtomicLong runId,
+        SandboxProperties properties,
+        DockerContainerRuntime runtime) {
     }
 
     private static DockerClient createDockerClient(String host) {
