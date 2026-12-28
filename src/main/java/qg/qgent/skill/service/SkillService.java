@@ -18,85 +18,50 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
-/**
- * 管理项目 Skill 的内容、可见性和启停。
- */
 @Service
 @RequiredArgsConstructor
 public class SkillService {
-    private static final Set<String> VISIBILITIES = Set.of("PRIVATE", "PROJECT_SHARED");
-
     private final SkillMapper skillMapper;
     private final ProjectAccessService access;
     private final SkillViews views;
     private final EventService eventService;
 
     public SkillDocument preview(Long actor, Long projectId, MultipartFile file) {
-        access.requireProjectMember(projectId, actor);
+        access.requireProjectAdmin(projectId, actor);
         return SkillDocument.fromFile(file);
     }
 
-    /**
-     * 私有 Skill 和管理员创建的共享 Skill 直接发布，其他共享 Skill 先建草稿。
-     */
     @Transactional
-    public SkillResponse create(
-        Long actor, Long projectId, MultipartFile file, String visibility) {
-        access.requireProjectMember(projectId, actor);
+    public SkillResponse create(Long actor, Long projectId, MultipartFile file) {
+        access.requireProjectAdmin(projectId, actor);
         SkillDocument document = SkillDocument.fromFile(file);
-        visibility = visibility == null || visibility.isBlank() ? "PRIVATE" : visibility.trim();
-        if (!VISIBILITIES.contains(visibility)) {
-            throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "INVALID_VISIBILITY",
-                "可见性仅支持 PRIVATE 或 PROJECT_SHARED");
-        }
         SkillEntity skill = new SkillEntity();
         skill.setProjectId(projectId);
         skill.setCreatedBy(actor);
         skill.setName(document.name());
         skill.setDescription(document.description());
         skill.setContent(document.content());
-        skill.setVisibility(visibility);
         skill.setStatus("ACTIVE");
         skillMapper.insert(skill);
         publish("skill.created", projectId, skill.getId());
         return views.one(skillMapper.selectById(skill.getId()));
     }
 
-    /**
-     * 返回自己的 Skill 和已启用的共享 Skill；管理员可查询所有共享 Skill。
-     */
     public List<SkillResponse> list(Long actor, Long projectId, String status) {
-        access.requireProjectMember(projectId, actor);
-        return views.list(skillMapper
-            .listSkills(
-                projectId,
-                actor,
-                blankToNull(status),
-                access.isProjectAdmin(projectId, actor)));
+        String role = access.requireProjectMember(projectId, actor);
+        return views.list(skillMapper.listSkills(projectId, blankToNull(status), "PROJECT_ADMIN".equals(role)));
     }
 
-    /**
-     * 详情可见范围与列表一致。
-     */
     public SkillResponse get(Long actor, Long projectId, Long skillId) {
-        access.requireProjectMember(projectId, actor);
+        String role = access.requireProjectMember(projectId, actor);
         SkillEntity skill = requireSkillInProject(projectId, skillId);
-        if (!skill.getCreatedBy().equals(actor)
-            && ("PRIVATE".equals(skill.getVisibility())
-            || (!"ACTIVE".equals(skill.getStatus())
-            && !access.isProjectAdmin(projectId, actor)))) {
+        if (!"ACTIVE".equals(skill.getStatus()) && !"PROJECT_ADMIN".equals(role)) {
             throw skillNotFound();
         }
         return views.one(skill);
     }
 
-    /**
-     * 创建者或管理员可编辑 Skill，修改后立即生效。
-     */
     @Transactional
     public SkillResponse update(
         Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
@@ -163,15 +128,8 @@ public class SkillService {
     }
 
     private SkillEntity requireManageableSkill(Long actor, Long projectId, Long skillId) {
-        access.requireProjectMember(projectId, actor);
-        SkillEntity skill = requireSkillInProject(projectId, skillId);
-        if (!skill.getCreatedBy().equals(actor)) {
-            if ("PRIVATE".equals(skill.getVisibility())) {
-                throw skillNotFound();
-            }
-            access.requireProjectAdmin(projectId, actor);
-        }
-        return skill;
+        access.requireProjectAdmin(projectId, actor);
+        return requireSkillInProject(projectId, skillId);
     }
 
     private ApiException skillNotFound() {
@@ -183,16 +141,16 @@ public class SkillService {
     }
 
     /**
-     * 目录只包含可见且已启用 Skill 的标识和名称，正文显式激活时再读取。
+     * 目录仅包含项目内已启用的 Skill，正文在激活时读取。
      */
     public List<ContextSkill> publishedCatalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
-        return skillMapper.listActiveCatalog(projectId, actor);
+        return skillMapper.listActiveCatalog(projectId);
     }
 
     public SkillEntity activateSkill(Long actor, Long projectId, Long skillId) {
         access.requireProjectMember(projectId, actor);
-        SkillEntity skill = skillMapper.findVisibleActiveById(projectId, actor, skillId);
+        SkillEntity skill = skillMapper.findActiveById(projectId, skillId);
         if (skill == null) {
             throw new ApiException(
                 HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、已停用或无权访问");

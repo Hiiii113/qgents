@@ -35,7 +35,7 @@ class SkillViews {
         }
         return skills.stream().map(skill -> new SkillResponse(
             skill.getId().toString(), skill.getProjectId().toString(), skill.getName(),
-            skill.getDescription(), skill.getContent(), skill.getVisibility(),
+            skill.getDescription(), skill.getContent(),
             skill.getStatus(), summaries.get(skill.getCreatedBy()),
             skill.getCreatedAt(), skill.getUpdatedAt()))
             .toList();

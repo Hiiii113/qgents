@@ -37,7 +37,7 @@ class ActivateSkillToolTest {
     void exposesEnglishToolWithoutLimitAndReturnsRawFullContent() {
         Long skillId = TestIds.next();
         String rawBody = "---\nname: database-migration\ndescription: 迁移规范\n---\n完整迁移规范";
-        when(mapper.findVisibleActiveById(projectId, actor, skillId))
+        when(mapper.findActiveById(projectId, skillId))
                 .thenReturn(skill(skillId, "database-migration", rawBody));
 
         ToolCallback callback = activateSkillCallback();
@@ -60,7 +60,7 @@ class ActivateSkillToolTest {
         for (int index = 1; index <= 7; index++) {
             Long skillId = TestIds.next();
             String body = "Skill body #" + index + " — 原文内容";
-            when(mapper.findVisibleActiveById(projectId, actor, skillId))
+            when(mapper.findActiveById(projectId, skillId))
                     .thenReturn(skill(skillId, "skill-" + index, body));
 
             ToolOutput output = callback.execute("{\"skillId\":\"" + skillId + "\"}");
@@ -72,7 +72,7 @@ class ActivateSkillToolTest {
     @Test
     void rereadingSameSkillReturnsUpdatedLatestContent() {
         Long skillId = TestIds.next();
-        when(mapper.findVisibleActiveById(projectId, actor, skillId))
+        when(mapper.findActiveById(projectId, skillId))
                 .thenReturn(skill(skillId, "migration", "v1 原始规范"))
                 .thenReturn(skill(skillId, "migration", "v2 更新后的完整规范"));
 
@@ -91,7 +91,7 @@ class ActivateSkillToolTest {
     @Test
     void rereadingSameSkillAfterDisableFailsWithoutReturningStaleContent() {
         Long skillId = TestIds.next();
-        when(mapper.findVisibleActiveById(projectId, actor, skillId))
+        when(mapper.findActiveById(projectId, skillId))
                 .thenReturn(skill(skillId, "release-check", "旧版发布内容"))
                 .thenReturn(null);
 
@@ -112,7 +112,7 @@ class ActivateSkillToolTest {
     void unauthorizedProjectAccessFailsInitiallyAndAfterPermissionRevocation() {
         Long skillId = TestIds.next();
         Long outsider = TestIds.next();
-        when(mapper.findVisibleActiveById(projectId, actor, skillId))
+        when(mapper.findActiveById(projectId, skillId))
                 .thenReturn(skill(skillId, "secret-guide", "受限项目规范"));
         when(access.requireProjectMember(projectId, outsider))
                 .thenThrow(
@@ -147,9 +147,9 @@ class ActivateSkillToolTest {
     }
 
     @Test
-    void invisibleOrDisabledSkillFailsWithEnglishError() {
+    void unavailableSkillFailsWithEnglishError() {
         Long skillId = TestIds.next();
-        when(mapper.findVisibleActiveById(projectId, actor, skillId)).thenReturn(null);
+        when(mapper.findActiveById(projectId, skillId)).thenReturn(null);
 
         ToolOutput output = activateSkillCallback().execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(output.isFailed()).isTrue();
@@ -176,7 +176,7 @@ class ActivateSkillToolTest {
     @Test
     void unexpectedServiceFailureMapsToSkillUnavailable() {
         Long skillId = TestIds.next();
-        when(mapper.findVisibleActiveById(projectId, actor, skillId))
+        when(mapper.findActiveById(projectId, skillId))
                 .thenThrow(new IllegalStateException("storage offline"));
 
         ToolOutput output = activateSkillCallback().execute("{\"skillId\":\"" + skillId + "\"}");
@@ -204,7 +204,6 @@ class ActivateSkillToolTest {
         skill.setName(name);
         skill.setContent(content);
         skill.setStatus("ACTIVE");
-        skill.setVisibility("PROJECT_SHARED");
         return skill;
     }
 }
