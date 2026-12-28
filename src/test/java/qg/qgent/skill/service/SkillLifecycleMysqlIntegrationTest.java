@@ -11,7 +11,6 @@ import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.support.IsolatedMysql;
 import qg.qgent.user.mapper.UserMapper;
 
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -65,7 +64,7 @@ class SkillLifecycleMysqlIntegrationTest {
             Supplier<SkillResponse> changeStatus = () ->
                 enabling ? service.enable(2L, 1L, 1L) : service.disable(2L, 1L, 1L);
             Supplier<SkillResponse> edit = () -> service.update(1L, 1L, 1L,
-                new SkillUpdateRequest(UPDATED, List.of("edited")));
+                new SkillUpdateRequest(UPDATED));
             boolean editingWins = "edit-over-disable".equals(race);
             Supplier<SkillResponse> loser = "disable-over-edit".equals(race) ? edit : changeStatus;
             try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -84,7 +83,6 @@ class SkillLifecycleMysqlIntegrationTest {
             SkillResponse saved = service.get(1L, 1L, 1L);
             assertThat(saved.status()).isEqualTo(editingWins || enabling ? "ACTIVE" : "DISABLED");
             assertThat(saved.content()).isEqualTo(editingWins ? UPDATED : "Old content");
-            if (editingWins) assertThat(saved.tags()).containsExactly("edited");
             String event = editingWins ? "skill.updated" : enabling ? "skill.enabled" : "skill.disabled";
             verify(events).publish(eq(1L), isNull(), eq(event), eq("1"), any());
             verifyNoMoreInteractions(events);
