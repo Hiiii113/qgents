@@ -196,6 +196,33 @@ class GitHubToolsTest {
     }
 
     @Test
+    void smallIssueListsIncludeFoldedAndBoundedBodyPreviews() throws Exception {
+        token();
+        var issues = new ArrayList<Map<String, Object>>();
+        issues.add(Map.of(
+            "number", 1, "title", "Fix cache", "state", "open",
+            "body", "Cache misses\r\n\t spike on startup. " + "x".repeat(300) + " Hidden tail."));
+        issues.add(Map.of("number", 2, "title", "Blank body", "body", " \n\t "));
+        for (int number = 3; number <= 10; number++) {
+            issues.add(Map.of("number", number, "title", "Issue " + number, "body", "Brief details."));
+        }
+        server.expect(requestTo(API + "/repos/owner/repo/issues?per_page=10"))
+            .andRespond(withSuccess(JSON.writeValueAsString(issues), MediaType.APPLICATION_JSON));
+
+        ToolOutput result = tools.request("GET", "/repos/owner/repo/issues?per_page=10", null);
+        assertThat(result.isOk()).isTrue();
+        List<String> lines = result.text().lines().toList();
+        assertThat(lines)
+            .hasSize(10)
+            .contains("- #2 Blank body")
+            .endsWith("- #10 Issue 10 | Body: Brief details.");
+        assertThat(lines.getFirst())
+            .startsWith("- #1 Fix cache [open] | Body: Cache misses spike on startup.")
+            .doesNotContain("Hidden tail", "x".repeat(201));
+        server.verify();
+    }
+
+    @Test
     void formatsListsCompactlyAndBoundsOversizedListsWithPagination() throws Exception {
         token();
         // Compact list: body is omitted in list view so 30 issues with long bodies stay concise.

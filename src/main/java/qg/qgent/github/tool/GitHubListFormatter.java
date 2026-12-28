@@ -20,6 +20,8 @@ import static qg.qgent.github.tool.GitHubFormatSupport.textField;
 
 final class GitHubListFormatter {
     private static final int MAX_LIST_SNIPPET = 160;
+    private static final int MAX_BODY_PREVIEW = 200;
+    private static final int MAX_LIST_ITEMS_WITH_BODY_PREVIEWS = 10;
 
     private GitHubListFormatter() {
     }
@@ -30,9 +32,10 @@ final class GitHubListFormatter {
         }
         StringBuilder out = new StringBuilder();
         int total = array.size();
+        boolean includeBodyPreview = !includeInlinePatch && total <= MAX_LIST_ITEMS_WITH_BODY_PREVIEWS;
         for (int i = 0; i < total; i++) {
             JsonNode item = array.get(i);
-            String line = formatListEntry(item, indent, includeInlinePatch);
+            String line = formatListEntry(item, indent, includeInlinePatch, includeBodyPreview);
             int sep = out.isEmpty() ? 0 : 1;
             int remainingItems = total - i;
             String omittedNote = indent + "... (omitted " + remainingItems + " more items)";
@@ -56,7 +59,8 @@ final class GitHubListFormatter {
         return new Rendered(out.toString(), false);
     }
 
-    private static String formatListEntry(JsonNode item, String indent, boolean includeInlinePatch) {
+    private static String formatListEntry(
+        JsonNode item, String indent, boolean includeInlinePatch, boolean includeBodyPreview) {
         if (item == null || item.isNull()) return indent + "- null";
         if (!item.isObject()) return indent + "- " + singleLine(scalarText(item), MAX_LIST_SNIPPET);
 
@@ -69,7 +73,7 @@ final class GitHubListFormatter {
         String identity = extractIdentity(fields, used);
         if (identity != null) parts.add(identity);
 
-        String summary = extractSummary(fields, used);
+        String summary = extractSummary(fields, used, includeBodyPreview);
         if (summary != null) parts.add(summary);
 
         String stateTag = extractStateTag(fields, used);
@@ -111,6 +115,11 @@ final class GitHubListFormatter {
             if (patch != null && !patch.isBlank()) {
                 line = line + "\n" + indentBlock(patch, indent + "  ");
             }
+        } else if (includeBodyPreview && !used.contains("body")) {
+            String body = textField(fields, "body");
+            if (body != null) {
+                line += " | Body: " + bodyPreview(body);
+            }
         }
         return line;
     }
@@ -146,7 +155,8 @@ final class GitHubListFormatter {
         return null;
     }
 
-    private static String extractSummary(Map<String, JsonNode> fields, Set<String> used) {
+    private static String extractSummary(
+        Map<String, JsonNode> fields, Set<String> used, boolean includeBodyPreview) {
         String title = textField(fields, "title");
         if (title != null && !used.contains("title")) {
             used.add("title");
@@ -168,13 +178,17 @@ final class GitHubListFormatter {
                 return singleLine(value, MAX_LIST_SNIPPET);
             }
         }
-        // Only use body snippet in lists when no dedicated title/name/message exists (e.g. comments).
+        // Use the body as the primary summary when the item has no title (e.g. comments).
         String body = textField(fields, "body");
-        if (body != null && !used.contains("body")) {
+        if (body != null) {
             used.add("body");
-            return singleLine(body, MAX_LIST_SNIPPET);
+            return includeBodyPreview ? bodyPreview(body) : singleLine(body, MAX_LIST_SNIPPET);
         }
         return null;
+    }
+
+    private static String bodyPreview(String body) {
+        return clip(body.replaceAll("(?U)\\s+", " ").strip(), MAX_BODY_PREVIEW);
     }
 
     private static String extractStateTag(Map<String, JsonNode> fields, Set<String> used) {
