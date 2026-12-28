@@ -31,7 +31,7 @@ public class ActivateSkillTool {
     @Tool(
         name = "activate_skill",
         description =
-            "Read the latest full content of a published project skill by ID from the skills catalog. "
+            "Read the latest full content of a active project skill by ID from the skills catalog. "
                 + "Call on demand whenever a skill is needed; can be called again to re-read updated content.")
     public ToolOutput activateSkill(
         @ToolParam(description = "Numeric skill ID from the skills catalog") String skillId) {

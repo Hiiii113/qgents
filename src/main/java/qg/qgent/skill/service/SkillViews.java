@@ -25,7 +25,6 @@ class SkillViews {
         var ids = new LinkedHashSet<Long>();
         for (var skill : skills) {
             if (skill.getCreatedBy() != null) ids.add(skill.getCreatedBy());
-            if (skill.getReviewerId() != null) ids.add(skill.getReviewerId());
         }
         Map<Long, UserSummary> summaries = new HashMap<>();
         if (!ids.isEmpty()) {
@@ -37,8 +36,8 @@ class SkillViews {
         return skills.stream().map(skill -> new SkillResponse(
             skill.getId().toString(), skill.getProjectId().toString(), skill.getName(),
             skill.getDescription(), skill.getContent(), skill.getTags(), skill.getVisibility(),
-            skill.getStatus(), summaries.get(skill.getCreatedBy()), summaries.get(skill.getReviewerId()),
-            skill.getRejectionReason(), skill.getReviewedAt(), skill.getCreatedAt(), skill.getUpdatedAt()))
+            skill.getStatus(), summaries.get(skill.getCreatedBy()),
+            skill.getCreatedAt(), skill.getUpdatedAt()))
             .toList();
     }
 }

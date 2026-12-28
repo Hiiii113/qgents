@@ -234,21 +234,13 @@ CREATE TABLE IF NOT EXISTS
         content MEDIUMTEXT NOT NULL COMMENT '完整SKILL.md内容',
         tags JSON NULL COMMENT '标签JSON字符串数组',
         visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE' COMMENT '可见性枚举：PRIVATE/PROJECT_SHARED',
-        status VARCHAR(32) NOT NULL DEFAULT 'DRAFT' COMMENT '状态枚举：DRAFT/PENDING_REVIEW/PUBLISHED/REJECTED/ARCHIVED',
-        submitted_by BIGINT NULL COMMENT '最近提交审核用户ID',
-        submitted_at DATETIME (6) NULL COMMENT '最近提交审核时间（UTC）',
-        reviewer_id BIGINT NULL COMMENT '最近审核用户ID',
-        rejection_reason TEXT NULL COMMENT '最近驳回原因',
-        reviewed_at DATETIME (6) NULL COMMENT '最近审核时间（UTC）',
+        status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态枚举：ACTIVE/DISABLED',
         created_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) COMMENT '创建时间（UTC）',
         updated_at DATETIME (6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间（UTC）',
         KEY idx_skill_project (project_id, status, updated_at),
         KEY idx_skill_creator (created_by),
-        KEY idx_skill_reviewer (reviewer_id),
         CONSTRAINT fk_skill_project FOREIGN KEY (project_id) REFERENCES projects (id),
-        CONSTRAINT fk_skill_creator FOREIGN KEY (created_by) REFERENCES users (id),
-        CONSTRAINT fk_skill_reviewer FOREIGN KEY (reviewer_id) REFERENCES users (id),
-        CONSTRAINT fk_skill_submitter FOREIGN KEY (submitted_by) REFERENCES users (id)
+        CONSTRAINT fk_skill_creator FOREIGN KEY (created_by) REFERENCES users (id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '项目Skill，MVP标签内嵌JSON';
 
 -- 聊天 Agent 执行记录；关联触发消息、实际 Agent 身份与工作区，子 Agent 关联父运行。

@@ -21,15 +21,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 管理项目 Skill 的内容、审核、发布和下线。
+ * 管理项目 Skill 的内容、可见性和启停。
  */
 @Service
 @RequiredArgsConstructor
 public class SkillService {
     private static final Set<String> VISIBILITIES = Set.of("PRIVATE", "PROJECT_SHARED");
-    private static final Set<String> SUBMITTABLE = Set.of("DRAFT", "REJECTED");
-    private static final Set<String> EDITABLE =
-        Set.of("DRAFT", "PENDING_REVIEW", "REJECTED", "PUBLISHED");
 
     private final SkillMapper skillMapper;
     private final ProjectAccessService access;
@@ -64,20 +61,14 @@ public class SkillService {
         skill.setContent(document.content());
         skill.setTags(tags);
         skill.setVisibility(visibility);
-        boolean autoPublish =
-            "PRIVATE".equals(visibility) || access.isProjectAdmin(projectId, actor);
-        skill.setStatus(autoPublish ? "PUBLISHED" : "DRAFT");
-        if (autoPublish) {
-            skill.setReviewerId(actor);
-            skill.setReviewedAt(LocalDateTime.now(ZoneOffset.UTC));
-        }
+        skill.setStatus("ACTIVE");
         skillMapper.insert(skill);
-        if (autoPublish) publish("skill.published", projectId, skill.getId());
+        publish("skill.created", projectId, skill.getId());
         return views.one(skillMapper.selectById(skill.getId()));
     }
 
     /**
-     * 返回自己的 Skill 和已发布共享内容；管理员还可查询共享草稿及审核记录。
+     * 返回自己的 Skill 和已启用的共享 Skill；管理员可查询所有共享 Skill。
      */
     public List<SkillResponse> list(Long actor, Long projectId, String status, String tag) {
         access.requireProjectMember(projectId, actor);
@@ -98,77 +89,41 @@ public class SkillService {
         SkillEntity skill = requireSkillInProject(projectId, skillId);
         if (!skill.getCreatedBy().equals(actor)
             && ("PRIVATE".equals(skill.getVisibility())
-            || (!"PUBLISHED".equals(skill.getStatus())
+            || (!"ACTIVE".equals(skill.getStatus())
             && !access.isProjectAdmin(projectId, actor)))) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
+            throw skillNotFound();
         }
         return views.one(skill);
     }
 
     /**
-     * 创建者或管理员可编辑草稿、审核中、被拒绝及已发布内容；发布内容修改后立即生效。
+     * 创建者或管理员可编辑 Skill，修改后立即生效。
      */
     @Transactional
     public SkillResponse update(
         Long actor, Long projectId, Long skillId, SkillUpdateRequest request) {
-        SkillEntity skill = requireEditable(actor, projectId, skillId);
+        SkillEntity skill = requireManageableSkill(actor, projectId, skillId);
         SkillDocument document = request.content() == null ? null : SkillDocument.parse(request.content());
         return saved(skill, skillMapper.updateContent(skill, document, request.tags()), "skill.updated");
     }
 
-    /**
-     * 创建者或项目管理员提交草稿或被拒绝的 Skill 审核。
-     */
     @Transactional
-    public SkillResponse submitReview(Long actor, Long projectId, Long skillId) {
-        SkillEntity skill = requireOwned(actor, projectId, skillId);
-        if (!SUBMITTABLE.contains(skill.getStatus())) {
-            throw stateConflict(skill.getStatus());
-        }
-        return transition(skill, "PENDING_REVIEW", actor, null, "skill.submit-review");
+    public SkillResponse disable(Long actor, Long projectId, Long skillId) {
+        return transition(actor, projectId, skillId, "DISABLED", "skill.disabled");
     }
 
-    /**
-     * 发布 Skill（Project Admin）；仅 PENDING_REVIEW，发布后自动转为 PROJECT_SHARED。
-     */
     @Transactional
-    public SkillResponse approve(Long actor, Long projectId, Long skillId) {
-        access.requireProjectAdmin(projectId, actor);
-        SkillEntity skill = requireSkillInProject(projectId, skillId);
-        if (!"PENDING_REVIEW".equals(skill.getStatus())) {
-            throw stateConflict(skill.getStatus());
-        }
-        return transition(skill, "PUBLISHED", actor, null, "skill.published");
+    public SkillResponse enable(Long actor, Long projectId, Long skillId) {
+        return transition(actor, projectId, skillId, "ACTIVE", "skill.enabled");
     }
 
-    /**
-     * 拒绝 Skill 并给出原因（Project Admin）；仅 PENDING_REVIEW。
-     */
-    @Transactional
-    public SkillResponse reject(Long actor, Long projectId, Long skillId, String reason) {
-        access.requireProjectAdmin(projectId, actor);
-        SkillEntity skill = requireSkillInProject(projectId, skillId);
-        if (!"PENDING_REVIEW".equals(skill.getStatus())) {
-            throw stateConflict(skill.getStatus());
+    private SkillResponse transition(Long actor, Long projectId, Long skillId, String target, String event) {
+        SkillEntity skill = requireManageableSkill(actor, projectId, skillId);
+        if (target.equals(skill.getStatus())) {
+            throw new ApiException(
+                HttpStatus.CONFLICT, "SKILL_STATE_CONFLICT", "Skill 当前状态不允许该操作: " + target);
         }
-        return transition(skill, "REJECTED", actor, reason, "skill.rejected");
-    }
-
-    /**
-     * 创建者或项目管理员下线已发布 Skill；仅 PUBLISHED。
-     */
-    @Transactional
-    public SkillResponse archive(Long actor, Long projectId, Long skillId) {
-        SkillEntity skill = requireOwned(actor, projectId, skillId);
-        if (!"PUBLISHED".equals(skill.getStatus())) {
-            throw stateConflict(skill.getStatus());
-        }
-        return transition(skill, "ARCHIVED", actor, null, "skill.archived");
-    }
-
-    private SkillResponse transition(SkillEntity skill, String target, Long actor, String reason, String event) {
-        int changed = skillMapper.transition(skill, target, actor, LocalDateTime.now(ZoneOffset.UTC), reason);
-        return saved(skill, changed, event);
+        return saved(skill, skillMapper.transition(skill, target), event);
     }
 
     private SkillResponse saved(SkillEntity skill, int changed, String event) {
@@ -204,31 +159,25 @@ public class SkillService {
     private SkillEntity requireSkillInProject(Long projectId, Long skillId) {
         SkillEntity skill = skillMapper.selectById(skillId);
         if (skill == null || !skill.getProjectId().equals(projectId)) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
+            throw skillNotFound();
         }
         return skill;
     }
 
-    private SkillEntity requireOwned(Long actor, Long projectId, Long skillId) {
+    private SkillEntity requireManageableSkill(Long actor, Long projectId, Long skillId) {
         access.requireProjectMember(projectId, actor);
         SkillEntity skill = requireSkillInProject(projectId, skillId);
         if (!skill.getCreatedBy().equals(actor)) {
+            if ("PRIVATE".equals(skill.getVisibility())) {
+                throw skillNotFound();
+            }
             access.requireProjectAdmin(projectId, actor);
         }
         return skill;
     }
 
-    private SkillEntity requireEditable(Long actor, Long projectId, Long skillId) {
-        SkillEntity skill = requireOwned(actor, projectId, skillId);
-        if (!EDITABLE.contains(skill.getStatus())) {
-            throw stateConflict(skill.getStatus());
-        }
-        return skill;
-    }
-
-    private ApiException stateConflict(String status) {
-        return new ApiException(
-            HttpStatus.CONFLICT, "SKILL_STATE_CONFLICT", "Skill 当前状态不允许该操作: " + status);
+    private ApiException skillNotFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "SKILL_NOT_FOUND", "Skill 不存在或无权访问");
     }
 
     private String blankToNull(String value) {
@@ -236,19 +185,19 @@ public class SkillService {
     }
 
     /**
-     * 目录只包含可见且已发布 Skill 的标识和名称，正文显式激活时再读取。
+     * 目录只包含可见且已启用 Skill 的标识和名称，正文显式激活时再读取。
      */
     public List<ContextSkill> publishedCatalog(Long actor, Long projectId) {
         access.requireProjectMember(projectId, actor);
-        return skillMapper.listPublishedCatalog(projectId, actor);
+        return skillMapper.listActiveCatalog(projectId, actor);
     }
 
     public SkillEntity activateSkill(Long actor, Long projectId, Long skillId) {
         access.requireProjectMember(projectId, actor);
-        SkillEntity skill = skillMapper.findVisiblePublishedById(projectId, actor, skillId);
+        SkillEntity skill = skillMapper.findVisibleActiveById(projectId, actor, skillId);
         if (skill == null) {
             throw new ApiException(
-                HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、未发布或无权访问");
+                HttpStatus.NOT_FOUND, "SKILL_NOT_AVAILABLE", "Skill 不存在、已停用或无权访问");
         }
         return skill;
     }

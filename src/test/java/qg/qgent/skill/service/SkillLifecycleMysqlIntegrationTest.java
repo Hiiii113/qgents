@@ -24,12 +24,14 @@ import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class SkillReviewMysqlIntegrationTest {
+class SkillLifecycleMysqlIntegrationTest {
     private static final String UPDATED = "---\nname: revised\ndescription: Revised\n---\nNew content";
 
     @ParameterizedTest
-    @ValueSource(strings = {"approve-over-reject", "approve-over-edit", "edit-over-approve"})
+    @ValueSource(strings = {"disable-over-disable", "disable-over-edit", "edit-over-disable", "enable-over-enable"})
     void onlyOneOperationBasedOnTheSameSkillVersionSucceeds(String race) throws Exception {
+        boolean enabling = "enable-over-enable".equals(race);
+        String initialStatus = enabling ? "DISABLED" : "ACTIVE";
         try (var db = new IsolatedMysql()) {
             try (var connection = db.openConnection(); var statement = connection.createStatement()) {
                 statement.execute("""
@@ -38,8 +40,8 @@ class SkillReviewMysqlIntegrationTest {
                              (3,'other@example.org','Other','unused');
                     INSERT INTO projects(id,created_by,name) VALUES (1,1,'Project');
                     INSERT INTO skills(id,project_id,created_by,name,description,content,visibility,status)
-                      VALUES (1,1,1,'Before','Description','Old content','PROJECT_SHARED','PENDING_REVIEW');
-                    """);
+                      VALUES (1,1,1,'Before','Description','Old content','PROJECT_SHARED','%s');
+                    """.formatted(initialStatus));
             }
             var session = db.transactionalSession(SkillMapper.class, UserMapper.class);
             var rows = session.getMapper(SkillMapper.class);
@@ -60,22 +62,17 @@ class SkillReviewMysqlIntegrationTest {
                 return skill;
             }).when(mapper).selectById(1L);
 
-            Supplier<SkillResponse> approve = () -> service.approve(2L, 1L, 1L);
-            Supplier<SkillResponse> reject = () -> service.reject(3L, 1L, 1L, "changes requested");
+            Supplier<SkillResponse> changeStatus = () ->
+                enabling ? service.enable(2L, 1L, 1L) : service.disable(2L, 1L, 1L);
             Supplier<SkillResponse> edit = () -> service.update(1L, 1L, 1L,
-                new SkillUpdateRequest(UPDATED, List.of("review")));
-            Supplier<SkillResponse> loser = switch (race) {
-                case "approve-over-reject" -> reject;
-                case "approve-over-edit" -> edit;
-                case "edit-over-approve" -> approve;
-                default -> throw new AssertionError(race);
-            };
-            boolean editingWins = "edit-over-approve".equals(race);
+                new SkillUpdateRequest(UPDATED, List.of("edited")));
+            boolean editingWins = "edit-over-disable".equals(race);
+            Supplier<SkillResponse> loser = "disable-over-edit".equals(race) ? edit : changeStatus;
             try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
                 var stale = worker.submit(() -> tx.execute(status -> loser.get()));
                 try {
                     assertThat(staleRead.await(5, TimeUnit.SECONDS)).isTrue();
-                    tx.execute(status -> (editingWins ? edit : approve).get());
+                    tx.execute(status -> (editingWins ? edit : changeStatus).get());
                 } finally {
                     proceed.countDown();
                 }
@@ -84,14 +81,12 @@ class SkillReviewMysqlIntegrationTest {
                     .extracting("code").isEqualTo("SKILL_CHANGED");
             }
 
-            var saved = rows.selectById(1L);
-            assertThat(saved.getStatus()).isEqualTo(editingWins ? "PENDING_REVIEW" : "PUBLISHED");
-            assertThat(saved.getReviewerId()).isEqualTo(editingWins ? null : 2L);
-            assertThat(saved.getRejectionReason()).isNull();
-            assertThat(saved.getContent()).isEqualTo(editingWins ? UPDATED : "Old content");
-            if (editingWins) assertThat(saved.getTags()).containsExactly("review");
-            verify(events).publish(eq(1L), isNull(), eq(editingWins ? "skill.updated" : "skill.published"),
-                eq("1"), any());
+            SkillResponse saved = service.get(1L, 1L, 1L);
+            assertThat(saved.status()).isEqualTo(editingWins || enabling ? "ACTIVE" : "DISABLED");
+            assertThat(saved.content()).isEqualTo(editingWins ? UPDATED : "Old content");
+            if (editingWins) assertThat(saved.tags()).containsExactly("edited");
+            String event = editingWins ? "skill.updated" : enabling ? "skill.enabled" : "skill.disabled";
+            verify(events).publish(eq(1L), isNull(), eq(event), eq("1"), any());
             verifyNoMoreInteractions(events);
         }
     }

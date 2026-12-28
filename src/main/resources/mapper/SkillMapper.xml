@@ -28,43 +28,32 @@
 
     <update id="transition">
         UPDATE skills
-        <set>
-            status = #{target},
-            <if test="target == 'PENDING_REVIEW'">
-                submitted_by = #{actor}, submitted_at = #{at},
-            </if>
-            <if test="target == 'PUBLISHED' or target == 'REJECTED'">
-                reviewer_id = #{actor}, reviewed_at = #{at}, rejection_reason = #{reason,jdbcType=VARCHAR},
-            </if>
-            <if test="target == 'PUBLISHED'">
-                visibility = 'PROJECT_SHARED',
-            </if>
+        SET status = #{target},
             updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
-        </set>
         <include refid="unchangedSkill"/>
     </update>
 
     <select id="listSkills" resultMap="skill">
         SELECT * FROM skills WHERE project_id = #{projectId}
-          AND (created_by = #{actor} OR (visibility = 'PROJECT_SHARED' AND (status = 'PUBLISHED' OR #{admin})))
+          AND (created_by = #{actor} OR (visibility = 'PROJECT_SHARED' AND (status = 'ACTIVE' OR #{admin})))
         <if test="status != null">AND status = #{status}</if>
         <if test="tag != null">AND JSON_CONTAINS(tags, JSON_QUOTE(#{tag}))</if>
         ORDER BY updated_at DESC
     </select>
 
-    <select id="listPublishedCatalog" resultType="qg.qgent.skill.dto.ContextSkill">
+    <select id="listActiveCatalog" resultType="qg.qgent.skill.dto.ContextSkill">
         SELECT id, name, description FROM skills
         WHERE project_id = #{projectId}
           AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})
-          AND status = 'PUBLISHED'
+          AND status = 'ACTIVE'
         ORDER BY id ASC
     </select>
 
-    <select id="findVisiblePublishedById" resultMap="skill">
+    <select id="findVisibleActiveById" resultMap="skill">
         SELECT * FROM skills
         WHERE id = #{skillId} AND project_id = #{projectId}
           AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})
-          AND status = 'PUBLISHED'
+          AND status = 'ACTIVE'
     </select>
 
 </mapper>

@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 项目 Skill 的内容、可见范围和审核状态；已发布正文由 Agent 通过 activate_skill 按需读取。
+ * 项目 Skill 的内容、可见范围和状态；已启用 Skill 的正文由 Agent 通过 activate_skill 按需读取。
  */
 @Data
 @TableName(value = "skills", autoResultMap = true)
@@ -42,23 +42,8 @@ public class SkillEntity {
     // 可见性枚举：PRIVATE / PROJECT_SHARED。
     private String visibility;
 
-    // 状态枚举：DRAFT / PENDING_REVIEW / PUBLISHED / REJECTED / ARCHIVED。
+    // 状态枚举：ACTIVE / DISABLED。
     private String status;
-
-    // 最近提交审核用户 ID；从未提交审核时为空。
-    private Long submittedBy;
-
-    // 最近提交审核时间（UTC）；从未提交审核时为空。
-    private LocalDateTime submittedAt;
-
-    // 最近审核用户 ID；可为空。
-    private Long reviewerId;
-
-    // 最近驳回原因；可为空。
-    private String rejectionReason;
-
-    // 最近审核时间（UTC）；可为空。
-    private LocalDateTime reviewedAt;
 
     // 创建时间（UTC）。
     private LocalDateTime createdAt;

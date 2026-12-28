@@ -757,9 +757,7 @@ public class EvalRunner {
                     spec.getVisibility() == null || spec.getVisibility().isBlank()
                         ? "PROJECT_SHARED"
                         : spec.getVisibility().trim());
-                skill.setStatus("PUBLISHED");
-                skill.setReviewerId(adminId);
-                skill.setReviewedAt(now);
+                skill.setStatus("ACTIVE");
                 skill.setCreatedAt(now);
                 skill.setUpdatedAt(now);
                 skillMapper.insert(skill);

@@ -25,41 +25,41 @@ class SkillMapperTest {
             }
             SkillMapper mapper = db.mapper(SkillMapper.class);
             LocalDateTime t0 = LocalDateTime.of(2026, 3, 1, 10, 0, 0);
-            SkillEntity sharedPub = insert(mapper, 1L, 1L, "shared-a", "共享规范", "PROJECT_SHARED", "PUBLISHED", List.of("java", "api"), t0);
-            SkillEntity ownerPrivatePub = insert(mapper, 1L, 1L, "priv-b", "私有工具", "PRIVATE", "PUBLISHED", List.of("local"), t0.plusMinutes(2));
-            SkillEntity sharedDraft = insert(mapper, 1L, 1L, "draft-c", "共享草稿", "PROJECT_SHARED", "DRAFT", List.of("java"), t0.plusMinutes(5));
-            SkillEntity otherSharedPub = insert(mapper, 1L, 2L, "shared-d", "他人共享", "PROJECT_SHARED", "PUBLISHED", List.of("api"), t0.plusMinutes(1));
+            SkillEntity sharedActive = insert(mapper, 1L, 1L, "shared-a", "共享规范", "PROJECT_SHARED", "ACTIVE", List.of("java", "api"), t0);
+            SkillEntity ownerPrivateActive = insert(mapper, 1L, 1L, "priv-b", "私有工具", "PRIVATE", "ACTIVE", List.of("local"), t0.plusMinutes(2));
+            SkillEntity sharedDisabled = insert(mapper, 1L, 1L, "disabled-c", "已停用的共享 Skill", "PROJECT_SHARED", "DISABLED", List.of("java"), t0.plusMinutes(5));
+            SkillEntity otherSharedActive = insert(mapper, 1L, 2L, "shared-d", "他人共享", "PROJECT_SHARED", "ACTIVE", List.of("api"), t0.plusMinutes(1));
 
-            // 目录按 ID 升序返回当前用户可见的已发布 Skill，且正确映射 record 字段。
-            assertThat(mapper.listPublishedCatalog(1L, 1L))
+            // 目录按 ID 升序返回当前用户可见的已启用 Skill，且正确映射 record 字段。
+            assertThat(mapper.listActiveCatalog(1L, 1L))
                 .extracting(ContextSkill::id, ContextSkill::name, ContextSkill::description)
                 .containsExactly(
-                    tuple(sharedPub.getId(), "shared-a", "共享规范"),
-                    tuple(ownerPrivatePub.getId(), "priv-b", "私有工具"),
-                    tuple(otherSharedPub.getId(), "shared-d", "他人共享"));
-            assertThat(mapper.listPublishedCatalog(1L, 2L))
+                    tuple(sharedActive.getId(), "shared-a", "共享规范"),
+                    tuple(ownerPrivateActive.getId(), "priv-b", "私有工具"),
+                    tuple(otherSharedActive.getId(), "shared-d", "他人共享"));
+            assertThat(mapper.listActiveCatalog(1L, 2L))
                 .extracting(ContextSkill::id)
-                .containsExactly(sharedPub.getId(), otherSharedPub.getId());
+                .containsExactly(sharedActive.getId(), otherSharedActive.getId());
 
-            // 普通成员看不到他人的共享草稿与私有 Skill；管理员能看到他人共享草稿，仍看不到私有。
+            // 普通成员看不到他人的已停用的共享 Skill与私有 Skill；管理员能看到他人已停用的共享 Skill，仍看不到私有。
             assertThat(mapper.listSkills(1L, 2L, null, null, false))
                 .extracting(SkillEntity::getId)
-                .containsExactlyInAnyOrder(sharedPub.getId(), otherSharedPub.getId());
+                .containsExactlyInAnyOrder(sharedActive.getId(), otherSharedActive.getId());
             assertThat(mapper.listSkills(1L, 2L, null, null, true))
                 .extracting(SkillEntity::getId)
-                .containsExactlyInAnyOrder(sharedPub.getId(), otherSharedPub.getId(), sharedDraft.getId());
+                .containsExactlyInAnyOrder(sharedActive.getId(), otherSharedActive.getId(), sharedDisabled.getId());
 
             // 标签与状态筛选 + JacksonTypeHandler 往返。
-            List<SkillEntity> javaSkills = mapper.listSkills(1L, 1L, "PUBLISHED", "java", false);
+            List<SkillEntity> javaSkills = mapper.listSkills(1L, 1L, "ACTIVE", "java", false);
             assertThat(javaSkills).singleElement().satisfies(found -> {
-                assertThat(found.getId()).isEqualTo(sharedPub.getId());
+                assertThat(found.getId()).isEqualTo(sharedActive.getId());
                 assertThat(found.getTags()).containsExactly("java", "api");
             });
 
-            // 单条可见已发布查询。
-            assertThat(mapper.findVisiblePublishedById(1L, 2L, ownerPrivatePub.getId())).isNull();
-            assertThat(mapper.findVisiblePublishedById(1L, 2L, sharedDraft.getId())).isNull();
-            assertThat(mapper.findVisiblePublishedById(1L, 2L, sharedPub.getId()).getTags())
+            // 单条可见已启用查询。
+            assertThat(mapper.findVisibleActiveById(1L, 2L, ownerPrivateActive.getId())).isNull();
+            assertThat(mapper.findVisibleActiveById(1L, 1L, sharedDisabled.getId())).isNull();
+            assertThat(mapper.findVisibleActiveById(1L, 2L, sharedActive.getId()).getTags())
                 .containsExactly("java", "api");
         }
     }

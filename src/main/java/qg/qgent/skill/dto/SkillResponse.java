@@ -31,20 +31,11 @@ public record SkillResponse(
     @Schema(description = "可见性：PRIVATE / PROJECT_SHARED")
     String visibility,
 
-    @Schema(description = "状态：DRAFT / PENDING_REVIEW / PUBLISHED / REJECTED / ARCHIVED")
+    @Schema(description = "状态：ACTIVE / DISABLED")
     String status,
 
     @Schema(description = "创建者摘要")
     UserSummary creator,
-
-    @Schema(description = "最近审核者摘要")
-    UserSummary reviewer,
-
-    @Schema(description = "最近驳回原因")
-    String rejectionReason,
-
-    @Schema(description = "最近审核时间（UTC）")
-    LocalDateTime reviewedAt,
 
     @Schema(description = "创建时间（UTC）")
     LocalDateTime createdAt,

@@ -105,36 +105,30 @@ class SkillFlowTest {
             rows.next();
             assertThat(rows.getInt(1)).isZero();
         }
-        String id = create("PRIVATE", "PUBLISHED");
+        String id = create("PRIVATE", "ACTIVE");
         mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk())
             .andExpect(jsonPath("$.data.content").value(ORIGINAL))
             .andExpect(jsonPath("$.data.description").value("测试用途"))
             .andExpect(jsonPath("$.data.tags").value(is(List.of("java"))))
             .andExpect(jsonPath("$.data.creator.id").value("2"))
             .andExpect(jsonPath("$.data.creator.displayName").value("Member"))
-            .andExpect(jsonPath("$.data.creator.avatarUrl").value("member.png"))
-            .andExpect(jsonPath("$.data.reviewer.id").value("2"));
-        verify(events).publish(eq(1L), isNull(), eq("skill.published"), eq(id), any());
-        action(id, "archive").andExpect(jsonPath("$.data.status").value("ARCHIVED"));
+            .andExpect(jsonPath("$.data.creator.avatarUrl").value("member.png"));
+        verify(events).publish(eq(1L), isNull(), eq("skill.created"), eq(id), any());
+        action(id, "disable").andExpect(jsonPath("$.data.status").value("DISABLED"));
         authenticate(3L);
         mvc.perform(get(ROOT + "/" + id)).andExpect(status().isNotFound());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DRAFT", "PENDING_REVIEW", "REJECTED", "PUBLISHED"})
-    void editsActiveStatesWithoutChangingPublicationAndTagOnlyEditsPreserveDocument(String state) throws Exception {
-        String id = create(state.equals("PUBLISHED") ? "PRIVATE" : "PROJECT_SHARED",
-            state.equals("PUBLISHED") ? "PUBLISHED" : "DRAFT");
-        if (state.equals("PENDING_REVIEW") || state.equals("REJECTED")) action(id, "submit-review");
-        if (state.equals("REJECTED")) {
-            authenticate(1L);
-            reject(id);
-            authenticate(2L);
-        }
+    @ValueSource(strings = {"ACTIVE", "DISABLED"})
+    void ownerAndAdminCanEditWithoutChangingStatus(String state) throws Exception {
+        String id = create("PROJECT_SHARED", "ACTIVE");
+        if (state.equals("DISABLED")) action(id, "disable");
         edit(id, Map.of("tags", List.of("edited"))).andExpect(jsonPath("$.data.name").value("example"))
             .andExpect(jsonPath("$.data.description").value("测试用途"))
             .andExpect(jsonPath("$.data.content").value(ORIGINAL))
             .andExpect(jsonPath("$.data.tags").value(is(List.of("edited"))));
+        authenticate(1L);
         clearInvocations(events);
         edit(id, Map.of("content", REVISED)).andExpect(jsonPath("$.data.status").value(state));
         mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk())
@@ -146,60 +140,54 @@ class SkillFlowTest {
     }
 
     @Test
-    void rejectsEditsResubmitsApprovesThenPublishesEditsAndArchives() throws Exception {
-        String id = create("PROJECT_SHARED", "DRAFT");
-        action(id, "submit-review").andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
-        authenticate(1L);
-        reject(id).andExpect(jsonPath("$.data.status").value("REJECTED"))
-            .andExpect(jsonPath("$.data.rejectionReason").value("Revise content"))
-            .andExpect(jsonPath("$.data.reviewer.id").value("1"));
+    void sharedSkillVisibilityFollowsStatusAndRepeatedTransitionsConflict() throws Exception {
+        String id = create("PROJECT_SHARED", "ACTIVE");
+        verify(events).publish(eq(1L), isNull(), eq("skill.created"), eq(id), any());
+        authenticate(3L);
+        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk());
+        mvc.perform(post(ROOT + "/" + id + "/disable")).andExpect(status().isForbidden());
+
         authenticate(2L);
-        edit(id, Map.of("content", REVISED));
-        action(id, "submit-review").andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
-        authenticate(3L);
-        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isNotFound());
-        authenticate(1L);
-        action(id, "approve").andExpect(jsonPath("$.data.status").value("PUBLISHED"))
-            .andExpect(jsonPath("$.data.visibility").value("PROJECT_SHARED"))
-            .andExpect(jsonPath("$.data.reviewer.displayName").value("Admin"))
-            .andExpect(jsonPath("$.data.reviewedAt").isNotEmpty())
-            .andExpect(jsonPath("$.data.rejectionReason").isEmpty());
-        edit(id, Map.of("content", ORIGINAL)).andExpect(jsonPath("$.data.status").value("PUBLISHED"));
-        authenticate(3L);
-        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.content").value(ORIGINAL));
-        mvc.perform(get(ROOT)).andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(id));
-        authenticate(1L);
-        action(id, "archive").andExpect(jsonPath("$.data.status").value("ARCHIVED"));
+        mvc.perform(post(ROOT + "/" + id + "/enable")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error.code").value("SKILL_STATE_CONFLICT"));
+        action(id, "disable").andExpect(jsonPath("$.data.status").value("DISABLED"));
+        verify(events).publish(eq(1L), isNull(), eq("skill.disabled"), eq(id), any());
+        mvc.perform(post(ROOT + "/" + id + "/disable")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error.code").value("SKILL_STATE_CONFLICT"));
+        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk());
+
         authenticate(3L);
         mvc.perform(get(ROOT)).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(get(ROOT + "/" + id)).andExpect(status().isNotFound());
+
+        authenticate(1L);
+        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk());
+        action(id, "enable").andExpect(jsonPath("$.data.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.data.visibility").value("PROJECT_SHARED"));
+        verify(events).publish(eq(1L), isNull(), eq("skill.enabled"), eq(id), any());
+        authenticate(3L);
+        mvc.perform(get(ROOT + "/" + id)).andExpect(status().isOk());
     }
 
     @Test
-    void listsRepeatedCreatorsAndReviewersInOrderWithNormalizedFilters() throws Exception {
-        String first = create("PROJECT_SHARED", "DRAFT");
-        String second = create("PROJECT_SHARED", "DRAFT");
-        String third = create("PROJECT_SHARED", "DRAFT");
-        verifyNoInteractions(events);
-        action(first, "submit-review");
+    void listsRepeatedCreatorsInOrderWithNormalizedFilters() throws Exception {
+        String first = create("PROJECT_SHARED", "ACTIVE");
+        String second = create("PROJECT_SHARED", "ACTIVE");
+        String third = create("PROJECT_SHARED", "ACTIVE");
+        action(first, "disable");
+        action(third, "disable");
         authenticate(1L);
-        action(first, "approve");
-        String admin = create("PROJECT_SHARED", "PUBLISHED");
-        verify(events).publish(eq(1L), isNull(), eq("skill.published"), eq(admin), any());
+        String admin = create("PROJECT_SHARED", "ACTIVE");
         userQueries.count = 0;
         mvc.perform(get(ROOT)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.data[*].id").value(is(List.of(admin, first, third, second))))
-            .andExpect(jsonPath("$.data[*].creator.id").value(is(List.of("1", "2", "2", "2"))))
-            .andExpect(jsonPath("$.data[1].reviewer.avatarUrl").value("admin.png"))
-            .andExpect(jsonPath("$.data[2].reviewer").isEmpty())
-            .andExpect(jsonPath("$.data[3].reviewer").isEmpty());
+            .andExpect(jsonPath("$.data[*].id").value(is(List.of(admin, third, first, second))))
+            .andExpect(jsonPath("$.data[*].creator.id").value(is(List.of("1", "2", "2", "2"))));
         assertThat(userQueries.count).isEqualTo(1);
-        mvc.perform(get(ROOT).param("status", " DRAFT ").param("tag", " java "))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data[*].id").value(is(List.of(third, second))));
+        mvc.perform(get(ROOT).param("status", " DISABLED ").param("tag", " java "))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data[*].id").value(is(List.of(third, first))));
         authenticate(3L);
         mvc.perform(get(ROOT)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.data[*].id").value(is(List.of(admin, first))));
+            .andExpect(jsonPath("$.data[*].id").value(is(List.of(admin, second))));
     }
 
     @Test
@@ -223,11 +211,6 @@ class SkillFlowTest {
 
     private ResultActions action(String id, String action) throws Exception {
         return mvc.perform(post(ROOT + "/" + id + "/" + action)).andExpect(status().isOk());
-    }
-
-    private ResultActions reject(String id) throws Exception {
-        return mvc.perform(post(ROOT + "/" + id + "/reject").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"reason\":\"Revise content\"}")).andExpect(status().isOk());
     }
 
     private MockMultipartFile file() {

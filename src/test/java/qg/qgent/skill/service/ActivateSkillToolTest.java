@@ -37,7 +37,7 @@ class ActivateSkillToolTest {
     void exposesEnglishToolWithoutLimitAndReturnsRawFullContent() {
         Long skillId = TestIds.next();
         String rawBody = "---\nname: database-migration\ndescription: 迁移规范\n---\n完整迁移规范";
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+        when(mapper.findVisibleActiveById(projectId, actor, skillId))
                 .thenReturn(skill(skillId, "database-migration", rawBody));
 
         ToolCallback callback = activateSkillCallback();
@@ -60,7 +60,7 @@ class ActivateSkillToolTest {
         for (int index = 1; index <= 7; index++) {
             Long skillId = TestIds.next();
             String body = "Skill body #" + index + " — 原文内容";
-            when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+            when(mapper.findVisibleActiveById(projectId, actor, skillId))
                     .thenReturn(skill(skillId, "skill-" + index, body));
 
             ToolOutput output = callback.execute("{\"skillId\":\"" + skillId + "\"}");
@@ -72,7 +72,7 @@ class ActivateSkillToolTest {
     @Test
     void rereadingSameSkillReturnsUpdatedLatestContent() {
         Long skillId = TestIds.next();
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+        when(mapper.findVisibleActiveById(projectId, actor, skillId))
                 .thenReturn(skill(skillId, "migration", "v1 原始规范"))
                 .thenReturn(skill(skillId, "migration", "v2 更新后的完整规范"));
 
@@ -89,9 +89,9 @@ class ActivateSkillToolTest {
     }
 
     @Test
-    void rereadingSameSkillAfterUnpublishFailsWithoutReturningStaleContent() {
+    void rereadingSameSkillAfterDisableFailsWithoutReturningStaleContent() {
         Long skillId = TestIds.next();
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+        when(mapper.findVisibleActiveById(projectId, actor, skillId))
                 .thenReturn(skill(skillId, "release-check", "旧版发布内容"))
                 .thenReturn(null);
 
@@ -100,10 +100,10 @@ class ActivateSkillToolTest {
         assertThat(first.isOk()).isTrue();
         assertThat(first.text()).isEqualTo("旧版发布内容");
 
-        ToolOutput afterUnpublish = callback.execute("{\"skillId\":\"" + skillId + "\"}");
-        assertThat(afterUnpublish.isFailed()).isTrue();
-        assertThat(afterUnpublish.errorCode()).isEqualTo("SKILL_NOT_AVAILABLE");
-        assertThat(afterUnpublish.text())
+        ToolOutput afterDisable = callback.execute("{\"skillId\":\"" + skillId + "\"}");
+        assertThat(afterDisable.isFailed()).isTrue();
+        assertThat(afterDisable.errorCode()).isEqualTo("SKILL_NOT_AVAILABLE");
+        assertThat(afterDisable.text())
                 .contains("SKILL_NOT_AVAILABLE")
                 .doesNotContain("旧版发布内容", "\"ok\"", "不存在", "未发布");
     }
@@ -112,7 +112,7 @@ class ActivateSkillToolTest {
     void unauthorizedProjectAccessFailsInitiallyAndAfterPermissionRevocation() {
         Long skillId = TestIds.next();
         Long outsider = TestIds.next();
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+        when(mapper.findVisibleActiveById(projectId, actor, skillId))
                 .thenReturn(skill(skillId, "secret-guide", "受限项目规范"));
         when(access.requireProjectMember(projectId, outsider))
                 .thenThrow(
@@ -147,9 +147,9 @@ class ActivateSkillToolTest {
     }
 
     @Test
-    void invisibleOrUnpublishedSkillFailsWithEnglishError() {
+    void invisibleOrDisabledSkillFailsWithEnglishError() {
         Long skillId = TestIds.next();
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId)).thenReturn(null);
+        when(mapper.findVisibleActiveById(projectId, actor, skillId)).thenReturn(null);
 
         ToolOutput output = activateSkillCallback().execute("{\"skillId\":\"" + skillId + "\"}");
         assertThat(output.isFailed()).isTrue();
@@ -176,7 +176,7 @@ class ActivateSkillToolTest {
     @Test
     void unexpectedServiceFailureMapsToSkillUnavailable() {
         Long skillId = TestIds.next();
-        when(mapper.findVisiblePublishedById(projectId, actor, skillId))
+        when(mapper.findVisibleActiveById(projectId, actor, skillId))
                 .thenThrow(new IllegalStateException("storage offline"));
 
         ToolOutput output = activateSkillCallback().execute("{\"skillId\":\"" + skillId + "\"}");
@@ -203,7 +203,7 @@ class ActivateSkillToolTest {
         skill.setCreatedBy(actor);
         skill.setName(name);
         skill.setContent(content);
-        skill.setStatus("PUBLISHED");
+        skill.setStatus("ACTIVE");
         skill.setVisibility("PROJECT_SHARED");
         return skill;
     }

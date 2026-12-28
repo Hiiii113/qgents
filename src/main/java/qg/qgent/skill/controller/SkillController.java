@@ -10,7 +10,6 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import qg.qgent.skill.dto.RejectRequest;
 import qg.qgent.common.web.ApiException;
 import qg.qgent.common.web.ApiResponse;
 import qg.qgent.skill.dto.SkillUpdateRequest;
@@ -21,7 +20,7 @@ import qg.qgent.skill.service.SkillDocument;
 import java.util.List;
 
 /**
- * 共享 Skill 接口 提供 Skill 列表查询、创建、详情、编辑、审核、发布、拒绝与下线操作。
+ * 项目 Skill 的查询、创建、编辑、停用与启用接口。
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -54,7 +53,7 @@ public class SkillController {
     }
 
     /**
-     * 创建 Skill；私有内容及管理员创建的共享内容直接发布。
+     * 上传并启用 Skill。
      */
     @PostMapping(
         value = "/projects/{projectId}/skills",
@@ -93,7 +92,7 @@ public class SkillController {
     }
 
     /**
-     * 编辑可修改的 Skill；已发布内容修改后立即生效。
+     * 编辑 Skill 内容和标签。
      */
     @PatchMapping("/projects/{projectId}/skills/{skillId}")
     public ApiResponse<SkillResponse> update(
@@ -104,48 +103,19 @@ public class SkillController {
         return ApiResponse.ok(skillService.update(userId, projectId, skillId, body));
     }
 
-    /**
-     * 提交 Skill 审核。
-     */
-    @PostMapping("/projects/{projectId}/skills/{skillId}/submit-review")
-    public ApiResponse<SkillResponse> submitReview(
+    @PostMapping("/projects/{projectId}/skills/{skillId}/disable")
+    public ApiResponse<SkillResponse> disable(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long skillId) {
-        return ApiResponse.ok(skillService.submitReview(userId, projectId, skillId));
+        return ApiResponse.ok(skillService.disable(userId, projectId, skillId));
     }
 
-    /**
-     * 发布 Skill（Project Admin）。
-     */
-    @PostMapping("/projects/{projectId}/skills/{skillId}/approve")
-    public ApiResponse<SkillResponse> approve(
+    @PostMapping("/projects/{projectId}/skills/{skillId}/enable")
+    public ApiResponse<SkillResponse> enable(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long skillId) {
-        return ApiResponse.ok(skillService.approve(userId, projectId, skillId));
-    }
-
-    /**
-     * 拒绝 Skill 并给出原因（Project Admin）。
-     */
-    @PostMapping("/projects/{projectId}/skills/{skillId}/reject")
-    public ApiResponse<SkillResponse> reject(
-        @AuthenticationPrincipal Long userId,
-        @PathVariable Long projectId,
-        @PathVariable Long skillId,
-        @Valid @RequestBody RejectRequest body) {
-        return ApiResponse.ok(skillService.reject(userId, projectId, skillId, body.reason()));
-    }
-
-    /**
-     * 创建者或项目管理员下线已发布 Skill。
-     */
-    @PostMapping("/projects/{projectId}/skills/{skillId}/archive")
-    public ApiResponse<SkillResponse> archive(
-        @AuthenticationPrincipal Long userId,
-        @PathVariable Long projectId,
-        @PathVariable Long skillId) {
-        return ApiResponse.ok(skillService.archive(userId, projectId, skillId));
+        return ApiResponse.ok(skillService.enable(userId, projectId, skillId));
     }
 }
