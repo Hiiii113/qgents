@@ -572,7 +572,27 @@ class TopicMemoryExtractionServiceTest {
         verify(model).complete(system.capture(), any());
         assertThat(system.getValue())
                 .contains("## Topic 内决策与规范", "## 成员要求与偏好", "## 当前进行中", "[YYYY-MM-DD]")
-                .contains("整理与压缩", "删除");
+                .contains("整理与压缩", "删除", "没有内容的分区不要输出标题", "NONE");
+    }
+
+    @Test
+    void writesEmptyMemoryAndAdvancesWatermarkWhenModelReturnsNone() {
+        Long projectId = TestIds.next();
+        Long topicId = TestIds.next();
+        givenTopic(
+                projectId,
+                topicId,
+                minutesAgo(20),
+                List.of(
+                        message(topicId, 1, 7L, "你好"),
+                        message(topicId, 2, 7L, "在吗"),
+                        message(topicId, 3, 7L, "没事了")));
+        when(model.complete(any(), any())).thenReturn("NONE");
+
+        service.scan();
+
+        assertThat(memories.read(projectId, topicId).content()).isEmpty();
+        assertThat(memories.meta(projectId, topicId).lastProcessedSequence()).isEqualTo(3);
     }
 
     @Test
