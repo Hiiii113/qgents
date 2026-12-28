@@ -17,7 +17,6 @@ import qg.qgent.skill.mapper.SkillMapper;
 import qg.qgent.support.TestIds;
 import qg.qgent.user.mapper.UserMapper;
 
-/** Skill 的权限与可见性边界。 */
 class SkillServiceTest {
     private final SkillMapper mapper = mock(SkillMapper.class);
     private final ProjectAccessService access = mock(ProjectAccessService.class);
@@ -27,8 +26,8 @@ class SkillServiceTest {
     private final Long projectId = TestIds.next(), owner = TestIds.next(), other = TestIds.next();
 
     @Test
-    void ordinaryNonOwnerCannotEditOrChangeStatus() {
-        SkillEntity skill = skill("ACTIVE", "PROJECT_SHARED");
+    void memberCannotEditOrChangeStatus() {
+        SkillEntity skill = skill("ACTIVE");
         doThrow(
                         new ApiException(
                                 HttpStatus.FORBIDDEN,
@@ -44,38 +43,36 @@ class SkillServiceTest {
     }
 
     @Test
-    void disabledSharedDetailsAreVisibleToOwnerAndAdminOnly() {
-        SkillEntity skill = skill("DISABLED", "PROJECT_SHARED");
-        assertThat(service.get(owner, projectId, skill.getId()).status()).isEqualTo("DISABLED");
-        assertThatThrownBy(() -> service.get(other, projectId, skill.getId()))
-                .isInstanceOfSatisfying(ApiException.class, error ->
-                        assertThat(error.status()).isEqualTo(HttpStatus.NOT_FOUND));
-        when(access.isProjectAdmin(projectId, other)).thenReturn(true);
+    void onlyAdminsCanReadDisabledSkills() {
+        SkillEntity skill = skill("DISABLED");
+        when(access.requireProjectMember(projectId, owner)).thenReturn("PROJECT_MEMBER");
+        when(access.requireProjectMember(projectId, other)).thenReturn("PROJECT_ADMIN");
+        assertSkillNotFound(() -> service.get(owner, projectId, skill.getId()));
         assertThat(service.get(other, projectId, skill.getId()).status()).isEqualTo("DISABLED");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"ACTIVE", "DISABLED"})
-    void privateSkillsStayHiddenFromOtherUsersIncludingAdmins(String status) {
-        SkillEntity skill = skill(status, "PRIVATE");
-        when(access.isProjectAdmin(projectId, other)).thenReturn(true);
-        assertThat(service.get(owner, projectId, skill.getId()).status()).isEqualTo(status);
-        assertSkillNotFound(() -> service.get(other, projectId, skill.getId()));
+    void adminsCannotReadOrManageSkillsFromAnotherProject(String status) {
+        SkillEntity skill = skill(status);
+        Long otherProjectId = TestIds.next();
+        when(access.requireProjectMember(otherProjectId, other)).thenReturn("PROJECT_ADMIN");
+        assertSkillNotFound(() -> service.get(other, otherProjectId, skill.getId()));
         assertSkillNotFound(() ->
-                service.update(other, projectId, skill.getId(), new SkillUpdateRequest(null)));
-        assertSkillNotFound(() -> service.disable(other, projectId, skill.getId()));
-        assertSkillNotFound(() -> service.enable(other, projectId, skill.getId()));
+                service.update(other, otherProjectId, skill.getId(), new SkillUpdateRequest(null)));
+        assertSkillNotFound(() -> service.disable(other, otherProjectId, skill.getId()));
+        assertSkillNotFound(() -> service.enable(other, otherProjectId, skill.getId()));
     }
 
     @Test
     void absentCreatorReturnsNullSummary() {
-        SkillEntity skill = skill("ACTIVE", "PROJECT_SHARED");
+        SkillEntity skill = skill("ACTIVE");
         assertThat(service.get(owner, projectId, skill.getId()).creator()).isNull();
     }
 
     @Test
     void blankContentCannotBeEdited() {
-        SkillEntity skill = skill("ACTIVE", "PRIVATE");
+        SkillEntity skill = skill("ACTIVE");
         SkillUpdateRequest request = new SkillUpdateRequest(" ");
         assertThatThrownBy(() -> service.update(owner, projectId, skill.getId(), request))
                 .isInstanceOf(ApiException.class);
@@ -86,7 +83,7 @@ class SkillServiceTest {
                 assertThat(error.status()).isEqualTo(HttpStatus.NOT_FOUND));
     }
 
-    private SkillEntity skill(String status, String visibility) {
+    private SkillEntity skill(String status) {
         SkillEntity skill = new SkillEntity();
         skill.setId(TestIds.next());
         skill.setProjectId(projectId);
@@ -94,7 +91,6 @@ class SkillServiceTest {
         skill.setName("规范");
         skill.setContent("内容");
         skill.setStatus(status);
-        skill.setVisibility(visibility);
         when(mapper.selectById(skill.getId())).thenReturn(skill);
         return skill;
     }

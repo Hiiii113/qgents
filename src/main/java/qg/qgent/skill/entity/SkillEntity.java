@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 项目 Skill 的内容、可见范围和状态；已启用 Skill 的正文由 Agent 通过 activate_skill 按需读取。
+ * 已启用的项目 Skill 正文由 Agent 通过 activate_skill 按需读取。
  */
 @Data
 @TableName("skills")
@@ -31,9 +31,6 @@ public class SkillEntity {
 
     // 可复用操作规范正文（MEDIUMTEXT）。
     private String content;
-
-    // 可见性枚举：PRIVATE / PROJECT_SHARED。
-    private String visibility;
 
     // 状态枚举：ACTIVE / DISABLED。
     private String status;

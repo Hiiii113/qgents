@@ -26,7 +26,7 @@
 
     <select id="listSkills" resultType="qg.qgent.skill.entity.SkillEntity">
         SELECT * FROM skills WHERE project_id = #{projectId}
-          AND (created_by = #{actor} OR (visibility = 'PROJECT_SHARED' AND (status = 'ACTIVE' OR #{admin})))
+        <if test="!admin">AND status = 'ACTIVE'</if>
         <if test="status != null">AND status = #{status}</if>
         ORDER BY updated_at DESC
     </select>
@@ -34,16 +34,8 @@
     <select id="listActiveCatalog" resultType="qg.qgent.skill.dto.ContextSkill">
         SELECT id, name, description FROM skills
         WHERE project_id = #{projectId}
-          AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})
           AND status = 'ACTIVE'
         ORDER BY id ASC
-    </select>
-
-    <select id="findVisibleActiveById" resultType="qg.qgent.skill.entity.SkillEntity">
-        SELECT * FROM skills
-        WHERE id = #{skillId} AND project_id = #{projectId}
-          AND (visibility = 'PROJECT_SHARED' OR created_by = #{actor})
-          AND status = 'ACTIVE'
     </select>
 
 </mapper>

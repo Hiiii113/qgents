@@ -99,7 +99,6 @@ public class EvalCase {
         private String name;
         private String description = "";
         private String content = "";
-        private String visibility = "PROJECT_SHARED";
     }
 
     @Data

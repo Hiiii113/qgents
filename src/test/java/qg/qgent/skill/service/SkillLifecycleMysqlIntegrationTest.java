@@ -38,15 +38,17 @@ class SkillLifecycleMysqlIntegrationTest {
                       VALUES (1,'owner@example.org','Owner','unused'),(2,'admin@example.org','Admin','unused'),
                              (3,'other@example.org','Other','unused');
                     INSERT INTO projects(id,created_by,name) VALUES (1,1,'Project');
-                    INSERT INTO skills(id,project_id,created_by,name,description,content,visibility,status)
-                      VALUES (1,1,1,'Before','Description','Old content','PROJECT_SHARED','%s');
+                    INSERT INTO skills(id,project_id,created_by,name,description,content,status)
+                      VALUES (1,1,1,'Before','Description','Old content','%s');
                     """.formatted(initialStatus));
             }
             var session = db.transactionalSession(SkillMapper.class, UserMapper.class);
             var rows = session.getMapper(SkillMapper.class);
             var events = mock(EventService.class);
             var mapper = mock(SkillMapper.class, delegatesTo(rows));
-            var service = new SkillService(mapper, mock(ProjectAccessService.class),
+            var access = mock(ProjectAccessService.class);
+            when(access.requireProjectMember(1L, 1L)).thenReturn("PROJECT_ADMIN");
+            var service = new SkillService(mapper, access,
                 new SkillViews(session.getMapper(UserMapper.class)), events);
             var tx = db.transactions();
             var staleRead = new CountDownLatch(1);

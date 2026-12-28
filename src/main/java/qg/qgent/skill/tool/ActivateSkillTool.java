@@ -10,7 +10,7 @@ import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 
 /**
- * 按需读取已发布且当前用户可见的项目 Skill 完整正文。
+ * 按需读取已启用的项目 Skill 正文。
  */
 @Slf4j
 public class ActivateSkillTool {
@@ -25,13 +25,10 @@ public class ActivateSkillTool {
         this.projectId = projectId;
     }
 
-    /**
-     * 读取已发布且当前用户可见的项目 Skill 最新正文。
-     */
     @Tool(
         name = "activate_skill",
         description =
-            "Read the latest full content of a active project skill by ID from the skills catalog. "
+            "Read the latest full content of an active project skill by ID from the skills catalog. "
                 + "Call on demand whenever a skill is needed; can be called again to re-read updated content.")
     public ToolOutput activateSkill(
         @ToolParam(description = "Numeric skill ID from the skills catalog") String skillId) {

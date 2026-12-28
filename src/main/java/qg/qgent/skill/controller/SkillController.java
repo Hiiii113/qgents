@@ -56,9 +56,8 @@ public class SkillController {
     public ApiResponse<SkillResponse> create(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
-        @RequestParam("file") MultipartFile file,
-        @RequestParam(value = "visibility", required = false) String visibility) {
-        return ApiResponse.ok(skillService.create(userId, projectId, file, visibility));
+        @RequestParam("file") MultipartFile file) {
+        return ApiResponse.ok(skillService.create(userId, projectId, file));
     }
 
     /**

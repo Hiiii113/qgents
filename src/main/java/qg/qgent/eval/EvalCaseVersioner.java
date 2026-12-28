@@ -111,7 +111,6 @@ public final class EvalCaseVersioner {
                 item.put("name", skill.getName());
                 item.put("description", skill.getDescription());
                 item.put("content", resolveText(evalsDir, skill.getContent()));
-                item.put("visibility", skill.getVisibility());
                 skills.add(item);
             }
             out.put("skills", skills);

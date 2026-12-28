@@ -753,10 +753,6 @@ public class EvalRunner {
                 skill.setName(spec.getName());
                 skill.setDescription(spec.getDescription());
                 skill.setContent(EvalCaseVersioner.resolveText(evalsDir, spec.getContent()));
-                skill.setVisibility(
-                    spec.getVisibility() == null || spec.getVisibility().isBlank()
-                        ? "PROJECT_SHARED"
-                        : spec.getVisibility().trim());
                 skill.setStatus("ACTIVE");
                 skill.setCreatedAt(now);
                 skill.setUpdatedAt(now);

@@ -24,9 +24,6 @@ public record SkillResponse(
     @Schema(description = "完整 SKILL.md 内容")
     String content,
 
-    @Schema(description = "可见性：PRIVATE / PROJECT_SHARED")
-    String visibility,
-
     @Schema(description = "状态：ACTIVE / DISABLED")
     String status,
 

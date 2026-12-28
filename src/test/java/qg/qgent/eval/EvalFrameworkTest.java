@@ -1181,8 +1181,9 @@ class EvalFrameworkTest {
         skill.setDescription("Release rules");
         skill.setContent("Always verify checksums.");
         withSkill.getInitialState().setSkills(List.of(skill));
-        String withSkillVersion = EvalCaseVersioner.snapshot(withSkill, EVALS_DIR, JSON).caseVersion();
-        assertThat(withSkillVersion).isNotEqualTo(baseVersion);
+        var skillSnapshot = EvalCaseVersioner.snapshot(withSkill, EVALS_DIR, JSON);
+        assertThat(skillSnapshot.caseVersion()).isNotEqualTo(baseVersion);
+        assertThat(skillSnapshot.definitionJson()).contains("\"skills\"").doesNotContain("\"visibility\"");
     }
 
     @Test
