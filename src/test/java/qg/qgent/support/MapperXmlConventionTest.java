@@ -29,6 +29,7 @@ import qg.qgent.harness.mapper.AgentRunMapper;
 import qg.qgent.harness.mapper.AgentRunToolMapper;
 import qg.qgent.mcp.mapper.McpMapper;
 import qg.qgent.notification.mapper.NotificationMapper;
+import qg.qgent.project.mapper.ProjectDeletionMapper;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.skill.mapper.SkillMapper;
@@ -61,6 +62,7 @@ class MapperXmlConventionTest {
         AgentRunToolMapper.class,
         McpMapper.class,
         NotificationMapper.class,
+        ProjectDeletionMapper.class,
         ProjectMapper.class,
         ProjectMemberMapper.class,
         SkillMapper.class,

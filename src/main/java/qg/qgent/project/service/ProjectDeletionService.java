@@ -93,6 +93,25 @@ public class ProjectDeletionService {
             .isNotNull(AttachmentEntity::getObjectKey));
         var mcpServerIds = mcp.list(projectId).stream().map(McpServer::id).toList();
         var staged = directories.stageDelete(projectId);
+        registerPostCommitCleanup(projectId, staged, avatarKey, attachmentKeys, mcpServerIds);
+
+        deleteRows(projectId);
+        githubCache.evictProject(projectId);
+        String id = projectId.toString();
+        events.publishToUsers(recipients, projectId, "project.deleted", id, Map.of(
+            "projectId", id,
+            "resourceType", "PROJECT",
+            "resourceId", id,
+            "eventVersion", 1,
+            "updatedAt", Instant.now().toString()));
+    }
+
+    private void registerPostCommitCleanup(
+        Long projectId,
+        ProjectDirectoryService.StagedDeletion staged,
+        String avatarKey,
+        List<String> attachmentKeys,
+        List<Long> mcpServerIds) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public int getOrder() {
@@ -105,13 +124,29 @@ public class ProjectDeletionService {
                 if (staged != null) {
                     try {
                         staged.finish();
-                    } catch (IOException error) {
+                    } catch (IOException | RuntimeException error) {
                         log.warn("Unable to remove staged directory for project {}", projectId, error);
                     }
                 }
-                if (avatarKey != null) avatars.deleteObject(avatarKey);
-                attachmentStorage.deleteProjectObjects(projectId, attachmentKeys);
-                mcpServerIds.forEach(mcpCache::invalidate);
+                if (avatarKey != null) {
+                    try {
+                        avatars.deleteObject(avatarKey);
+                    } catch (RuntimeException error) {
+                        log.warn("Unable to remove project avatar {} for project {}", avatarKey, projectId, error);
+                    }
+                }
+                try {
+                    attachmentStorage.deleteProjectObjects(projectId, attachmentKeys);
+                } catch (RuntimeException error) {
+                    log.warn("Unable to remove attachments for project {}", projectId, error);
+                }
+                for (Long serverId : mcpServerIds) {
+                    try {
+                        mcpCache.invalidate(serverId);
+                    } catch (RuntimeException error) {
+                        log.warn("Unable to invalidate MCP cache serverId={} for project {}", serverId, projectId, error);
+                    }
+                }
             }
 
             @Override
@@ -119,22 +154,12 @@ public class ProjectDeletionService {
                 if (status != STATUS_COMMITTED && staged != null) {
                     try {
                         staged.restore();
-                    } catch (IOException error) {
+                    } catch (IOException | RuntimeException error) {
                         log.warn("Unable to restore staged directory for project {}", projectId, error);
                     }
                 }
             }
         });
-
-        deleteRows(projectId);
-        githubCache.evictProject(projectId);
-        String id = projectId.toString();
-        events.publishToUsers(recipients, projectId, "project.deleted", id, Map.of(
-            "projectId", id,
-            "resourceType", "PROJECT",
-            "resourceId", id,
-            "eventVersion", 1,
-            "updatedAt", Instant.now().toString()));
     }
 
     private void deleteRows(Long projectId) {

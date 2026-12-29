@@ -16,22 +16,6 @@ class ProjectDirectoryServiceTest {
     @TempDir Path root;
 
     @Test
-    void deleteRemovesProjectDirectoryAndFiles() throws IOException {
-        ProjectDirectoryService directories =
-                new ProjectDirectoryService(root.toString(), root.toString());
-        Path directory = directories.projectRoot(7L);
-        Files.writeString(directory.resolve("memory.md"), "# 约定");
-        Files.createDirectories(directory.resolve("workspace/repo"));
-        Files.writeString(
-                directories.cacheRoot(directory).resolve("gitconfig"), "[user]");
-
-        directories.delete(7L);
-
-        assertThat(directory).doesNotExist();
-        assertThat(root).isEmptyDirectory();
-    }
-
-    @Test
     void gitConfigLivesOutsideWorkspacesAndGitData() {
         ProjectDirectoryService directories =
                 new ProjectDirectoryService(root.toString(), root.toString());
@@ -54,16 +38,6 @@ class ProjectDirectoryServiceTest {
         directories.deleteRepository(11L, 42L);
 
         assertThat(config).hasContent("[user]");
-    }
-
-    @Test
-    void deleteIgnoresProjectWithoutDirectory() {
-        ProjectDirectoryService directories =
-                new ProjectDirectoryService(root.toString(), root.toString());
-
-        directories.delete(8L);
-
-        assertThat(root).isEmptyDirectory();
     }
 
     @Test
@@ -98,7 +72,12 @@ class ProjectDirectoryServiceTest {
     void finishesStagedTreeWithoutFollowingNestedSymlinks() throws Exception {
         var directories = new ProjectDirectoryService(root.toString(), root.toString());
         Path sibling = Files.writeString(directories.projectRoot(9L).resolve("memory.md"), "sibling");
-        symlink(directories.projectRoot(8L).resolve("linked"), sibling.getParent());
+        Path project = directories.projectRoot(8L);
+        Files.writeString(project.resolve("memory.md"), "delete-me");
+        symlink(project.resolve("linked"), sibling.getParent());
+        Path ephemeralTarget = Files.createDirectory(root.resolve("ephemeral-target"));
+        symlink(project.resolve("dangling"), ephemeralTarget);
+        Files.delete(ephemeralTarget);
 
         directories.stageDelete(8L).finish();
 
