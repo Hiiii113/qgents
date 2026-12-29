@@ -32,6 +32,7 @@ import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.service.ProjectService;
+import qg.qgent.project.service.ProjectDeletionService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.realtime.service.RealtimeHub;
 import qg.qgent.support.IsolatedMysql;
@@ -112,7 +113,8 @@ class ConversationMysqlIntegrationTest {
         direct = new DirectMessageService(directRows, topicRows, topicUsers, state, messages,
             access, memberRows, projectRows, agentService, agentRows, userRows);
         projects = new ProjectService(projectRows, memberRows, userRows, access, publisher, notifications,
-            events, mock(AvatarStorageService.class), agentService, mock(qg.qgent.sandbox.service.SandboxSessionManager.class));
+            events, mock(AvatarStorageService.class), agentService,
+            mock(qg.qgent.sandbox.service.SandboxSessionManager.class), mock(ProjectDeletionService.class));
         plans = new AgentPlanService(session.getMapper(AgentPlanMapper.class), agentRows, topics,
             directRows, hub, json);
         var runRows = session.getMapper(AgentRunMapper.class);

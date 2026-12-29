@@ -14,13 +14,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 
@@ -184,6 +189,51 @@ public class LocalAttachmentStorage implements AttachmentStorageStrategy {
             };
         } catch (IOException e) {
             throw new IllegalStateException("Unable to read attachment range: " + objectKey, e);
+        }
+    }
+
+    @Override
+    public void deleteProjectObjects(Long projectId, List<String> objectKeys) {
+        Path projects = root.resolve("projects");
+        Path project = projects.resolve(projectId.toString());
+        Path attachments = project.resolve("attachments");
+        try {
+            Path realRoot = root.toRealPath();
+            checkCleanupDirectory(projects, realRoot);
+            checkCleanupDirectory(project, realRoot);
+            try {
+                checkCleanupDirectory(attachments, realRoot);
+                for (String objectKey : objectKeys) {
+                    deleteProjectObject(attachments, objectKey);
+                }
+                Files.deleteIfExists(attachments);
+            } catch (NoSuchFileException ignored) {
+                // 项目没有附件目录，仍可回收空的项目目录。
+            }
+            Files.deleteIfExists(project);
+        } catch (NoSuchFileException | DirectoryNotEmptyException ignored) {
+            // 项目没有本地文件，或目录仍有其他内容。
+        } catch (IOException error) {
+            log.warn("Unable to clean local attachment directories for project {}", projectId, error);
+        }
+    }
+
+    private void checkCleanupDirectory(Path directory, Path realRoot) throws IOException {
+        var attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory() || !directory.toRealPath().equals(realRoot.resolve(root.relativize(directory)))) {
+            throw new IOException("Invalid local attachment directory: " + directory);
+        }
+    }
+
+    private void deleteProjectObject(Path attachments, String objectKey) {
+        try {
+            Path target = resolve(objectKey);
+            if (!attachments.equals(target.getParent()) || Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalArgumentException("Invalid project attachment object key");
+            }
+            Files.deleteIfExists(target);
+        } catch (IOException | IllegalArgumentException error) {
+            log.warn("Unable to delete local attachment {}", objectKey, error);
         }
     }
 

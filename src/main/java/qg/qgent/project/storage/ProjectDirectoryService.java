@@ -9,10 +9,9 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.UUID;
 
 /**
  * 项目持久目录：一个项目一个目录，按项目 ID 命名。
@@ -25,6 +24,7 @@ import java.util.stream.Stream;
 public class ProjectDirectoryService {
     private static final String REPO_CLEANUP_SYMLINK_ERROR = "仓库清理路径不能包含链接: ";
     private static final String SKILLS_SYMLINK_ERROR = "项目 Skill 路径不能包含链接: ";
+    private static final String PROJECT_DELETE_SYMLINK_ERROR = "项目删除路径不能包含链接: ";
 
     public static final String CACHE_DIRECTORY = "caches";
     public static final String CONTAINER_SKILLS_ROOT = "/qgents/skills";
@@ -224,11 +224,60 @@ public class ProjectDirectoryService {
         return dockerHostRoot.resolve(projectId.toString());
     }
 
-    /**
-     * 删除项目目录及其全部文件；目录不存在时什么都不做。
-     */
-    public void delete(Long projectId) {
-        deleteTree(root.resolve(projectId.toString()));
+    public StagedDeletion stageDelete(Long projectId) {
+        Path original = projectRootPath(projectId);
+        try {
+            if (!checkedDirectory(original, original, PROJECT_DELETE_SYMLINK_ERROR)) return null;
+            Path staging = Files.createDirectory(root.resolve(".project-delete-" + UUID.randomUUID()));
+            Path staged = staging.resolve(original.getFileName());
+            try {
+                Files.move(original, staged, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException error) {
+                try {
+                    Files.delete(staging);
+                } catch (IOException cleanupError) {
+                    error.addSuppressed(cleanupError);
+                }
+                throw error;
+            }
+            return new StagedDeletion(original, staging, staged);
+        } catch (IOException error) {
+            throw new UncheckedIOException("项目目录暂存失败: " + original, error);
+        }
+    }
+
+    public final class StagedDeletion {
+        private final Path original;
+        private final Path staging;
+        private final Path staged;
+
+        private StagedDeletion(Path original, Path staging, Path staged) {
+            this.original = original;
+            this.staging = staging;
+            this.staged = staged;
+        }
+
+        public void restore() throws IOException {
+            if (!checkedDirectory(staging, staged, PROJECT_DELETE_SYMLINK_ERROR)) {
+                throw new NoSuchFileException(staged.toString());
+            }
+            if (Files.exists(original, LinkOption.NOFOLLOW_LINKS)) {
+                throw new FileAlreadyExistsException(original.toString());
+            }
+            Files.move(staged, original, StandardCopyOption.ATOMIC_MOVE);
+            Files.deleteIfExists(staging);
+        }
+
+        public void finish() throws IOException {
+            if (checkedDirectory(staging, staging, PROJECT_DELETE_SYMLINK_ERROR)) {
+                try {
+                    deleteContainedEntry(staging, staged, PROJECT_DELETE_SYMLINK_ERROR);
+                } catch (DirectoryIteratorException error) {
+                    throw error.getCause();
+                }
+                Files.deleteIfExists(staging);
+            }
+        }
     }
 
     /** 解绑时回收所有工作树、准备记录与共享 Git 历史；不创建缺失目录。 */
@@ -250,7 +299,7 @@ public class ProjectDirectoryService {
                     throw new IOException("仓库清理目标不能是链接: " + entry);
                 }
             }
-            for (Path entry : entries) deleteRepositoryEntry(project, entry);
+            for (Path entry : entries) deleteContainedEntry(project, entry, REPO_CLEANUP_SYMLINK_ERROR);
         } catch (IOException e) {
             throw new UncheckedIOException("仓库目录清理失败", e);
         }
@@ -306,37 +355,69 @@ public class ProjectDirectoryService {
         return true;
     }
 
-    private void deleteRepositoryEntry(Path project, Path entry) throws IOException {
-        checkedDirectory(project, entry.getParent());
-        if (Files.isSymbolicLink(entry)) throw new IOException("仓库清理目标不能是链接: " + entry);
+    private void deleteContainedEntry(Path project, Path entry, String symlinkErrorPrefix) throws IOException {
+        checkedDirectory(project, entry.getParent(), symlinkErrorPrefix);
+        if (Files.isSymbolicLink(entry)) throw new IOException(symlinkErrorPrefix + entry);
+        if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(project)) {
             if (stream instanceof SecureDirectoryStream<Path> secure) {
                 // Linux 上以目录句柄逐级打开，防止校验后父目录被替换成链接。
-                deleteRelative(secure, project.relativize(entry));
+                try {
+                    deleteRelative(secure, project.relativize(entry));
+                } catch (NoSuchFileException missing) {
+                    // 未准备过的仓库没有本地文件。
+                }
             } else {
+                Path realProject = project.toRealPath();
                 Files.walkFileTree(entry, new SimpleFileVisitor<>() {
                     @Override
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) throws IOException {
-                        checkedDirectory(project, dir);
+                        checkedDirectory(project, dir.getParent(), symlinkErrorPrefix);
+                        // Windows junction（含悬空 junction）会被遍历器当成目录；只删除链接本身。
+                        if (!dir.equals(entry) && isNestedLink(dir, attributes, project, realProject)) {
+                            Files.delete(dir);
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                        checkedDirectory(project, dir, symlinkErrorPrefix);
                         return FileVisitResult.CONTINUE;
                     }
                     @Override
                     public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                        checkedDirectory(project, file.getParent());
+                        checkedDirectory(project, file.getParent(), symlinkErrorPrefix);
                         Files.delete(file);
                         return FileVisitResult.CONTINUE;
                     }
                     @Override
+                    public FileVisitResult visitFileFailed(Path file, IOException error) throws IOException {
+                        checkedDirectory(project, file.getParent(), symlinkErrorPrefix);
+                        // 悬空 Windows junction 在进入 preVisitDirectory 前就会打开目录流失败，直接删链接本身。
+                        if (!file.equals(entry)
+                            && error instanceof NoSuchFileException
+                            && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.delete(file);
+                            return FileVisitResult.CONTINUE;
+                        }
+                        throw error;
+                    }
+                    @Override
                     public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
                         if (error != null) throw error;
-                        checkedDirectory(project, dir);
+                        checkedDirectory(project, dir, symlinkErrorPrefix);
                         Files.delete(dir);
                         return FileVisitResult.CONTINUE;
                     }
                 });
             }
-        } catch (NoSuchFileException missing) {
-            // 未准备过的仓库没有本地文件。
+        }
+    }
+
+    private boolean isNestedLink(
+        Path dir, BasicFileAttributes attributes, Path project, Path realProject) throws IOException {
+        if (attributes.isSymbolicLink() || attributes.isOther()) return true;
+        try {
+            return !dir.toRealPath().equals(realProject.resolve(project.relativize(dir)));
+        } catch (NoSuchFileException dangling) {
+            return true;
         }
     }
 
@@ -357,23 +438,6 @@ public class ProjectDirectoryService {
             directory.deleteDirectory(name);
         } else {
             directory.deleteFile(name);
-        }
-    }
-
-    private void deleteTree(Path directory) {
-        try (Stream<Path> paths = Files.walk(directory)) {
-            paths.sorted(Comparator.reverseOrder())
-                .forEach(path -> {
-                    try {
-                        Files.delete(path);
-                    } catch (IOException e) {
-                        throw new UncheckedIOException(e);
-                    }
-                });
-        } catch (NoSuchFileException ignored) {
-            // 项目从未写过文件，目录不存在
-        } catch (IOException e) {
-            throw new IllegalStateException("项目目录删除失败: " + directory, e);
         }
     }
 

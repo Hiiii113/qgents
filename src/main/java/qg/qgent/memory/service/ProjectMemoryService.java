@@ -104,7 +104,7 @@ public class ProjectMemoryService {
      * 读取正文与最后修改时间；不做权限检查，只给已通过成员校验的调用方和后台发现任务使用。
      */
     ProjectMemoryResponse read(Long projectId) {
-        Path directory = directories.projectRoot(projectId);
+        Path directory = directories.projectRootPath(projectId);
         return new ProjectMemoryResponse(
             projectId.toString(), document.read(directory), document.updatedAt(directory));
     }

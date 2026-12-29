@@ -35,6 +35,28 @@ class SkillLifecycleMysqlIntegrationTest {
     @TempDir Path projectData;
 
     @Test
+    void importAlreadyReadingTheUploadCannotWriteAfterArchival() throws Exception {
+        try (var db = new IsolatedMysql()) {
+            var events = mock(EventService.class);
+            var service = service(db, events);
+            var upload = spy(file("Late"));
+            doAnswer(invocation -> {
+                try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+                    statement.executeUpdate("UPDATE projects SET status = 'ARCHIVED' WHERE id = 1");
+                }
+                return invocation.callRealMethod();
+            }).when(upload).getInputStream();
+
+            var result = service.create(1L, 1L, upload);
+
+            assertThat(result.failed()).singleElement().satisfies(
+                error -> assertThat(error.code()).isEqualTo("PROJECT_NOT_FOUND"));
+            assertThat(projectData.resolve("1")).doesNotExist();
+            verifyNoInteractions(events);
+        }
+    }
+
+    @Test
     void concurrentImportsOfSameNameCreateOneSkillOnDiskAndInTheIndex() throws Exception {
         try (var db = new IsolatedMysql(); var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             var events = mock(EventService.class);

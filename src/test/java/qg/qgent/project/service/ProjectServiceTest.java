@@ -44,7 +44,8 @@ class ProjectServiceTest {
                         mock(qg.qgent.project.storage.ProjectDirectoryService.class),
                         mock(qg.qgent.sandbox.execution.service.CommandExecutionService.class),
                         new qg.qgent.sandbox.config.SandboxProperties(),
-                        mock(qg.qgent.workspace.mapper.WorkspaceMapper.class)));
+                        mock(qg.qgent.workspace.mapper.WorkspaceMapper.class)),
+                    mock(ProjectDeletionService.class));
 
     @Test
     void projectListReturnsAvatarAndMemberCountWithoutExtraQueries() {

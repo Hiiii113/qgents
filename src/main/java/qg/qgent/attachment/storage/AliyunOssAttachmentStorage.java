@@ -6,6 +6,7 @@ import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import com.aliyun.oss.model.GetObjectRequest;
 import com.aliyun.oss.model.OSSObject;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import qg.qgent.attachment.config.AliyunOssProperties;
@@ -15,13 +16,16 @@ import java.io.InputStream;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.regex.Pattern;
 
 /**
  * 浏览器使用签名地址直传 OSS；后端读取对象元数据与内容。
  */
 @Component
+@Slf4j
 @ConditionalOnProperty(prefix = "aliyun.oss", name = "enabled", havingValue = "true")
 public class AliyunOssAttachmentStorage implements AttachmentStorageStrategy {
 
@@ -85,5 +89,21 @@ public class AliyunOssAttachmentStorage implements AttachmentStorageStrategy {
         GetObjectRequest request = new GetObjectRequest(properties.getBucketName(), objectKey);
         request.setRange(start, end);
         return oss.getObject(request).getObjectContent();
+    }
+
+    @Override
+    public void deleteProjectObjects(Long projectId, List<String> objectKeys) {
+        Pattern pattern = Pattern.compile("projects/" + projectId + "/attachments/[0-9]+");
+        for (String objectKey : objectKeys) {
+            if (objectKey == null || !pattern.matcher(objectKey).matches()) {
+                log.warn("Invalid OSS attachment key {} for project {}", objectKey, projectId);
+                continue;
+            }
+            try {
+                oss.deleteObject(properties.getBucketName(), objectKey);
+            } catch (RuntimeException error) {
+                log.warn("Unable to delete OSS attachment {}", objectKey, error);
+            }
+        }
     }
 }

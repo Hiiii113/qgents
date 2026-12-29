@@ -5,6 +5,7 @@ import qg.qgent.attachment.dto.UploadCredential;
 import qg.qgent.common.web.ApiException;
 
 import java.io.InputStream;
+import java.util.List;
 import java.util.OptionalLong;
 
 /**
@@ -37,4 +38,7 @@ public interface AttachmentStorageStrategy {
      * 打开闭区间 [start, end] 的内容流，调用方负责关闭。
      */
     InputStream loadRange(String objectKey, long start, long end);
+
+    /** 项目删除提交后尽力回收对象；单个对象失败时继续清理。 */
+    void deleteProjectObjects(Long projectId, List<String> objectKeys);
 }

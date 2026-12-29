@@ -15,6 +15,7 @@ import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.service.ProjectService;
+import qg.qgent.project.service.ProjectDeletionService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.realtime.service.RealtimeHub;
 import qg.qgent.support.HttpFlowFixture;
@@ -62,7 +63,8 @@ class AvatarLifecycleFlowTest {
             web.bean(ProjectService.class, () -> new ProjectService(projectRows, members, users,
                 new ProjectAccessService(projectRows, members), web::publishEvent,
                 new NotificationService(session.getMapper(NotificationMapper.class), events), events, storage,
-                new AgentService(session.getMapper(AgentMapper.class)), mock(qg.qgent.sandbox.service.SandboxSessionManager.class)));
+                new AgentService(session.getMapper(AgentMapper.class)),
+                mock(qg.qgent.sandbox.service.SandboxSessionManager.class), mock(ProjectDeletionService.class)));
             web.start();
             var avatars = web.get(AvatarService.class);
             var projects = web.get(ProjectService.class);

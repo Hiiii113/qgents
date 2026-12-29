@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.project.mapper.ProjectDeletionMapper">
+    <sql id="projectTopics">
+        SELECT id FROM topics WHERE project_id = #{projectId}
+    </sql>
+
+    <delete id="deleteNotifications">
+        DELETE FROM notifications
+        WHERE project_id = #{projectId} OR topic_id IN (<include refid="projectTopics"/>)
+    </delete>
+
+    <delete id="deleteReadStates">
+        DELETE FROM topic_read_state WHERE topic_id IN (<include refid="projectTopics"/>)
+    </delete>
+
+    <delete id="deleteTopicPreferences">
+        DELETE FROM user_topic_preference WHERE topic_id IN (<include refid="projectTopics"/>)
+    </delete>
+
+    <update id="clearMessageReplies">
+        UPDATE messages SET reply_to_message_id = NULL
+        WHERE reply_to_message_id IS NOT NULL AND topic_id IN (<include refid="projectTopics"/>)
+    </update>
+
+    <delete id="deleteMessages">
+        DELETE FROM messages WHERE topic_id IN (<include refid="projectTopics"/>)
+    </delete>
+</mapper>

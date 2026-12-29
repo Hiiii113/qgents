@@ -17,10 +17,12 @@ import qg.qgent.skill.mapper.SkillMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 @Service
@@ -111,19 +113,30 @@ public class SkillService {
 
     private SkillEntity createOne(Long actor, Long projectId, SkillImportArchive.SkillPackage candidate,
                                   SkillDocument document) throws IOException {
-        if (skillMapper.nameExists(projectId, document.name())) {
-            throw nameConflict();
-        }
-        var directory = storage.create(projectId, document.name(), candidate.files(),
-            name -> skillMapper.directoryExists(projectId, name));
-        SkillEntity skill = newSkill(actor, projectId, directory.getFileName().toString(), document);
+        var createdDirectory = new AtomicReference<Path>();
         try {
             return transactions.execute(status -> {
+                access.requireActiveProjectForUpdate(projectId);
+                if (skillMapper.nameExists(projectId, document.name())) {
+                    throw nameConflict();
+                }
+                Path directory;
+                try {
+                    directory = storage.create(projectId, document.name(), candidate.files(),
+                        name -> skillMapper.directoryExists(projectId, name));
+                } catch (IOException error) {
+                    throw new UncheckedIOException(error);
+                }
+                createdDirectory.set(directory);
+                SkillEntity skill = newSkill(actor, projectId, directory.getFileName().toString(), document);
                 skillMapper.insert(skill);
                 return skillMapper.selectById(skill.getId());
             });
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
         } catch (RuntimeException error) {
-            SkillStorage.cleanUpAfterFailure(directory, error);
+            Path directory = createdDirectory.get();
+            if (directory != null) SkillStorage.cleanUpAfterFailure(directory, error);
             if (error instanceof DuplicateKeyException && skillMapper.nameExists(projectId, document.name())) {
                 throw nameConflict();
             }

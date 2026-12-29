@@ -13,6 +13,7 @@ import com.aliyun.oss.model.ObjectMetadata;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import qg.qgent.attachment.config.AliyunOssProperties;
@@ -63,6 +64,19 @@ class AliyunOssAttachmentStorageTest {
         OSSException denied = new OSSException("denied", "AccessDenied", "", "", "", "", "");
         when(oss.getObjectMetadata(anyString(), eq("denied"))).thenThrow(denied);
         assertThatThrownBy(() -> storage.objectSize("denied")).isSameAs(denied);
+    }
+
+    @Test
+    void deletesProjectObjectsAndContinuesAfterAnOssFailure() {
+        properties.setBucketName("bucket");
+        doThrow(new OSSException("denied")).when(oss).deleteObject("bucket", "projects/1/attachments/5");
+
+        storage.deleteProjectObjects(1L, List.of(
+            "projects/1/attachments/5", "projects/2/attachments/6", "projects/1/attachments/7"));
+
+        verify(oss).deleteObject("bucket", "projects/1/attachments/5");
+        verify(oss).deleteObject("bucket", "projects/1/attachments/7");
+        verifyNoMoreInteractions(oss);
     }
 
     @Test

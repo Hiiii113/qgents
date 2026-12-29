@@ -36,6 +36,8 @@ public interface ProjectMemberMapper {
     int deleteByProjectAndUser(
         @Param("projectId") Long projectId, @Param("userId") Long userId);
 
+    int deleteByProject(@Param("projectId") Long projectId);
+
     /**
      * 查询项目成员列表（含昵称、头像、邮箱），按加入时间排序（默认Topic成员来自项目成员）。
      */

@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import qg.qgent.attachment.dto.UploadCredential;
@@ -68,6 +71,42 @@ class LocalAttachmentStorageTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> storage.loadContent("../../etc/passwd", null, null))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void deletesKnownFilesAndPrunesOnlyEmptyProjectDirectories() throws IOException {
+        Path project = Files.createDirectories(root.resolve("projects/1/attachments"));
+        Path file = Files.writeString(project.resolve("5"), "delete me");
+        Path untracked = Files.writeString(project.resolve("6"), "keep me");
+        Path sibling = Files.createDirectories(root.resolve("projects/2/attachments"));
+        Path siblingFile = Files.writeString(sibling.resolve("7"), "sibling");
+
+        storage().deleteProjectObjects(1L, List.of(
+            "projects/2/attachments/7", "projects/1/attachments/../7",
+            "projects/1/attachments/5", "projects/1/attachments/99"));
+
+        assertThat(file).doesNotExist();
+        assertThat(untracked).hasContent("keep me");
+        assertThat(siblingFile).hasContent("sibling");
+        storage().deleteProjectObjects(1L, List.of("projects/1/attachments/6"));
+        assertThat(project.getParent()).doesNotExist();
+        assertThat(siblingFile).hasContent("sibling");
+    }
+
+    @Test
+    void doesNotDeleteThroughLinkedAttachmentDirectory() throws IOException {
+        Path project = Files.createDirectories(root.resolve("projects/1"));
+        Path sibling = Files.createDirectories(root.resolve("projects/2/attachments"));
+        Path siblingFile = Files.writeString(sibling.resolve("7"), "sibling");
+        try {
+            Files.createSymbolicLink(project.resolve("attachments"), sibling);
+        } catch (UnsupportedOperationException | IOException | SecurityException error) {
+            Assumptions.assumeTrue(false, "Symbolic links unavailable: " + error.getMessage());
+        }
+
+        storage().deleteProjectObjects(1L, List.of("projects/1/attachments/7"));
+
+        assertThat(siblingFile).hasContent("sibling");
     }
 
     @Test

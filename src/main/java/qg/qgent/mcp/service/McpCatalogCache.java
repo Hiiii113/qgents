@@ -116,7 +116,7 @@ public class McpCatalogCache {
         }
     }
 
-    void invalidate(long serverId) {
+    public void invalidate(long serverId) {
         synchronized (lockFor(serverId)) {
             generations.put(serverId, nextGeneration.incrementAndGet());
             entries.asMap().keySet().removeIf(key -> key.serverId() == serverId);

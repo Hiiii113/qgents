@@ -46,6 +46,10 @@
         WHERE project_id = #{projectId} AND user_id = #{userId}
     </delete>
 
+    <delete id="deleteByProject">
+        DELETE FROM project_members WHERE project_id = #{projectId}
+    </delete>
+
     <select id="selectMembers" resultType="qg.qgent.chat.mapper.view.TopicMemberRow">
         SELECT u.id AS user_id, u.display_name, u.avatar_url, u.email
         FROM project_members pm

@@ -62,6 +62,13 @@ public class ProjectAccessService {
         return project;
     }
 
+    public void requireActiveProjectForUpdate(Long projectId) {
+        ProjectEntity project = projectMapper.selectByIdForUpdate(projectId);
+        if (project == null || !"ACTIVE".equals(project.getStatus())) {
+            throw notFound();
+        }
+    }
+
     private ApiException notFound() {
         return new ApiException(HttpStatus.NOT_FOUND, "PROJECT_NOT_FOUND", "项目不存在或不可见");
     }
