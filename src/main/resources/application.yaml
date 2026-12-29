@@ -6,6 +6,10 @@ spring:
     import: optional:file:.env[.properties]
   application:
     name: Qgents
+  servlet:
+    multipart:
+      max-file-size: 6MB
+      max-request-size: 7MB
   # 定时任务专用调度池：与 Agent、记忆执行器分开，慢任务不会占满所有调度线程。
   task:
     scheduling:
@@ -125,6 +129,14 @@ app:
   project:
     root: ${PROJECT_DATA_ROOT:./data/projects}
     docker-host-root: ${PROJECT_DATA_DOCKER_HOST_ROOT:${PROJECT_DATA_ROOT:./data/projects}}
+  # Skill 上传导入限制（字节/数量）；SKILL.md 仍受 256 KiB 独立文档上限约束。
+  skill:
+    import:
+      max-zip-bytes: ${APP_SKILL_IMPORT_MAX_ZIP_BYTES:6291456}
+      max-expanded-bytes: ${APP_SKILL_IMPORT_MAX_EXPANDED_BYTES:5242880}
+      max-file-bytes: ${APP_SKILL_IMPORT_MAX_FILE_BYTES:1048576}
+      max-files: ${APP_SKILL_IMPORT_MAX_FILES:100}
+      max-entries: ${APP_SKILL_IMPORT_MAX_ENTRIES:500}
   # 邮件中的页面入口；web/mobile 地址还用于 GitHub App 授权后的跳转。
   frontend-url: ${FRONTEND_URL:http://localhost:5173}
   frontend-url-web: ${FRONTEND_URL_WEB:${FRONTEND_URL:http://localhost:5173}}

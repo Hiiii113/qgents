@@ -29,8 +29,7 @@ public class SkillEntity {
 
     private String description;
 
-    // 可复用操作规范正文（MEDIUMTEXT）。
-    private String content;
+    private String directoryName;
 
     // 状态枚举：ACTIVE / DISABLED。
     private String status;

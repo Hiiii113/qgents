@@ -116,6 +116,7 @@ import qg.qgent.sandbox.service.SandboxFiles;
 import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.service.SkillService;
+import qg.qgent.skill.service.ProjectSkillLock;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
@@ -323,6 +324,9 @@ class AgentToolLogMysqlIntegrationTest {
                 new SandboxSessionManager(sandboxes, directories, commandExecutions, sandboxProps, workspaceMapper);
         SandboxCommands sandboxCommands = new SandboxCommands(sessions, commandExecutions);
         RepositoryFileResolver fileResolver = new RepositoryFileResolver();
+        ProjectAccessService access = mock(ProjectAccessService.class);
+        when(access.isProjectAdmin(projectId, actorId)).thenReturn(true);
+
         SandboxFiles sandboxFiles =
                 new SandboxFiles(
                         paths,
@@ -330,7 +334,10 @@ class AgentToolLogMysqlIntegrationTest {
                         new FileReadTool(fileResolver),
                         new FileWriteTool(fileResolver),
                         new FileEditTool(fileResolver),
-                        new FileSearchTool(fileResolver));
+                        new FileSearchTool(fileResolver),
+                        directories,
+                        new ProjectSkillLock(),
+                        access);
 
         WorkspaceService workspaces = mock(WorkspaceService.class);
         when(workspaces.findByTopic(projectId, topicId)).thenReturn(java.util.Optional.of(ws));
@@ -344,9 +351,6 @@ class AgentToolLogMysqlIntegrationTest {
         agent.setName("研发 Agent");
         agent.setStatus(AgentEntity.STATUS_ACTIVE);
         when(agents.requireActiveProjectAgent(projectId, agentId)).thenReturn(agent);
-
-        ProjectAccessService access = mock(ProjectAccessService.class);
-        when(access.isProjectAdmin(projectId, actorId)).thenReturn(true);
 
         ChatHistoryService history = mock(ChatHistoryService.class);
         when(history.recentMessages(actorId, projectId, topicId, 30)).thenReturn(List.of());

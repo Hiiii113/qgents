@@ -32,6 +32,7 @@ import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.sandbox.tool.CodingTools;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.skill.tool.ActivateSkillTool;
+import qg.qgent.skill.tool.SaveSkillTool;
 import qg.qgent.workspace.service.WorkSession;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
 import qg.qgent.workspace.service.WorkspaceService;
@@ -159,7 +160,7 @@ final class ConversationToolFactory {
                     repositories,
                     workspaceCommands,
                     session);
-            CodingTools codingTools = new CodingTools(session, files);
+            CodingTools codingTools = new CodingTools(work.actorId, work.projectId, session, files);
             ToolRegistry registry = new ToolRegistry(json);
             if (canDelegate) {
                 registry.register(
@@ -167,6 +168,7 @@ final class ConversationToolFactory {
             }
             registry.register(
                 skillTool,
+                new SaveSkillTool(skills, work.actorId, work.projectId),
                 historyTool,
                 attachmentTools,
                 memory,

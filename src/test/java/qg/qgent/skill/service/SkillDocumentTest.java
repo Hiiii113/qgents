@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
-import org.springframework.mock.web.MockMultipartFile;
 import qg.qgent.common.web.ApiException;
 
 class SkillDocumentTest {
@@ -19,7 +18,7 @@ class SkillDocumentTest {
         String content =
                 "﻿---\r\nname: 示例\r\ndescription: |\r\n  first\r\n  second\r\n---\r\n# 正文\r\n";
         SkillDocument document =
-                SkillDocument.fromFile(file("SKILL.md", content.getBytes(StandardCharsets.UTF_8)));
+                SkillDocument.fromBytes(content.getBytes(StandardCharsets.UTF_8));
         assertThat(document.name()).isEqualTo("示例");
         assertThat(document.description()).isEqualTo("first\nsecond\n");
         assertThat(document.content()).isEqualTo(content);
@@ -39,19 +38,21 @@ class SkillDocumentTest {
                         "---\nname: " + "n".repeat(256) + "\ndescription: y\n---\nbody",
                         "---\nname: x\ndescription: " + "d".repeat(1025) + "\n---\nbody",
                         "---\nname: x\ndescription: y\nextra: !!java.net.URL ['https://example.com']\n---\nbody",
-                        "---\nname: x\ndescription: y\n---\n\uD800")
-                .forEach(content -> assertInvalid(() -> SkillDocument.parse(content)));
+                        "---\nname: x\ndescription: y\n---\n\uD800",
+                        "---\nname: x\ndescription: y\n---\nbody\u0000",
+                        "---\nname: x\ndescription: y\n---\nbody\u001B[31mred")
+                .forEach(content -> {
+                    assertInvalid(() -> SkillDocument.parse(content));
+                    if (!content.contains("\uD800")) {
+                        assertInvalid(() -> SkillDocument.fromBytes(content.getBytes(StandardCharsets.UTF_8)));
+                    }
+                });
     }
 
     @Test
-    void validatesFilenameAndStrictUtf8() {
-        assertInvalid(() ->
-                SkillDocument.fromFile(file("skill.md", VALID.getBytes(StandardCharsets.UTF_8))));
-        assertInvalid(() ->
-                SkillDocument.fromFile(
-                        file("path/SKILL.md", VALID.getBytes(StandardCharsets.UTF_8))));
+    void validatesStrictUtf8() {
         assertInvalid(
-                () -> SkillDocument.fromFile(file("SKILL.md", new byte[] {(byte) 0xc3, 0x28})));
+                () -> SkillDocument.fromBytes(new byte[] {(byte) 0xc3, 0x28}));
     }
 
     @Test
@@ -59,19 +60,13 @@ class SkillDocumentTest {
         String exact = VALID + "a".repeat(LIMIT - VALID.length());
         assertThat(SkillDocument.parse(exact).content()).isEqualTo(exact);
         assertThat(
-                        SkillDocument.fromFile(
-                                        file("SKILL.md", exact.getBytes(StandardCharsets.UTF_8)))
+                        SkillDocument.fromBytes(exact.getBytes(StandardCharsets.UTF_8))
                                 .content())
                 .isEqualTo(exact);
         assertInvalid(() -> SkillDocument.parse(exact + "a"));
         assertInvalid(() ->
-                SkillDocument.fromFile(
-                        file("SKILL.md", (exact + "a").getBytes(StandardCharsets.UTF_8))));
+                        SkillDocument.fromBytes((exact + "a").getBytes(StandardCharsets.UTF_8)));
         assertInvalid(() -> SkillDocument.parse(VALID + "中".repeat(LIMIT / 3)));
-    }
-
-    private static MockMultipartFile file(String filename, byte[] bytes) {
-        return new MockMultipartFile("file", filename, "text/markdown", bytes);
     }
 
     private static void assertInvalid(Runnable action) {

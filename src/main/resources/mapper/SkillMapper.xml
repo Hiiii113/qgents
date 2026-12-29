@@ -6,17 +6,6 @@
         WHERE id = #{skill.id} AND status = #{skill.status} AND updated_at = #{skill.updatedAt}
     </sql>
 
-    <update id="updateContent">
-        UPDATE skills
-        <set>
-            <if test="document != null">
-                name = #{document.name}, description = #{document.description}, content = #{document.content},
-            </if>
-            updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
-        </set>
-        <include refid="unchangedSkill"/>
-    </update>
-
     <update id="transition">
         UPDATE skills
         SET status = #{target},
@@ -24,11 +13,24 @@
         <include refid="unchangedSkill"/>
     </update>
 
+    <update id="refreshMetadata">
+        UPDATE skills
+        SET name = #{name}, description = #{description},
+            updated_at = GREATEST(UTC_TIMESTAMP(6), TIMESTAMPADD(MICROSECOND, 1, updated_at))
+        <include refid="unchangedSkill"/>
+    </update>
+
     <select id="listSkills" resultType="qg.qgent.skill.entity.SkillEntity">
         SELECT * FROM skills WHERE project_id = #{projectId}
-        <if test="!admin">AND status = 'ACTIVE'</if>
         <if test="status != null">AND status = #{status}</if>
-        ORDER BY updated_at DESC
+        ORDER BY updated_at DESC, id DESC
+    </select>
+
+    <select id="matchesImportedName" resultType="boolean">
+        SELECT CONVERT(#{name} USING utf8mb4) COLLATE utf8mb4_0900_ai_ci IN
+        <foreach collection="priorNames" item="prior" open="(" separator="," close=")">
+            #{prior}
+        </foreach>
     </select>
 
     <select id="listActiveCatalog" resultType="qg.qgent.skill.dto.ContextSkill">

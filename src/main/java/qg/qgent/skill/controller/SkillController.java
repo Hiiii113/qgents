@@ -1,6 +1,5 @@
 package qg.qgent.skill.controller;
 
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -8,18 +7,20 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import qg.qgent.common.web.ApiResponse;
-import qg.qgent.skill.dto.SkillUpdateRequest;
+import qg.qgent.skill.dto.SkillDetailResponse;
+import qg.qgent.skill.dto.SkillFileContentResponse;
+import qg.qgent.skill.dto.SkillImportResultResponse;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.skill.dto.SkillResponse;
-import qg.qgent.skill.service.SkillDocument;
+import qg.qgent.skill.dto.SkillImportPreviewResponse;
 
 import java.util.List;
 
 /**
- * 项目 Skill 的查询、创建、编辑、停用与启用接口。
+ * 项目 Skill 的查看、导入、启停与删除接口。
  */
 @RestController
-@RequestMapping("/api/v1")
+@RequestMapping("/api/v1/projects/{projectId}/skills")
 @RequiredArgsConstructor
 public class SkillController {
 
@@ -28,7 +29,7 @@ public class SkillController {
     /**
      * 查询 Skill（支持状态过滤）。
      */
-    @GetMapping("/projects/{projectId}/skills")
+    @GetMapping
     public ApiResponse<List<SkillResponse>> list(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
@@ -37,9 +38,9 @@ public class SkillController {
     }
 
     @PostMapping(
-        value = "/projects/{projectId}/skills/preview",
+        value = "/preview",
         consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<SkillDocument> preview(
+    public ApiResponse<SkillImportPreviewResponse> preview(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @RequestParam("file") MultipartFile file) {
@@ -49,11 +50,9 @@ public class SkillController {
     /**
      * 上传并启用 Skill。
      */
-    @PostMapping(
-        value = "/projects/{projectId}/skills",
-        consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<SkillResponse> create(
+    public ApiResponse<SkillImportResultResponse> create(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @RequestParam("file") MultipartFile file) {
@@ -63,27 +62,33 @@ public class SkillController {
     /**
      * 获取 Skill 详情。
      */
-    @GetMapping("/projects/{projectId}/skills/{skillId}")
-    public ApiResponse<SkillResponse> get(
+    @GetMapping("/{skillId}")
+    public ApiResponse<SkillDetailResponse> get(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long skillId) {
         return ApiResponse.ok(skillService.get(userId, projectId, skillId));
     }
 
-    /**
-     * 编辑 Skill 内容。
-     */
-    @PatchMapping("/projects/{projectId}/skills/{skillId}")
-    public ApiResponse<SkillResponse> update(
+    @GetMapping("/{skillId}/file")
+    public ApiResponse<SkillFileContentResponse> readFile(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
         @PathVariable Long skillId,
-        @Valid @RequestBody SkillUpdateRequest body) {
-        return ApiResponse.ok(skillService.update(userId, projectId, skillId, body));
+        @RequestParam("path") String path) {
+        return ApiResponse.ok(skillService.readFile(userId, projectId, skillId, path));
     }
 
-    @PostMapping("/projects/{projectId}/skills/{skillId}/disable")
+    @DeleteMapping("/{skillId}")
+    public ApiResponse<Void> delete(
+        @AuthenticationPrincipal Long userId,
+        @PathVariable Long projectId,
+        @PathVariable Long skillId) {
+        skillService.delete(userId, projectId, skillId);
+        return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/{skillId}/disable")
     public ApiResponse<SkillResponse> disable(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,
@@ -91,7 +96,7 @@ public class SkillController {
         return ApiResponse.ok(skillService.disable(userId, projectId, skillId));
     }
 
-    @PostMapping("/projects/{projectId}/skills/{skillId}/enable")
+    @PostMapping("/{skillId}/enable")
     public ApiResponse<SkillResponse> enable(
         @AuthenticationPrincipal Long userId,
         @PathVariable Long projectId,

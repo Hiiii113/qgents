@@ -86,6 +86,11 @@
             <groupId>org.yaml</groupId>
             <artifactId>snakeyaml</artifactId>
         </dependency>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.28.0</version>
+        </dependency>
         <!-- 模型接入：官方 OpenAI Java SDK 直连兼容接口，Agent loop 由项目自行控制。 -->
         <dependency>
             <groupId>com.openai</groupId>

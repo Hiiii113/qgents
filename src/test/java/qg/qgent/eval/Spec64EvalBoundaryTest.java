@@ -71,6 +71,7 @@ import qg.qgent.memory.service.AgentMemoryService;
 import qg.qgent.memory.service.ProjectMemoryService;
 import qg.qgent.memory.service.TopicMemoryService;
 import qg.qgent.project.service.ProjectAccessService;
+import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.sandbox.config.SandboxProperties;
 import qg.qgent.sandbox.execution.handler.CommandRunTool;
 import qg.qgent.sandbox.execution.handler.FileEditTool;
@@ -91,10 +92,10 @@ import qg.qgent.sandbox.service.SandboxService;
 import qg.qgent.sandbox.service.SandboxSession;
 import qg.qgent.sandbox.service.SandboxSessionManager;
 import qg.qgent.skill.dto.ContextSkill;
-import qg.qgent.skill.entity.SkillEntity;
 import qg.qgent.skill.service.SkillService;
 import qg.qgent.support.TestIds;
 import qg.qgent.support.TestPlans;
+import qg.qgent.skill.service.ProjectSkillLock;
 import qg.qgent.workspace.entity.WorkspaceEntity;
 import qg.qgent.workspace.mapper.WorkspaceMapper;
 import qg.qgent.workspace.service.WorkspaceRepositoryService;
@@ -519,19 +520,14 @@ class Spec64EvalBoundaryTest {
 
     @Test
     void skillRereadAllowsMoreThanFiveSkillsAndReturnsUpdatedBodyAfterFolding() throws Exception {
-        Map<Long, SkillEntity> skillStore = new ConcurrentHashMap<>();
+        Map<Long, String> skillStore = new ConcurrentHashMap<>();
         List<ContextSkill> catalog = new ArrayList<>();
         for (long i = 1; i <= 6; i++) {
-            SkillEntity entity = new SkillEntity();
-            entity.setId(i);
-            entity.setName("release-skill-" + i);
-            entity.setDescription("Release gate " + i);
-            entity.setContent(
+            skillStore.put(i,
                 i == 1
                     ? "SKILL-1-V1 " + "detail ".repeat(180)
                     : "RULE-" + i + "-OK " + "pad ".repeat(140));
-            skillStore.put(i, entity);
-            catalog.add(new ContextSkill(i, entity.getName(), entity.getDescription()));
+            catalog.add(new ContextSkill(i, "release-skill-" + i, "Release gate " + i));
         }
 
         // 小窗口 5000 Token 以便在第 7 轮前自然触发 >=80% 工具输出折叠，随后更新 skill 1 并重读
@@ -548,7 +544,7 @@ class Spec64EvalBoundaryTest {
             }
             if (r == 6) {
                 // 模拟外部修改 Skill 1 正文，再在历史出现折叠后重读 Skill 1
-                skillStore.get(1L).setContent("SKILL-1-V2-UPDATED-BODY");
+                skillStore.put(1L, "SKILL-1-V2-UPDATED-BODY");
                 return toolReplyWithUsage(
                     new ModelClient.Usage(4_200L, 30L, 800L, 0L),
                     new ModelMessage.ToolCall("s-extra", "activate_skill", "{\"skillId\":\"2\"}"));
@@ -565,14 +561,17 @@ class Spec64EvalBoundaryTest {
                     new ModelClient.Usage(3_000L, 30L, 1_000L, 0L),
                     new ModelMessage.ToolCall("s-reread", "activate_skill", "{\"skillId\":\"1\"}"));
             }
-            assertThat(lastToolResponse(req)).isEqualTo("SKILL-1-V2-UPDATED-BODY");
+            assertThat(lastToolResponse(req)).endsWith("\nSKILL.md:\nSKILL-1-V2-UPDATED-BODY");
             return textReply("6 个 Skill 全部读取成功，重读 Skill 1 得到 SKILL-1-V2-UPDATED-BODY。", new ModelClient.Usage(3_100L, 60L, 2_000L, 0L));
         });
 
         HarnessEnv env = new HarnessEnv(model, null, null, null);
         when(env.skills.publishedCatalog(env.actorId, env.projectId)).thenReturn(catalog);
         when(env.skills.activateSkill(anyLong(), anyLong(), anyLong()))
-            .thenAnswer(inv -> skillStore.get(inv.getArgument(2, Long.class)));
+            .thenAnswer(inv -> {
+                Long id = inv.getArgument(2);
+                return new SkillService.ActivatedSkill("skill-" + id, skillStore.get(id), List.of());
+            });
 
         AgentChatService.Outcome outcome =
             env.service.runTask(env.evalTask(false), "读取全部 6 个项目 Skill，并在更新后重读 Skill 1。");
@@ -854,7 +853,10 @@ class Spec64EvalBoundaryTest {
                     new FileReadTool(fileResolver),
                     new FileWriteTool(fileResolver),
                     new FileEditTool(fileResolver),
-                    new FileSearchTool(fileResolver));
+                    new FileSearchTool(fileResolver),
+                    mock(ProjectDirectoryService.class),
+                    new ProjectSkillLock(),
+                    mock(ProjectAccessService.class));
 
             SandboxCommands sandboxCommands;
             if (commandExecutor != null) {

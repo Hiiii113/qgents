@@ -153,7 +153,11 @@ class BriefingServiceTest {
         when(skills.publishedCatalog(actor, projectId)).thenReturn(List.of());
         String withoutSkills =
                 service.systemPrompt(agent, actor, projectId, Scope.ROOT, false, false);
-        assertThat(withoutSkills).doesNotContain("<skills>");
+        assertThat(withoutSkills).doesNotContain("<skills>").contains("/qgents/skills/", "save_skill");
+        assertThat(service.systemPrompt(agent, actor, projectId, Scope.ROOT, true, false))
+                .contains("/qgents/skills/", "save_skill");
+        assertThat(service.systemPrompt(agent, actor, projectId, Scope.CHILD, false, false))
+                .contains("/qgents/skills/", "save_skill");
     }
 
     @Test

@@ -77,7 +77,9 @@ public class DockerContainerRuntime implements ContainerRuntime {
             throw new SandboxException(CONFLICT, "SANDBOX_ID_CONFLICT", "沙箱编号已经存在");
         }
 
-        Path workspace = paths.resolveLocal(allocation.getWorkspaceStorageKey());
+        String storageKey = allocation.getWorkspaceStorageKey();
+        projects.skillsRoot(WorkspacePathResolver.projectId(storageKey));
+        Path workspace = paths.resolveLocal(storageKey);
         Path projectRoot = workspace.getParent().getParent();
         Path cacheRoot = projects.cacheRoot(projectRoot);
         writeGitIdentity(cacheRoot);

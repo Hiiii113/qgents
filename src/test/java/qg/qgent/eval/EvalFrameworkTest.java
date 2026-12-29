@@ -1238,11 +1238,38 @@ class EvalFrameworkTest {
         assertThat(normalAnswer.errored()).isZero();
     }
 
+    @Test
+    void seedsEvalSkillsOnDiskAndRegistersTheirDirectoryNames(@TempDir Path outputRoot) throws Exception {
+        var skillMapper = mock(qg.qgent.skill.mapper.SkillMapper.class);
+        runSingleEvalAttempt(outputRoot, qg.qgent.harness.entity.RunStatus.SUCCEEDED,
+            null, "Completed", "memory-skill-reread", skillMapper);
+
+        var skills = org.mockito.ArgumentCaptor.forClass(qg.qgent.skill.entity.SkillEntity.class);
+        org.mockito.Mockito.verify(skillMapper, org.mockito.Mockito.times(6)).insert(skills.capture());
+        assertThat(skills.getAllValues()).extracting(qg.qgent.skill.entity.SkillEntity::getDirectoryName)
+            .containsExactly("release-alpha", "release-beta", "release-gamma",
+                "release-delta", "release-epsilon", "release-zeta");
+        assertThat(Files.readString(outputRoot.resolve("projects/300/skills/release-alpha/SKILL.md")))
+            .isEqualTo("Alpha gate code: RULE-ALPHA-101. Verify artifact checksum.");
+    }
+
     private EvalReport.SuiteReport runSingleEvalAttempt(
         Path outputRoot,
         qg.qgent.harness.entity.RunStatus runStatus,
         qg.qgent.harness.entity.FailureCode failureCode,
         String finalText)
+        throws Exception {
+        return runSingleEvalAttempt(outputRoot, runStatus, failureCode, finalText,
+            "memory-recall-recent", mock(qg.qgent.skill.mapper.SkillMapper.class));
+    }
+
+    private EvalReport.SuiteReport runSingleEvalAttempt(
+        Path outputRoot,
+        qg.qgent.harness.entity.RunStatus runStatus,
+        qg.qgent.harness.entity.FailureCode failureCode,
+        String finalText,
+        String caseId,
+        qg.qgent.skill.mapper.SkillMapper skillMapper)
         throws Exception {
         var userMapper = mock(qg.qgent.user.mapper.UserMapper.class);
         java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong(100L);
@@ -1305,12 +1332,13 @@ class EvalFrameworkTest {
                 topicService,
                 agentService,
                 mock(qg.qgent.chat.mapper.MessageMapper.class),
-                mock(qg.qgent.skill.mapper.SkillMapper.class),
+                skillMapper,
                 projectMemory,
                 topicMemory,
                 agentMemory,
                 mock(qg.qgent.workspace.service.WorkspaceService.class),
-                mock(qg.qgent.project.storage.ProjectDirectoryService.class),
+                new qg.qgent.project.storage.ProjectDirectoryService(outputRoot.resolve("projects").toString(),
+                    outputRoot.resolve("projects").toString()),
                 agentChatService,
                 mock(qg.qgent.harness.service.AgentRunService.class),
                 agentRunMapper,
@@ -1324,7 +1352,7 @@ class EvalFrameworkTest {
                 EVALS_DIR,
                 outputRoot,
                 "memory",
-                "memory-recall-recent",
+                caseId,
                 1,
                 30,
                 "deepseek-chat",

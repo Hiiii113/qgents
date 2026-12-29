@@ -97,6 +97,7 @@ final class SystemPrompt {
 
     private String buildWorkspace() {
         return "- Plain Q&A, chat search, skills, memory, and remote queries do not require a sandbox.\n"
+            + "- Use file tools on /qgents/skills/ without a workspace. Call save_skill after editing to register or refresh a skill for future runs. The sandbox mounts the same path for running skill scripts.\n"
             + "- Use the current conversation's workspace when code work is needed; it is created on demand. Create a new isolated workspace only when explicitly requested, or switch to another existing project workspace when asked. Prepare imported project repositories on demand.\n"
             + "- Reused workspaces keep their existing worktree HEAD, which may lag the remote default branch. When verifying PRs, issues, or repository state against current remote code, fetch early with github_git and inspect the fetched refs.\n"
             + "- Only commit, push, or create a PR when explicitly requested by the user.";

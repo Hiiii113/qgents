@@ -8,12 +8,15 @@ import qg.qgent.sandbox.execution.handler.FileEditTool;
 import qg.qgent.sandbox.execution.handler.FileReadTool;
 import qg.qgent.sandbox.execution.handler.FileSearchTool;
 import qg.qgent.sandbox.service.SandboxFiles;
+import qg.qgent.skill.service.SkillDirectoryNames;
 import qg.qgent.workspace.service.WorkSession;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+
+import static qg.qgent.project.storage.ProjectDirectoryService.CONTAINER_SKILLS_ROOT;
 
 /**
  * 面向模型的文件工具：直接返回原文和简洁英文结果，不维护文件版本缓存。
@@ -26,11 +29,16 @@ public class CodingTools {
     private static final String WORKSPACE_NOT_READY = "WORKSPACE_NOT_READY";
     private static final String WORKSPACE_NOT_CREATED =
         "Workspace has not been created yet; call prepare_workspace first";
+    private static final String FILE_PATH = "Workspace-relative file path or /qgents/skills/...";
 
+    private final Long actorId;
+    private final Long projectId;
     private final WorkSession session;
     private final SandboxFiles files;
 
-    public CodingTools(WorkSession session, SandboxFiles files) {
+    public CodingTools(Long actorId, Long projectId, WorkSession session, SandboxFiles files) {
+        this.actorId = actorId;
+        this.projectId = projectId;
         this.session = session;
         this.files = files;
     }
@@ -39,13 +47,13 @@ public class CodingTools {
     @Tool(
         name = "read_file",
         description =
-            "Read raw UTF-8 text from a workspace file without line numbers. "
+            "Read raw UTF-8 text from a workspace or skill file without line numbers. "
                 + "Returns at most 2000 lines or 50 KiB per call, whichever comes first. "
                 + "Use startLine and lineCount to select a range, and follow the continuation hint "
                 + "(startLine, plus byteOffset for ultra-long lines) to read further. "
-                + "Call prepare_workspace first to create the workspace and prepare a repository.")
+                + "For workspace files, call prepare_workspace first.")
     public ToolOutput readFile(
-        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = FILE_PATH) String path,
         @ToolParam(description = "1-based starting line number (default 1)", required = false)
         Integer startLine,
         @ToolParam(description = "Maximum number of lines to return, 1-2000 (default 2000)", required = false)
@@ -58,6 +66,9 @@ public class CodingTools {
         int start = number(startLine, 1, 1, Integer.MAX_VALUE, "startLine");
         int count = number(lineCount, FileReadTool.DEFAULT_MAX_LINES, 1, FileReadTool.MAX_LINES, "lineCount");
         int offset = number(byteOffset, 0, 0, Integer.MAX_VALUE, "byteOffset");
+        if (isSkillPath(path)) {
+            return files.readSkillFile(actorId, projectId, relativeSkillPath(path), start, count, offset);
+        }
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
             return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
@@ -68,10 +79,10 @@ public class CodingTools {
     @Tool(
         name = "write_file",
         description =
-            "Create or completely overwrite a UTF-8 file in the workspace, creating missing parent directories. "
+            "Create or completely overwrite a UTF-8 workspace or skill file, creating missing parent directories. "
                 + "No prior read_file call is required.")
     public ToolOutput writeFile(
-        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = FILE_PATH) String path,
         @ToolParam(description = "Full UTF-8 file content (empty string allowed, max 256 KiB)")
         String content) {
         path = resolveFile(path);
@@ -80,6 +91,9 @@ public class CodingTools {
         }
         if (content.getBytes(StandardCharsets.UTF_8).length > MAX_WRITE_BYTES) {
             return ToolOutput.error("TOOL_ARGUMENT_INVALID", "content must not exceed 256 KiB");
+        }
+        if (isSkillPath(path)) {
+            return files.writeSkillFile(actorId, projectId, relativeSkillPath(path), content);
         }
         return files.writeFile(session.ensureLease(), path, content);
     }
@@ -97,11 +111,14 @@ public class CodingTools {
                 + "Every edit's oldText must match uniquely in the original file and matched ranges must not overlap. "
                 + "If any edit fails validation, the file is left unchanged. Pass empty newText to delete matched text.")
     public ToolOutput editFile(
-        @ToolParam(description = "Workspace-relative file path") String path,
+        @ToolParam(description = FILE_PATH) String path,
         @ToolParam(description = "Non-empty list of independent edits matched against the original file")
         List<EditSpec> edits) {
         path = resolveFile(path);
         List<FileEditTool.Edit> validated = validateEdits(edits);
+        if (isSkillPath(path)) {
+            return files.editSkillFile(actorId, projectId, relativeSkillPath(path), validated);
+        }
         return files.editFile(session.ensureLease(), path, validated);
     }
 
@@ -109,20 +126,22 @@ public class CodingTools {
     @Tool(
         name = "find_files",
         description =
-            "Find workspace files by glob pattern. Matches workspace-relative paths and skips common "
+            "Find workspace or skill files by glob pattern and skip common "
                 + "dependency/build directories. Returns sorted paths, default 200, max 1000; "
-                + "output notes when truncated. Call prepare_workspace first; does not start a "
-                + "sandbox or create a missing workspace.")
+                + "output notes when truncated. For workspace searches, call prepare_workspace first.")
     public ToolOutput findFiles(
-        @ToolParam(description = "Glob pattern matched against workspace-relative paths, e.g. **/*.java")
+        @ToolParam(description = "Glob matched relative to the root or search directory, e.g. **/*.java")
         String glob,
-        @ToolParam(description = "Workspace-relative directory to search (default root)", required = false)
+        @ToolParam(description = "Workspace-relative directory (default root) or /qgents/skills directory", required = false)
         String path,
         @ToolParam(description = "Maximum paths to return, 1-1000 (default 200)", required = false)
         Integer limit) {
         String directory = resolveDirectory(path);
         String pattern = validateGlob(glob, "glob");
         int maximum = number(limit, FileSearchTool.DEFAULT_LIMIT, 1, FileSearchTool.MAX_LIMIT, "limit");
+        if (isSkillPath(directory)) {
+            return files.findSkillFiles(actorId, projectId, relativeSkillPath(directory), pattern, maximum);
+        }
         Long workspaceId = session.readableWorkspaceId();
         if (workspaceId == null) {
             return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
@@ -134,19 +153,18 @@ public class CodingTools {
     @Tool(
         name = "grep_search",
         description =
-            "Search UTF-8 text files in the workspace by regular expression or literal string. Skips common "
+            "Search UTF-8 workspace or skill files by regular expression or literal string. Skips common "
                 + "dependency/build directories and binary files. mode=content returns path:line:text "
                 + "(context lines use path-line-text); mode=files lists matching files. Truncates at 200 results "
-                + "or 50 KiB. Call prepare_workspace first; does not start a sandbox or create a "
-                + "missing workspace.")
+                + "or 50 KiB. For workspace searches, call prepare_workspace first.")
     public ToolOutput grepSearch(
         @ToolParam(description = "Regular expression, or literal text when fixedStrings=true")
         String pattern,
         @ToolParam(description = "Treat pattern as a literal string (default false)", required = false)
         Boolean fixedStrings,
-        @ToolParam(description = "Workspace-relative file or directory to search, in addition to paths", required = false)
+        @ToolParam(description = "Workspace-relative or /qgents/skills path to search, in addition to paths", required = false)
         String path,
-        @ToolParam(description = "Optional glob filter for workspace-relative paths or file names", required = false)
+        @ToolParam(description = "Optional glob filter for relative paths or file names", required = false)
         String glob,
         @ToolParam(description = "Case-insensitive matching (default false)", required = false)
         Boolean ignoreCase,
@@ -155,7 +173,7 @@ public class CodingTools {
         @ToolParam(description = "Context lines before and after each match, 0-5 (default 0)", required = false)
         Integer contextLines,
         @ToolParam(
-            description = "Additional workspace-relative files or directories to search. Defaults to the workspace root if neither path nor paths is given.",
+            description = "Additional workspace-relative or /qgents/skills paths. Defaults to the workspace root if both path and paths are omitted.",
             required = false)
         List<String> paths) {
         if (pattern == null || pattern.isBlank()) {
@@ -168,15 +186,30 @@ public class CodingTools {
         String fileGlob = glob == null || glob.isBlank() ? null : validateGlob(glob, "glob");
         int context = number(contextLines, 0, 0, FileSearchTool.MAX_CONTEXT_LINES, "contextLines");
         FileSearchTool.GrepMode grepMode = grepMode(mode);
-        Long workspaceId = session.readableWorkspaceId();
-        if (workspaceId == null) {
-            return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+        List<String> workspaceTargets = new ArrayList<>();
+        List<String> skillTargets = new ArrayList<>();
+        for (String target : targets) {
+            if (isSkillPath(target)) {
+                skillTargets.add(relativeSkillPath(target));
+            } else {
+                workspaceTargets.add(target);
+            }
+        }
+        Long workspaceId = null;
+        if (!workspaceTargets.isEmpty()) {
+            workspaceId = session.readableWorkspaceId();
+            if (workspaceId == null) {
+                return ToolOutput.error(WORKSPACE_NOT_READY, WORKSPACE_NOT_CREATED);
+            }
         }
         return files.grepSearch(
+            actorId,
+            projectId,
             workspaceId,
             pattern,
             Boolean.TRUE.equals(fixedStrings),
-            targets,
+            workspaceTargets,
+            skillTargets,
             fileGlob,
             Boolean.TRUE.equals(ignoreCase),
             grepMode,
@@ -191,7 +224,7 @@ public class CodingTools {
         if (paths != null) {
             for (String target : paths) {
                 if (target == null || target.isBlank()) {
-                    throw new IllegalArgumentException("paths must contain non-blank workspace-relative paths");
+                    throw new IllegalArgumentException("paths must contain non-blank file or directory paths");
                 }
                 targets.add(resolveDirectory(target));
             }
@@ -228,18 +261,39 @@ public class CodingTools {
 
     private String resolveFile(String value) {
         String path = resolveDirectory(value);
-        if (".".equals(path)) {
-            throw new IllegalArgumentException("A workspace-relative file path is required");
+        if (".".equals(path) || CONTAINER_SKILLS_ROOT.equals(path)) {
+            throw new IllegalArgumentException("A file path is required");
         }
         return path;
     }
 
     private String resolveDirectory(String value) {
-        String path = WorkSession.resolveDirectory(".", value);
+        String input = value == null ? "" : value.replace('\\', '/');
+        String path = isSkillPath(input) ? normalizeSkillPath(input) : WorkSession.resolveDirectory(".", value);
         if (path.length() > MAX_PATH_LENGTH) {
             throw new IllegalArgumentException("path exceeds maximum length");
         }
         return path;
+    }
+
+    private static boolean isSkillPath(String path) {
+        return path.equals(CONTAINER_SKILLS_ROOT) || path.startsWith(CONTAINER_SKILLS_ROOT + "/");
+    }
+
+    private static String relativeSkillPath(String path) {
+        return path.equals(CONTAINER_SKILLS_ROOT) ? "." : path.substring(CONTAINER_SKILLS_ROOT.length() + 1);
+    }
+
+    private static String normalizeSkillPath(String path) {
+        List<String> parts = new ArrayList<>();
+        for (String part : relativeSkillPath(path).split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (!SkillDirectoryNames.isSafeSegment(part)) {
+                throw new IllegalArgumentException("Invalid path segment under /qgents/skills");
+            }
+            parts.add(part);
+        }
+        return parts.isEmpty() ? CONTAINER_SKILLS_ROOT : CONTAINER_SKILLS_ROOT + "/" + String.join("/", parts);
     }
 
     private static String validateGlob(String value, String name) {

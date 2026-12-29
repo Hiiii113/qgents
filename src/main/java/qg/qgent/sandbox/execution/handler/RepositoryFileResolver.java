@@ -3,6 +3,7 @@ package qg.qgent.sandbox.execution.handler;
 import org.springframework.stereotype.Component;
 import qg.qgent.sandbox.exception.SandboxException;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -50,9 +51,9 @@ public class RepositoryFileResolver {
                 && Files.isSymbolicLink(candidate)) {
                 throw invalid("Write target must not be a symbolic link");
             }
-            validateParentChain(repository, parent);
+            validateExistingChain(repository, parent);
             Files.createDirectories(parent);
-            validateParentChain(repository, parent);
+            validateExistingChain(repository, parent);
             return parent.resolve(candidate.getFileName());
         } catch (Exception exception) {
             if (exception instanceof SandboxException sandboxException) {
@@ -96,20 +97,18 @@ public class RepositoryFileResolver {
         }
     }
 
-    private void validateParentChain(Path repository, Path parent) {
-        validateExistingChain(repository, parent);
-    }
-
     /**
      * 在创建缺失目录前逐级检查已存在路径。拒绝任何符号链接，避免 Windows 挂载或 POSIX
      * 工作树上的 realpath 权限差异绕过仓库边界校验。
      */
-    private void validateExistingChain(Path repository, Path path) {
+    private void validateExistingChain(Path repository, Path path) throws IOException {
+        Path realRoot = repository.toRealPath();
         Path current = path;
         while (current != null && current.startsWith(repository)) {
             if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-                if (Files.isSymbolicLink(current)) {
-                    throw invalid("Directory path must not contain symbolic links");
+                if (Files.isSymbolicLink(current)
+                    || !current.toRealPath().equals(realRoot.resolve(repository.relativize(current)))) {
+                    throw invalid("Directory path must not contain links");
                 }
                 if (!Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS)) {
                     throw invalid("Parent path segment must be a directory");

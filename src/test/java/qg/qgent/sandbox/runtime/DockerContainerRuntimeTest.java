@@ -205,7 +205,7 @@ class DockerContainerRuntimeTest {
     }
 
     @Test
-    void createMountsWorkspaceAndReadOnlyFallbackGitIdentity() throws Exception {
+    void createMountsWorkspaceAndSkillsReadWriteAndFallbackGitIdentityReadOnly() throws Exception {
         Path localRoot = Files.createDirectory(root.resolve("local"));
         Long projectId = TestIds.next();
         String storageKey = projectId + "/workspaces/11";
@@ -253,6 +253,7 @@ class DockerContainerRuntimeTest {
                         "/qgents/project/.git",
                         "/qgents/project/workspaces/11",
                         "/workspace",
+                        "/qgents/skills",
                         "/qgents/gitconfig"),
                 binds.stream().map(bind -> bind.getVolume().getPath()).toList());
         assertEquals(
@@ -260,10 +261,12 @@ class DockerContainerRuntimeTest {
                         hostProject.resolve(".git").toString(),
                         hostProject.resolve("workspaces/11").toString(),
                         hostProject.resolve("workspaces/11").toString(),
+                        hostProject.resolve("skills").toString(),
                         hostProject.resolve("caches/gitconfig").toString()),
                 binds.stream().map(Bind::getPath).toList());
-        binds.subList(0, 3).forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
-        assertEquals(AccessMode.ro, binds.get(3).getAccessMode());
+        binds.subList(0, 4).forEach(bind -> assertEquals(AccessMode.rw, bind.getAccessMode()));
+        assertEquals(AccessMode.ro, binds.get(4).getAccessMode());
+        assertThat(localRoot.resolve(projectId + "/skills")).isDirectory();
 
         Path localCaches = localRoot.resolve(projectId + "/caches");
         assertThat(localCaches.toFile().list()).containsExactly("gitconfig");
@@ -474,7 +477,8 @@ class DockerContainerRuntimeTest {
                 List.of(
                         "/qgents/project/.git",
                         "/qgents/project/workspaces/11",
-                        "/workspace"),
+                        "/workspace",
+                        "/qgents/skills"),
                 Arrays.stream(hostConfigCaptor.getValue().getBinds())
                         .map(bind -> bind.getVolume().getPath())
                         .toList());

@@ -102,6 +102,13 @@ public final class ToolErrors {
             case "SKILL_NOT_AVAILABLE" ->
                 "Skill does not exist, is disabled, or is not accessible";
             case "SKILL_NOT_FOUND" -> "Skill does not exist or is not accessible";
+            case "SKILL_FILE_NOT_FOUND" -> "Skill directory or required file does not exist";
+            case "INVALID_SKILL_PATH" -> "Use a direct directory under /qgents/skills containing SKILL.md";
+            case "INVALID_SKILL_DOCUMENT" ->
+                "SKILL.md must be valid UTF-8 up to 256 KiB with YAML name and description and a non-empty body";
+            case "SKILL_NAME_CONFLICT" -> "A skill with this name already exists in the project";
+            case "SKILL_DIRECTORY_CONFLICT" -> "This directory name conflicts with a registered skill directory";
+            case "SKILL_CHANGED" -> "The skill changed while being saved; retry save_skill";
 
             case "TOPIC_NOT_FOUND" -> "Topic does not exist or is not accessible";
             case "DIRECT_CONVERSATION_NOT_FOUND" ->

@@ -16,11 +16,12 @@ import java.nio.file.PathMatcher;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
@@ -55,8 +56,8 @@ public class FileSearchTool {
         FILES
     }
 
-    public ToolOutput find(Path workspace, String path, String glob, int limit) {
-        Path root = files.resolveExistingIfPresent(workspace, ".").orElse(null);
+    public ToolOutput find(Path directory, String prefix, String path, String glob, int limit) {
+        Path root = files.resolveExistingIfPresent(directory, ".").orElse(null);
         if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return ToolOutput.ok("No files found.");
         }
@@ -69,7 +70,7 @@ public class FileSearchTool {
         try {
             matches = candidateFiles(target).stream()
                 .filter(file -> filter.matches(root.relativize(file), target.relativize(file)))
-                .map(file -> relative(root, file))
+                .map(file -> prefix + relative(root, file))
                 .sorted()
                 .toList();
         } catch (IOException exception) {
@@ -91,36 +92,35 @@ public class FileSearchTool {
         return ToolOutput.ok(out.toString());
     }
 
+    public record SearchScope(Path directory, String prefix, List<String> paths) {}
+
+    private record SearchTargets(Path root, String prefix, Set<Path> paths) {}
+
     public ToolOutput grep(
-        Path workspace,
+        List<SearchScope> scopes,
         String pattern,
         boolean fixedStrings,
-        List<String> paths,
         String glob,
         boolean ignoreCase,
         GrepMode mode,
         int contextLines) {
-        Path root = files.resolveExistingIfPresent(workspace, ".").orElse(null);
-        if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return ToolOutput.ok("No matches found.");
+        var roots = new ArrayList<SearchTargets>(scopes.size());
+        for (SearchScope scope : scopes) {
+            SearchTargets targets = searchTargets(scope);
+            if (!targets.paths().isEmpty()) roots.add(targets);
         }
-        Set<Path> targets = new LinkedHashSet<>();
-        for (String path : paths) {
-            files.resolveExistingIfPresent(root, path)
-                .filter(target -> Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-                    || Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS))
-                .ifPresent(targets::add);
-        }
-        if (targets.isEmpty()) {
-            return ToolOutput.ok("No matches found.");
-        }
+        if (roots.isEmpty()) return ToolOutput.ok("No matches found.");
         int flags = ignoreCase ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0;
         Pattern matcher =
             Pattern.compile(fixedStrings ? Pattern.quote(pattern) : pattern, flags);
         GlobFilter fileFilter = glob == null || glob.isBlank() ? null : new GlobFilter(glob);
-        List<Path> candidates;
+        Map<String, Path> candidates = new TreeMap<>();
         try {
-            candidates = grepCandidates(root, targets, fileFilter);
+            for (SearchTargets targets : roots) {
+                for (Path file : grepCandidates(targets.root(), targets.paths(), fileFilter)) {
+                    candidates.put(targets.prefix() + relative(targets.root(), file), file);
+                }
+            }
         } catch (IOException exception) {
             throw new IllegalStateException(
                 "Code search failed: " + exception.getMessage(), exception);
@@ -128,8 +128,9 @@ public class FileSearchTool {
         Output output = new Output();
         int matchCount = 0;
         boolean truncatedByMatches = false;
-        for (Path file : candidates) {
+        for (var candidate : candidates.entrySet()) {
             checkInterrupted();
+            Path file = candidate.getValue();
             List<String> lines;
             try {
                 if (!looksText(file)) continue;
@@ -147,7 +148,7 @@ public class FileSearchTool {
                 }
             }
             if (matches.isEmpty()) continue;
-            String relativePath = relative(root, file);
+            String relativePath = candidate.getKey();
             if (mode == GrepMode.FILES) {
                 if (!output.append(relativePath)) {
                     break;
@@ -209,7 +210,21 @@ public class FileSearchTool {
         return ToolOutput.ok(result.toString());
     }
 
-    private List<Path> grepCandidates(Path root, Set<Path> targets, GlobFilter fileFilter) throws IOException {
+    private SearchTargets searchTargets(SearchScope scope) {
+        Path root = files.resolveExistingIfPresent(scope.directory(), ".").orElse(null);
+        Set<Path> targets = new LinkedHashSet<>();
+        if (root != null && Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            for (String path : scope.paths()) {
+                files.resolveExistingIfPresent(root, path)
+                    .filter(target -> Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+                        || Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS))
+                    .ifPresent(targets::add);
+            }
+        }
+        return new SearchTargets(root, scope.prefix(), targets);
+    }
+
+    private Set<Path> grepCandidates(Path root, Set<Path> targets, GlobFilter fileFilter) throws IOException {
         Set<Path> candidates = new HashSet<>();
         for (Path target : targets) {
             for (Path file : candidateFiles(target)) {
@@ -219,7 +234,7 @@ public class FileSearchTool {
                 }
             }
         }
-        return candidates.stream().sorted(Comparator.comparing(file -> relative(root, file))).toList();
+        return candidates;
     }
 
     private List<Path> candidateFiles(Path target) throws IOException {
@@ -232,9 +247,9 @@ public class FileSearchTool {
             new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(
-                    Path dir, BasicFileAttributes attributes) {
+                    Path dir, BasicFileAttributes attributes) throws IOException {
                     checkInterrupted();
-                    if (attributes.isSymbolicLink()) {
+                    if (attributes.isSymbolicLink() || !dir.toRealPath().equals(dir)) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     if (!dir.equals(target) && ignoredDirectory(dir)) {
@@ -245,9 +260,9 @@ public class FileSearchTool {
 
                 @Override
                 public FileVisitResult visitFile(
-                    Path file, BasicFileAttributes attributes) {
+                    Path file, BasicFileAttributes attributes) throws IOException {
                     checkInterrupted();
-                    if (attributes.isSymbolicLink() || !attributes.isRegularFile()) {
+                    if (!attributes.isRegularFile() || !file.toRealPath().equals(file)) {
                         return FileVisitResult.CONTINUE;
                     }
                     candidates.add(file);
