@@ -202,10 +202,10 @@ class GitHubInstallationMysqlIntegrationTest {
             mvc.perform(get(INTEGRATIONS + "/repositories"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
             assertThatThrownBy(() -> service.repositoryToken(member, firstProject, "owner/editor"))
-                .isInstanceOfSatisfying(qg.qgent.common.web.ApiException.class,
+                .isInstanceOfSatisfying(ApiException.class,
                     error -> assertThat(error.code()).isEqualTo("INSTALLATION_SUSPENDED"));
             assertThatThrownBy(() -> service.repositoryTokenByProviderId(member, firstProject, 35L))
-                .isInstanceOfSatisfying(qg.qgent.common.web.ApiException.class,
+                .isInstanceOfSatisfying(ApiException.class,
                     error -> assertThat(error.code()).isEqualTo("INSTALLATION_SUSPENDED"));
         } finally {
             SecurityContextHolder.clearContext();

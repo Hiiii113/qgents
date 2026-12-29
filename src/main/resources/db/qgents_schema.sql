@@ -411,7 +411,7 @@ CREATE TABLE IF NOT EXISTS
         KEY idx_user_topic_preferences_topic (topic_id)
     ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户×Topic 置顶偏好（跨设备同步）';
 
--- 项目 GitHub App 安装与仓库导入；不绑定 Workspace。
+-- 用户个人 GitHub App 安装授权；管理员可将自己已绑定账号下的仓库导入所管理项目。
 CREATE TABLE IF NOT EXISTS github_installations (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_id BIGINT NOT NULL,

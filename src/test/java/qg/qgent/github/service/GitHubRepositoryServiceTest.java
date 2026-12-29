@@ -164,7 +164,6 @@ class GitHubRepositoryServiceTest {
 
     @Test
     void catalogNeverExposesUnimportedProjectRepositoriesEvenWhenAppHasAccess() {
-        when(installations.selectList(any())).thenReturn(List.of(installation()));
         when(repositories.selectList(any())).thenReturn(List.of());
         when(app.repositories(12L)).thenReturn(List.of(remote()));
         var catalog = service.catalog(actor, project);
