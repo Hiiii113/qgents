@@ -13,6 +13,7 @@ import qg.qgent.github.entity.ProjectRepositoryEntity;
 import qg.qgent.github.mapper.GitHubInstallationMapper;
 import qg.qgent.github.mapper.GitHubInstallationStateMapper;
 import qg.qgent.github.mapper.ProjectRepositoryMapper;
+import qg.qgent.github.service.GitHubItemCache;
 import qg.qgent.github.service.GitHubRepositoryService;
 import qg.qgent.notification.service.NotificationService;
 import qg.qgent.project.entity.ProjectEntity;
@@ -204,7 +205,7 @@ class WarmSandboxFlowTest {
             mock(GitHubInstallationStateMapper.class), repositories, mock(ProjectAccessService.class),
             mock(GitHubAppClient.class), new GitHubAppProperties(),
             new TokenService("01234567890123456789012345678901", 15, 30, 30),
-            fixture.directories, fixture.locks, fixture.sessions);
+            fixture.directories, fixture.locks, fixture.sessions, new GitHubItemCache());
 
         assertThatThrownBy(() -> service.removeRepository(4L, 10L, 5L)).isInstanceOfSatisfying(ApiException.class,
             failure -> assertThat(failure.status().value()).isEqualTo(409));

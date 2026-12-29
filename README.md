@@ -324,7 +324,7 @@ docker-compose.yml          本地依赖、生产部署与可选 profile
 
 ## 配置 GitHub App
 
-不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。GitHub App 安装授权归属于发起安装的项目。
+不配置 GitHub 也能创建项目、聊天和使用本地沙箱，只是不能导入远程仓库、读取 GitHub 数据或推分支。GitHub App 安装授权绑定发起安装的用户，项目管理员可以从自己的授权中导入仓库。
 
 ### 1. 创建 GitHub App
 

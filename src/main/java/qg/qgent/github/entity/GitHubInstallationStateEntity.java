@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 一次性安装回调凭据，绑定发起人、项目。
+ * 一次性安装回调凭据，绑定发起人。
  */
 @Data
 @TableName("github_installation_states")
@@ -16,7 +16,6 @@ public class GitHubInstallationStateEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    private Long projectId;
     private Long actorId;
     private byte[] stateHash;
     private LocalDateTime expiresAt;

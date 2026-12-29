@@ -1,6 +1,7 @@
 package qg.qgent.auth.config;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -80,6 +81,16 @@ class SecurityConfigurationTest {
                 .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
     }
 
+    @Test
+    void githubManagementRequiresAuthenticationAndCallbackRemainsPublic() throws Exception {
+        String github = "/api/v1/integrations/github";
+        mvc.perform(post(github + "/installations")).andExpect(status().isUnauthorized());
+        mvc.perform(get(github + "/installations")).andExpect(status().isUnauthorized());
+        mvc.perform(post(github + "/installations/1/sync")).andExpect(status().isUnauthorized());
+        mvc.perform(get(github + "/repositories")).andExpect(status().isUnauthorized());
+        mvc.perform(get(github + "/callback")).andExpect(status().isOk());
+    }
+
     @Configuration
     @EnableWebMvc
     @EnableWebSecurity
@@ -104,7 +115,8 @@ class SecurityConfigurationTest {
             "/actuator/prometheus",
             "/actuator/metrics",
             "/actuator/metrics/{name}",
-            "/api/v1/projects"
+            "/api/v1/projects",
+            "/api/v1/integrations/github/callback"
         })
         String ok(@PathVariable(required = false) String name) {
             return "ok";

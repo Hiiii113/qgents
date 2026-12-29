@@ -67,7 +67,7 @@ jobs:
             'chat.service.ChatHistorySearchMysqlIntegrationTest'
             'chat.service.TopicVisibilityMysqlIntegrationTest'
             'eval.EvalIsolatedMysqlTest'
-            'github.controller.GitHubInstallationMysqlIntegrationTest'
+            'github.service.GitHubInstallationMysqlIntegrationTest'
             'harness.integration.AgentToolLogMysqlIntegrationTest'
             'harness.mapper.AgentPlanMapperTest'
             'harness.mapper.AgentRunMapperTest'
