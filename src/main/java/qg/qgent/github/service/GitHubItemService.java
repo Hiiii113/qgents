@@ -13,6 +13,7 @@ import qg.qgent.common.web.ApiException;
 import qg.qgent.github.client.GitHubApiException;
 import qg.qgent.github.client.GitHubAppClient;
 import qg.qgent.github.entity.ProjectRepositoryEntity;
+import qg.qgent.project.service.ProjectAccessService;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,8 +23,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 项目「代码」页的只读 Pull Request 与 Issue 列表：汇总所有已导入仓库，
- * 凭证与项目权限沿用 {@link GitHubRepositoryService}。
+ * 项目 GitHub 页的只读 Pull Request 与 Issue 列表，汇总已导入仓库。
  */
 @Service
 public class GitHubItemService {
@@ -33,15 +33,20 @@ public class GitHubItemService {
     private static final int PER_PAGE = 100;
 
     private final GitHubRepositoryService repositories;
+    private final ProjectAccessService access;
+    private final GitHubItemCache cache;
     private final RestClient http;
 
     @Autowired
-    public GitHubItemService(GitHubRepositoryService repositories) {
-        this(repositories, GitHubAppClient.httpBuilder().build());
+    public GitHubItemService(GitHubRepositoryService repositories, ProjectAccessService access, GitHubItemCache cache) {
+        this(repositories, access, cache, GitHubAppClient.httpBuilder().build());
     }
 
-    GitHubItemService(GitHubRepositoryService repositories, RestClient http) {
+    GitHubItemService(GitHubRepositoryService repositories, ProjectAccessService access, GitHubItemCache cache,
+                      RestClient http) {
         this.repositories = repositories;
+        this.access = access;
+        this.cache = cache;
         this.http = http;
     }
 
@@ -49,13 +54,18 @@ public class GitHubItemService {
      * repositoryId 是 GitHub 仓库数字 ID；为空时汇总所有已导入仓库。
      */
     public List<PullRequestItem> pullRequests(
-        Long actor, Long projectId, Long repositoryId, String state) {
-        String itemState = itemState(state);
+        Long actor, Long projectId, Long repositoryId, String state, boolean refresh) {
+        access.requireProjectMember(projectId, actor);
+        var query = new GitHubItemCache.Query(projectId, repositoryId, itemState(state));
+        return cache.pullRequests(query, refresh, () -> fetchPullRequests(query));
+    }
+
+    private List<PullRequestItem> fetchPullRequests(GitHubItemCache.Query query) {
         List<PullRequestItem> items = new ArrayList<>();
-        for (var repository : imported(actor, projectId, repositoryId)) {
-            String token = token(actor, projectId, repository);
+        for (var repository : imported(query)) {
+            String token = repositories.resolveToken(repository).token();
             for (JsonNode row :
-                rows("/repos/" + repository.getFullName() + "/pulls", itemState, token)) {
+                rows("/repos/" + repository.getFullName() + "/pulls", query.state(), token)) {
                 items.add(
                     new PullRequestItem(
                         repository.getFullName(),
@@ -72,13 +82,18 @@ public class GitHubItemService {
         return items;
     }
 
-    public List<IssueItem> issues(Long actor, Long projectId, Long repositoryId, String state) {
-        String itemState = itemState(state);
+    public List<IssueItem> issues(Long actor, Long projectId, Long repositoryId, String state, boolean refresh) {
+        access.requireProjectMember(projectId, actor);
+        var query = new GitHubItemCache.Query(projectId, repositoryId, itemState(state));
+        return cache.issues(query, refresh, () -> fetchIssues(query));
+    }
+
+    private List<IssueItem> fetchIssues(GitHubItemCache.Query query) {
         List<IssueItem> items = new ArrayList<>();
-        for (var repository : imported(actor, projectId, repositoryId)) {
-            String token = token(actor, projectId, repository);
+        for (var repository : imported(query)) {
+            String token = repositories.resolveToken(repository).token();
             for (JsonNode row :
-                rows("/repos/" + repository.getFullName() + "/issues", itemState, token)) {
+                rows("/repos/" + repository.getFullName() + "/issues", query.state(), token)) {
                 // GitHub 的 issues 接口会混入 Pull Request，这里按同一契约排除。
                 if (row.has("pull_request")) continue;
                 items.add(
@@ -96,18 +111,13 @@ public class GitHubItemService {
         return items;
     }
 
-    private List<ProjectRepositoryEntity> imported(Long actor, Long projectId, Long repositoryId) {
-        return repositories.listProjectRepositories(actor, projectId).stream()
+    private List<ProjectRepositoryEntity> imported(GitHubItemCache.Query query) {
+        return repositories.projectRepositories(query.projectId()).stream()
             .filter(
                 repository ->
-                    repositoryId == null
-                        || repositoryId.equals(repository.getProviderRepositoryId()))
+                    query.repositoryId() == null
+                        || query.repositoryId().equals(repository.getProviderRepositoryId()))
             .toList();
-    }
-
-    private String token(Long actor, Long projectId, ProjectRepositoryEntity repository) {
-        return repositories.repositoryTokenByProviderId(
-            actor, projectId, repository.getProviderRepositoryId());
     }
 
     /**

@@ -3,7 +3,7 @@
 <mapper namespace="qg.qgent.github.mapper.GitHubInstallationStateMapper">
 
     <select id="selectByStateHashForUpdate" resultType="qg.qgent.github.entity.GitHubInstallationStateEntity">
-        SELECT id, project_id, actor_id, state_hash, expires_at, used_at
+        SELECT id, actor_id, state_hash, expires_at, used_at
         FROM github_installation_states WHERE state_hash = #{stateHash} FOR UPDATE
     </select>
 

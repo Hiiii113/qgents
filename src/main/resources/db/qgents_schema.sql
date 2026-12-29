@@ -414,24 +414,23 @@ CREATE TABLE IF NOT EXISTS
 -- 项目 GitHub App 安装与仓库导入；不绑定 Workspace。
 CREATE TABLE IF NOT EXISTS github_installations (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    project_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
     provider_installation_id BIGINT NOT NULL,
     account_login VARCHAR(255) NOT NULL,
     account_type VARCHAR(32) NOT NULL,
     suspended TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uk_github_installation (provider_installation_id),
-    CONSTRAINT fk_github_installation_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目 GitHub App 安装授权';
+    KEY idx_github_installation_user (user_id),
+    CONSTRAINT fk_github_installation_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户 GitHub App 安装授权';
 
 CREATE TABLE IF NOT EXISTS github_installation_states (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    project_id BIGINT NOT NULL,
     actor_id BIGINT NOT NULL,
     state_hash BINARY(32) NOT NULL,
     expires_at DATETIME(6) NOT NULL,
     used_at DATETIME(6) NULL,
     UNIQUE KEY uk_github_installation_state (state_hash),
-    CONSTRAINT fk_github_state_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_github_state_actor FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次性 App 安装回调凭据';
 

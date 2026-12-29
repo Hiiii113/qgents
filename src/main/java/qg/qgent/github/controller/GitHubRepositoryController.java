@@ -22,7 +22,7 @@ import qg.qgent.github.service.GitHubRepositoryService.AvailableRepository;
 import java.util.List;
 
 /**
- * 项目 GitHub App 安装管理与项目仓库导入；导入不会创建执行环境。
+ * 用户 GitHub App 安装管理与项目仓库导入；导入不会创建执行环境。
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -40,26 +40,22 @@ public class GitHubRepositoryController {
         this.frontendWeb = frontendWeb;
     }
 
-    @PostMapping("/projects/{projectId}/integrations/github/installations")
-    public ApiResponse<InstallationUrl> install(
-        @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId) {
-        return ApiResponse.ok(service.createInstallationUrl(actor, projectId));
+    @PostMapping("/integrations/github/installations")
+    public ApiResponse<InstallationUrl> install(@AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(service.createInstallationUrl(actor));
     }
 
-    @GetMapping("/projects/{projectId}/integrations/github/installations")
+    @GetMapping("/integrations/github/installations")
     public ApiResponse<List<GitHubInstallationEntity>> installations(
-        @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId) {
-        return ApiResponse.ok(service.listInstallations(actor, projectId));
+        @AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(service.listInstallations(actor));
     }
 
-    @PostMapping("/projects/{projectId}/integrations/github/installations/{installationId}/sync")
+    @PostMapping("/integrations/github/installations/{installationId}/sync")
     public ApiResponse<GitHubInstallationEntity> sync(
         @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId,
         @PathVariable Long installationId) {
-        return ApiResponse.ok(service.sync(actor, projectId, installationId));
+        return ApiResponse.ok(service.sync(actor, installationId));
     }
 
     @GetMapping("/integrations/github/callback")
@@ -67,21 +63,19 @@ public class GitHubRepositoryController {
         @RequestParam("installation_id") long installationId,
         @RequestParam(required = false) String state,
         @RequestParam(name = "setup_action", required = false) String setupAction) {
-        Long projectId = service.callback(installationId, state, setupAction);
+        service.callback(installationId, state, setupAction);
         String location =
             UriComponentsBuilder.fromUriString(frontendWeb)
-                .pathSegment("projects", projectId.toString(), "code")
-                .queryParam("installed", "1")
+                .pathSegment("settings")
+                .queryParam("githubInstalled", "1")
                 .build()
                 .toUriString();
         return ResponseEntity.status(HttpStatus.FOUND).header("Location", location).build();
     }
 
-    @GetMapping("/projects/{projectId}/integrations/github/repositories")
-    public ApiResponse<List<AvailableRepository>> available(
-        @AuthenticationPrincipal Long actor,
-        @PathVariable Long projectId) {
-        return ApiResponse.ok(service.listAvailableRepositories(actor, projectId));
+    @GetMapping("/integrations/github/repositories")
+    public ApiResponse<List<AvailableRepository>> available(@AuthenticationPrincipal Long actor) {
+        return ApiResponse.ok(service.listAvailableRepositories(actor));
     }
 
     @GetMapping("/projects/{projectId}/repositories")
@@ -116,8 +110,9 @@ public class GitHubRepositoryController {
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @RequestParam(required = false) Long repositoryId,
-        @RequestParam(required = false) String state) {
-        return ApiResponse.ok(items.pullRequests(actor, projectId, repositoryId, state));
+        @RequestParam(required = false) String state,
+        @RequestParam(defaultValue = "false") boolean refresh) {
+        return ApiResponse.ok(items.pullRequests(actor, projectId, repositoryId, state, refresh));
     }
 
     @GetMapping("/projects/{projectId}/github/issues")
@@ -125,8 +120,9 @@ public class GitHubRepositoryController {
         @AuthenticationPrincipal Long actor,
         @PathVariable Long projectId,
         @RequestParam(required = false) Long repositoryId,
-        @RequestParam(required = false) String state) {
-        return ApiResponse.ok(items.issues(actor, projectId, repositoryId, state));
+        @RequestParam(required = false) String state,
+        @RequestParam(defaultValue = "false") boolean refresh) {
+        return ApiResponse.ok(items.issues(actor, projectId, repositoryId, state, refresh));
     }
 
     /**

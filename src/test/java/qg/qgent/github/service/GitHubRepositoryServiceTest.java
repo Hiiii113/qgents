@@ -6,7 +6,9 @@ import static org.mockito.Mockito.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 import org.junit.jupiter.api.io.TempDir;
+import qg.qgent.common.web.ApiException;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.workspace.service.WorkspaceOperationLock;
 import java.time.LocalDateTime;
@@ -14,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import qg.qgent.auth.service.TokenService;
 import qg.qgent.github.client.GitHubAppClient;
 import qg.qgent.github.config.GitHubAppProperties;
@@ -47,13 +50,14 @@ class GitHubRepositoryServiceTest {
             mock(qg.qgent.sandbox.execution.service.CommandExecutionService.class), sandboxProperties,
             mock(qg.qgent.workspace.mapper.WorkspaceMapper.class));
         service = new GitHubRepositoryService(installations, states, repositories, access, app,
-            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties), sessions);
+            properties, tokens, directories, new WorkspaceOperationLock(sandboxProperties), sessions,
+            new GitHubItemCache());
         properties.setSlug("qgents");
     }
 
     @Test
-    void installationStartsWithExpiringProjectStateAndRequiresAdmin() {
-        var result = service.createInstallationUrl(actor, project);
+    void installationStartsWithExpiringStateBoundToTheActor() {
+        var result = service.createInstallationUrl(actor);
         assertThat(result.installationUrl())
                 .startsWith("https://github.com/apps/qgents/installations/new?")
                 .contains("state=")
@@ -62,12 +66,7 @@ class GitHubRepositoryServiceTest {
         verify(states).insert(state.capture());
         assertThat(state.getValue().getStateHash()).hasSize(32);
         assertThat(state.getValue().getActorId()).isEqualTo(actor);
-        assertThat(state.getValue().getProjectId()).isEqualTo(project);
         assertThat(state.getValue().getExpiresAt()).isAfter(LocalDateTime.now(ZoneOffset.UTC));
-        var denied = new qg.qgent.common.web.ApiException(
-            org.springframework.http.HttpStatus.FORBIDDEN, "PROJECT_ADMIN_REQUIRED", "需要项目 Admin 权限");
-        doThrow(denied).when(access).requireProjectAdmin(project, actor);
-        assertThatThrownBy(() -> service.createInstallationUrl(actor, project)).isSameAs(denied);
     }
 
     @Test
@@ -76,19 +75,18 @@ class GitHubRepositoryServiceTest {
         when(states.selectByStateHashForUpdate(any())).thenReturn(state);
         when(app.installation(12L))
                 .thenReturn(new GitHubAppClient.Installation(12L, "owner", "Organization", false));
-        var result = service.callback(12L, "state", null);
-        assertThat(result).isEqualTo(project);
+        service.callback(12L, "state", null);
         assertThat(state.getUsedAt()).isNotNull();
         var saved = org.mockito.ArgumentCaptor.forClass(GitHubInstallationEntity.class);
         verify(installations).insert(saved.capture());
-        assertThat(saved.getValue().getProjectId()).isEqualTo(project);
+        assertThat(saved.getValue().getUserId()).isEqualTo(actor);
         assertThatThrownBy(() -> service.callback(12L, "state", null))
                 .hasMessageContaining("已使用或过期");
         verify(app).installation(12L);
     }
 
     @Test
-    void expiredStateAndCrossProjectInstallationAreRejected() {
+    void expiredStateAndCrossUserInstallationAreRejected() {
         var state = state();
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1));
         when(states.selectByStateHashForUpdate(any())).thenReturn(state);
@@ -96,22 +94,31 @@ class GitHubRepositoryServiceTest {
         verifyNoInteractions(app);
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
         var connected = installation();
-        connected.setProjectId(TestIds.next());
+        connected.setUserId(TestIds.next());
         when(installations.selectOne(any())).thenReturn(connected);
-        assertThatThrownBy(() -> service.callback(12L, "state", null)).hasMessage("此安装已连接其他项目");
+        assertThatThrownBy(() -> service.callback(12L, "state", null))
+            .hasMessage("此安装已绑定其他账号")
+            .isInstanceOfSatisfying(ApiException.class, error -> {
+                assertThat(error.status()).isEqualTo(HttpStatus.CONFLICT);
+                assertThat(error.code()).isEqualTo("GITHUB_INSTALLATION_USER_CONFLICT");
+            });
+        assertThat(state.getUsedAt()).isNull();
         verifyNoInteractions(app);
     }
 
     @Test
-    void importingRejectsCrossProjectAndUnauthorisedRepositories() {
+    void importingRejectsAnotherUsersInstallationAndUnauthorisedRepositories() {
         var installation = installation();
-        installation.setProjectId(TestIds.next());
-        when(installations.selectById(installation.getId())).thenReturn(installation);
+        installation.setUserId(TestIds.next());
+        when(installations.selectByIdForUpdate(installation.getId())).thenReturn(installation);
         assertThatThrownBy(
                         () -> service.importRepository(actor, project, installation.getId(), 34L))
-                .hasMessageContaining("不属于项目");
+                .isInstanceOfSatisfying(ApiException.class, error -> {
+                    assertThat(error.status()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(error.code()).isEqualTo("GITHUB_INSTALLATION_NOT_FOUND");
+                });
         verifyNoInteractions(app);
-        installation.setProjectId(project);
+        installation.setUserId(actor);
         when(app.repositories(12L)).thenReturn(List.of());
         assertThatThrownBy(
                         () -> service.importRepository(actor, project, installation.getId(), 34L))
@@ -131,11 +138,13 @@ class GitHubRepositoryServiceTest {
     @Test
     void projectCatalogListsImportsByProviderIdAndKeepsConnectionStatus() {
         var installation = installation();
-        when(installations.selectList(any())).thenReturn(List.of(installation));
+        when(installations.selectByIds(Set.of(installation.getId()))).thenReturn(List.of(installation));
         var second = new ProjectRepositoryEntity();
+        second.setInstallationId(installation.getId());
         second.setProviderRepositoryId(35L);
         second.setFullName("owner/second");
         var first = new ProjectRepositoryEntity();
+        first.setInstallationId(installation.getId());
         first.setProviderRepositoryId(34L);
         first.setFullName("owner/first");
         first.setDefaultBranch("main");
@@ -158,7 +167,9 @@ class GitHubRepositoryServiceTest {
         when(installations.selectList(any())).thenReturn(List.of(installation()));
         when(repositories.selectList(any())).thenReturn(List.of());
         when(app.repositories(12L)).thenReturn(List.of(remote()));
-        assertThat(service.catalog(actor, project).items()).isEmpty();
+        var catalog = service.catalog(actor, project);
+        assertThat(catalog.items()).isEmpty();
+        assertThat(catalog.connectionStatus()).isEqualTo("NOT_CONNECTED");
         verify(app, never()).repositories(anyLong());
     }
 
@@ -166,11 +177,21 @@ class GitHubRepositoryServiceTest {
     void catalogRetainsSuspensionAndConnectionStatusWithoutRemoteReads() {
         var suspended = installation();
         suspended.setSuspended(true);
-        when(installations.selectList(any())).thenReturn(List.of(suspended));
+        var first = new ProjectRepositoryEntity();
+        first.setInstallationId(suspended.getId());
+        first.setProviderRepositoryId(34L);
+        when(repositories.selectList(any())).thenReturn(List.of(first));
+        when(installations.selectByIds(Set.of(suspended.getId()))).thenReturn(List.of(suspended));
         assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("ALL_SUSPENDED");
-        when(installations.selectList(any())).thenReturn(List.of(suspended, installation()));
+        var active = installation();
+        var second = new ProjectRepositoryEntity();
+        second.setInstallationId(active.getId());
+        second.setProviderRepositoryId(35L);
+        when(repositories.selectList(any())).thenReturn(List.of(first, second));
+        when(installations.selectByIds(Set.of(suspended.getId(), active.getId())))
+            .thenReturn(List.of(suspended, active));
         assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("PARTIALLY_SUSPENDED");
-        when(installations.selectList(any())).thenReturn(List.of());
+        when(repositories.selectList(any())).thenReturn(List.of());
         assertThat(service.catalog(actor, project).connectionStatus()).isEqualTo("NOT_CONNECTED");
         verifyNoInteractions(app);
     }
@@ -323,7 +344,7 @@ class GitHubRepositoryServiceTest {
                 assertThat(staleRead.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
                 service.removeRepository(actor, project, 5L);
                 var installation = installation();
-                when(installations.selectById(installation.getId())).thenReturn(installation);
+                when(installations.selectByIdForUpdate(installation.getId())).thenReturn(installation);
                 when(app.repositories(12L)).thenReturn(List.of(remote()));
                 var imported = service.importRepository(actor, project, installation.getId(), 34L);
                 assertThat(imported).isNotSameAs(original);
@@ -352,7 +373,7 @@ class GitHubRepositoryServiceTest {
     private GitHubInstallationEntity installation() {
         var result = new GitHubInstallationEntity();
         result.setId(TestIds.next());
-        result.setProjectId(project);
+        result.setUserId(actor);
         result.setProviderInstallationId(12L);
         result.setSuspended(false);
         return result;
@@ -362,7 +383,6 @@ class GitHubRepositoryServiceTest {
         var state = new GitHubInstallationStateEntity();
         state.setId(TestIds.next());
         state.setActorId(actor);
-        state.setProjectId(project);
         state.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
         return state;
     }

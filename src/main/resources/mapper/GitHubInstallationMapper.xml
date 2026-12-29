@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="qg.qgent.github.mapper.GitHubInstallationMapper">
+
+    <sql id="installationColumns">
+        id, user_id, provider_installation_id, account_login, account_type, suspended
+    </sql>
+
+    <select id="selectByProviderIdForUpdate" resultType="qg.qgent.github.entity.GitHubInstallationEntity">
+        SELECT <include refid="installationColumns"/>
+        FROM github_installations WHERE provider_installation_id = #{providerId} FOR UPDATE
+    </select>
+
+    <select id="selectByIdForUpdate" resultType="qg.qgent.github.entity.GitHubInstallationEntity">
+        SELECT <include refid="installationColumns"/>
+        FROM github_installations WHERE id = #{id} FOR UPDATE
+    </select>
+
+</mapper>
