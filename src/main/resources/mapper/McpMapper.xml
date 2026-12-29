@@ -111,4 +111,7 @@
         WHERE c.server_id = #{serverId}
     </select>
 
+    <delete id="deleteByProject">
+        DELETE FROM mcp_servers WHERE project_id = #{projectId}
+    </delete>
 </mapper>

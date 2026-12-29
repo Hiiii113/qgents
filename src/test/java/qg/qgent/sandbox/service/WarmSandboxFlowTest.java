@@ -21,6 +21,7 @@ import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectAccessService;
 import qg.qgent.project.service.ProjectService;
+import qg.qgent.project.service.ProjectDeletionService;
 import qg.qgent.project.storage.ProjectDirectoryService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.sandbox.config.SandboxProperties;
@@ -172,7 +173,8 @@ class WarmSandboxFlowTest {
         });
         var service = new ProjectService(projects, mock(ProjectMemberMapper.class), mock(UserMapper.class),
             mock(ProjectAccessService.class), mock(ApplicationEventPublisher.class), mock(NotificationService.class),
-            mock(EventService.class), mock(AvatarStorageService.class), mock(AgentService.class), fixture.sessions);
+            mock(EventService.class), mock(AvatarStorageService.class), mock(AgentService.class),
+            fixture.sessions, mock(ProjectDeletionService.class));
 
         assertThatThrownBy(() -> service.archive(4L, 10L)).isInstanceOfSatisfying(ApiException.class,
             failure -> assertThat(failure.status().value()).isEqualTo(409));

@@ -20,6 +20,7 @@ import qg.qgent.notification.service.NotificationService;
 import qg.qgent.project.mapper.ProjectMapper;
 import qg.qgent.project.mapper.ProjectMemberMapper;
 import qg.qgent.project.service.ProjectAccessService;
+import qg.qgent.project.service.ProjectDeletionService;
 import qg.qgent.project.service.ProjectService;
 import qg.qgent.realtime.service.EventService;
 import qg.qgent.support.IsolatedMysql;
@@ -62,7 +63,8 @@ class ProjectMysqlIntegrationTest {
             context.registerBean(TopicService.class, () -> topics);
             context.refresh();
             var projectService = new ProjectService(projects, members, users, access, context,
-                mock(NotificationService.class), events, avatars, agents, mock(qg.qgent.sandbox.service.SandboxSessionManager.class));
+                mock(NotificationService.class), events, avatars, agents,
+                mock(qg.qgent.sandbox.service.SandboxSessionManager.class), mock(ProjectDeletionService.class));
             var mvc = MockMvcBuilders.standaloneSetup(new ProjectController(projectService),
                     new UserController(new UserService(users, projects, avatars), mock(AvatarService.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())

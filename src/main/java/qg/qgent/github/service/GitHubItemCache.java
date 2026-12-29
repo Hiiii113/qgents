@@ -74,7 +74,7 @@ public class GitHubItemCache {
         }
     }
 
-    void evictProject(Long projectId) {
+    public void evictProject(Long projectId) {
         evictProjects(Set.of(projectId));
     }
 

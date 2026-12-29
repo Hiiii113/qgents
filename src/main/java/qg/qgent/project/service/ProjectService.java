@@ -41,6 +41,7 @@ public class ProjectService {
     private final AvatarStorageService avatarStorage;
     private final AgentService agentService;
     private final SandboxSessionManager sandboxSessions;
+    private final ProjectDeletionService deletion;
 
     /**
      * 创建项目并初始化默认 Agent、默认 Topic 和创建者的管理员关系。
@@ -162,6 +163,20 @@ public class ProjectService {
     @Transactional
     public ProjectResponse restore(Long actor, Long projectId) {
         return transition(actor, projectId, "ACTIVE");
+    }
+
+    @Transactional
+    public void delete(Long actor, Long projectId) {
+        ProjectEntity project = requireProjectForUpdate(projectId);
+        access.requireAdmin(project, actor);
+        if (!"ARCHIVED".equals(project.getStatus())) {
+            throw conflict("PROJECT_NOT_ARCHIVED", "仅已归档项目支持永久删除，请先归档");
+        }
+        deletion.requireNoActiveRuns(projectId);
+        sandboxSessions.withIdleProject(projectId, () -> {
+            deletion.delete(project);
+            return null;
+        });
     }
 
     public PageSlice<ProjectMemberResponse> members(

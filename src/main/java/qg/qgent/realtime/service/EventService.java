@@ -81,6 +81,14 @@ public class EventService {
                     payload));
     }
 
+    /** 项目成员关系随事务删除时，使用删除前捕获的接收者。 */
+    public void publishToUsers(
+        Set<Long> recipients, Long projectId, String eventType, String resourceId,
+        Map<String, Object> payload) {
+        afterCommit(() -> dispatch("project", eventType, () -> recipients,
+            id(projectId), null, null, resourceId, payload));
+    }
+
     /**
      * 会话事件按当前可见用户推送，项目级事件按项目成员推送。
      */

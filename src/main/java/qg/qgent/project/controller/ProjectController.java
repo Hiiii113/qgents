@@ -113,6 +113,12 @@ public class ProjectController {
         return ApiResponse.ok(projects.restore(actor, projectId));
     }
 
+    @DeleteMapping("/projects/{projectId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@AuthenticationPrincipal Long actor, @PathVariable Long projectId) {
+        projects.delete(actor, projectId);
+    }
+
     /**
      * 分页获取项目成员与角色。
      */

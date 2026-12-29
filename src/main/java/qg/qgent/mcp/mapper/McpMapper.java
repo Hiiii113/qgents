@@ -43,6 +43,8 @@ public interface McpMapper {
 
     int delete(@Param("id") long id);
 
+    int deleteByProject(@Param("projectId") long projectId);
+
     int saveOAuthClient(@Param("id") long id, @Param("client") String client);
 
     Optional<McpCredential> credential(

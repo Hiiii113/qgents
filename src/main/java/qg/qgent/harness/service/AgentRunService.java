@@ -9,6 +9,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import qg.qgent.chat.service.MessageService;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.common.web.ApiException;
@@ -70,6 +72,7 @@ public class AgentRunService {
     /**
      * 一次根运行由一条已提交的用户消息触发；Topic与私聊共用同一条记录，topic_id 就是会话 ID。
      */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public AgentRunEntity startRoot(
         Long agentId,
         Long projectId,
@@ -78,6 +81,7 @@ public class AgentRunService {
         Long actor,
         String instruction,
         String modelName) {
+        access.requireActiveProjectForUpdate(projectId);
         AgentRunEntity run = new AgentRunEntity();
         run.setModelName(modelName);
         run.setProjectId(projectId);

@@ -1,6 +1,7 @@
 package qg.qgent.memory.service;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import qg.qgent.chat.service.TopicService;
 import qg.qgent.memory.dto.TopicMemoryResponse;
 import qg.qgent.project.service.ProjectAccessService;
@@ -55,7 +56,7 @@ public class TopicMemoryService {
      * 读取Topic 记忆；尚未提炼时返回空正文。
      */
     public TopicMemoryResponse read(Long projectId, Long topicId) {
-        Path directory = directories.topicRoot(projectId, topicId);
+        Path directory = directories.topicRootPath(projectId, topicId);
         return new TopicMemoryResponse(
             id(projectId),
             id(topicId),
@@ -67,7 +68,7 @@ public class TopicMemoryService {
      * 读取正文和当前 revision；两者在同一把Topic 锁内读取，后台提炼据此做乐观锁比对。
      */
     public TopicMemorySnapshot readWithRevision(Long projectId, Long topicId) {
-        Path directory = directories.topicRoot(projectId, topicId);
+        Path directory = directories.topicRootPath(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
         try {
@@ -120,12 +121,14 @@ public class TopicMemoryService {
      * 版本不一致说明提炼期间 Agent 改过正文，本次结果作废并返回 false；
      * 版本一致时同时推进提炼水位 processedThrough。
      */
+    @Transactional
     public boolean writeIfRevisionMatches(
         Long projectId,
         Long topicId,
         long expectedRevision,
         String newContent,
         long processedThrough) {
+        access.requireActiveProjectForUpdate(projectId);
         Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
@@ -152,7 +155,9 @@ public class TopicMemoryService {
     /**
      * 项目记忆发现完成后记录读过的Topic 记忆版本和发现时间，不改变正文版本。
      */
+    @Transactional
     public void markDiscovered(Long projectId, Long topicId, String version, Instant at) {
+        access.requireActiveProjectForUpdate(projectId);
         Path directory = directories.topicRoot(projectId, topicId);
         ReentrantLock lock = lock(topicId);
         lock.lock();
